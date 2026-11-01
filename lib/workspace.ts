@@ -5,6 +5,7 @@ import { writingStats } from './writing-stats';
 import { detectMemoryConflicts } from './memory-conflicts';
 import { getWorkActivities } from './activity';
 import { listSkills, type SkillRecord } from './skills';
+import { ARC_SPAN, formatLayeredRecap, listArcSummaries, listCanonFacts, longformHealth, pendingSegments } from './longform';
 import type {
   AgentTask,
   Asset,
@@ -81,6 +82,19 @@ export interface WorkspaceData {
   rhythm: ReturnType<typeof rhythmHealth>;
   pitfalls: ReturnType<typeof pitfallState>;
   golden: ReturnType<typeof goldenThree>;
+  /** 百万字长线体检：分层记忆覆盖率、逾期伏笔、失联人物等结构性缺口 */
+  longform: ReturnType<typeof longformHealth>;
+  /** 分层记忆明细：段落 / 卷 / 全书 / 事实台账，用于「长线」Tab 渲染 */
+  longformLayers: {
+    arcs: ReturnType<typeof listArcSummaries>;
+    volumes: ReturnType<typeof listArcSummaries>;
+    book: ReturnType<typeof listArcSummaries>[number] | null;
+    facts: ReturnType<typeof listCanonFacts>;
+    pending: ReturnType<typeof pendingSegments>;
+    arcSpan: number;
+    /** 下一章实际会用到的分层回放：覆盖区间与各层字数占比 */
+    recap: ReturnType<typeof formatLayeredRecap>;
+  };
   memoryPreview: {
     chapter: ChapterMeta | null;
     stats: ReturnType<typeof memoryStats>;
@@ -113,7 +127,8 @@ type WorkspaceSection =
   | 'preview'
   | 'chat'
   | 'usage'
-  | 'skillspool';
+  | 'skillspool'
+  | 'longform';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   overview: ['issues', 'pitfalls', 'preview', 'usage'],
@@ -127,6 +142,7 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   team: ['preview', 'skillspool'],
   cowrite: ['preview', 'skillspool'],
   toolbox: ['usage'],
+  longform: ['longform'],
 };
 
 const ALL_SECTIONS: WorkspaceSection[] = [
@@ -140,6 +156,7 @@ const ALL_SECTIONS: WorkspaceSection[] = [
   'chat',
   'usage',
   'skillspool',
+  'longform',
 ];
 
 function sectionsFor(tab?: string): Set<WorkspaceSection> {
@@ -193,6 +210,27 @@ const EMPTY_MEMORY_STATS: ReturnType<typeof memoryStats> = {
   foreshadowings: 0,
   summaries: 0,
   omitted: [],
+};
+
+/** 长线体检 / 分层记忆未计算时的空值：结构完整，避免长线 Tab 读到 undefined */
+const EMPTY_LONGFORM: ReturnType<typeof longformHealth> = {
+  score: 0,
+  issues: [],
+  coverage: { totalChapters: 0, writtenChapters: 0, summarized: 0, arcSegments: 0, volumeSegments: 0, bookLevel: 0, canonFacts: 0, recallChars: 0 },
+  progress: { targetChapters: 0, targetWords: 0, writtenWords: 0, percent: 0, volumes: 0 },
+  overdue: [],
+  coldCharacters: [],
+  layers: [],
+};
+
+const EMPTY_LONGFORM_LAYERS: WorkspaceData['longformLayers'] = {
+  arcs: [],
+  volumes: [],
+  book: null,
+  facts: [],
+  pending: [],
+  arcSpan: ARC_SPAN,
+  recap: { text: '', parts: [], fromIdx: 0, toIdx: 0, counts: { arc: 0, volume: 0, book: 0, canon: 0 } },
 };
 
 export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
@@ -315,6 +353,22 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     ? pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null)
     : EMPTY_PITFALLS;
   const golden = needs.has('golden') ? goldenThree(workId) : [];
+  const longform = needs.has('longform') ? longformHealth(workId) : EMPTY_LONGFORM;
+  const longformLayers = needs.has('longform')
+    ? (() => {
+        const rows = listArcSummaries(workId);
+        const latestIdx = chapters.length ? chapters[chapters.length - 1].idx : 1;
+        return {
+          arcs: rows.filter((r) => r.level === 'arc'),
+          volumes: rows.filter((r) => r.level === 'volume'),
+          book: rows.find((r) => r.level === 'book') ?? null,
+          facts: listCanonFacts(workId, 60),
+          pending: pendingSegments(workId),
+          arcSpan: ARC_SPAN,
+          recap: formatLayeredRecap(workId, latestIdx + 1),
+        };
+      })()
+    : EMPTY_LONGFORM_LAYERS;
 
   const totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
@@ -360,6 +414,8 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     rhythm,
     pitfalls,
     golden,
+    longform,
+    longformLayers,
     memoryPreview: {
       chapter: nextChapter,
       stats,

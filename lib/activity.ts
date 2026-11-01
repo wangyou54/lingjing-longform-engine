@@ -17,7 +17,8 @@ export type ActivityAction =
   | 'task_status'
   | 'task_delete'
   | 'export'
-  | 'memory_accept';
+  | 'memory_accept'
+  | 'long_memory';
 
 export const ACTIVITY_LABEL: Record<string, string> = {
   work_create: '新建作品',
@@ -36,6 +37,7 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   task_delete: '删除任务',
   export: '导出作品',
   memory_accept: '采纳记忆候选',
+  long_memory: '长线记忆',
 };
 
 export function logActivity(

@@ -193,6 +193,41 @@ CREATE TABLE IF NOT EXISTS character_states (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- 分层记忆：百万字作品靠「逐章摘要线性回放」必然失忆（实测第 334 章只覆盖到第 245 章），
+-- 改为 arc（每 10 章）→ volume（每卷）→ book（全书）逐级压缩，任一层都恒定占用固定字数。
+CREATE TABLE IF NOT EXISTS arc_summaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  level TEXT NOT NULL,
+  start_idx INTEGER NOT NULL DEFAULT 0,
+  end_idx INTEGER NOT NULL DEFAULT 0,
+  volume_id INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  key_events TEXT NOT NULL DEFAULT '[]',
+  character_changes TEXT NOT NULL DEFAULT '[]',
+  reveals TEXT NOT NULL DEFAULT '[]',
+  open_threads TEXT NOT NULL DEFAULT '[]',
+  source_count INTEGER NOT NULL DEFAULT 0,
+  confirmed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_arc_unique ON arc_summaries(work_id, level, start_idx, end_idx);
+CREATE INDEX IF NOT EXISTS idx_arc_work ON arc_summaries(work_id, level, start_idx);
+
+-- 已定死事实台账：揭示过一次的事实不再逐章重读，直接给结论，防止后面章节改写前文
+CREATE TABLE IF NOT EXISTS canon_facts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'reveal',
+  fact TEXT NOT NULL,
+  source_chapter INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_canon_work ON canon_facts(work_id, source_chapter);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_canon_unique ON canon_facts(work_id, kind, fact);
+
 CREATE TABLE IF NOT EXISTS consistency_reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
@@ -535,7 +570,10 @@ function migrate(db: Database.Database) {
     ('recap_generate', '生成前情提要', 30, 'task', 1),
     ('cover_prompt', '生成封面画面描述', 20, 'task', 1),
     ('cover_image', '生成封面图', 80, 'task', 1),
-    ('write_chapter_seg', '分段生成长章 · 每段', 40, 'task', 1);`);
+    ('write_chapter_seg', '分段生成长章 · 每段', 40, 'task', 1),
+    ('arc_summary', '段落记忆压缩（10 章）', 25, 'task', 1),
+    ('volume_archive', '卷末归档摘要', 35, 'task', 1),
+    ('canon_update', '全书总纲刷新', 20, 'task', 1);`);
   // 分段生成原先按 token 计费，实测一章只要约 9 积分，与整章固定价 150 差 16 倍会被当漏洞用。
   // 改为按段固定价，并把老库里已写入的 token 记录纠正过来。
   db.exec(`UPDATE task_prices SET points = 40, pricing_mode = 'task', name = '分段生成长章 · 每段'

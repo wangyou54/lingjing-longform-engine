@@ -14,6 +14,7 @@ import { parseJSON } from './utils';
 import { estimateTokens } from './pricing';
 import { skillBlockFor } from './skills';
 import { resolveBookPlan, stageFor, wordLabel } from './plan';
+import { formatLayeredRecap, listArcSummaries, listCanonFacts } from './longform';
 
 export const TIER_LABEL: Record<string, string> = { lead: '主角 / 重要反派', support: '重要配角', extra: '龙套' };
 
@@ -53,6 +54,8 @@ export interface MemoryBundle {
   style: StyleSample | null;
   skills: string[];
   omitted: string[];
+  /** 人物状态轨迹：只给最近几次变化，让 AI 写出「变过的人」而不是静态档案 */
+  stateTrace: Record<number, { chapterIdx: number; state: string }[]>;
 }
 
 export function loadWork(workId: number): Work | null {
@@ -123,6 +126,23 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null, ski
     if (others.length) omitted.push(`${others.length} 个未在本章出场的角色`);
   }
 
+  // 人物立体性的关键：档案是静态的，状态轨迹才体现「这个人经历过什么」
+  const stateTrace: Record<number, { chapterIdx: number; state: string }[]> = {};
+  if (characters.length) {
+    const ids = characters.map((c) => c.id);
+    const rows = db
+      .prepare(
+        `SELECT cs.character_id, cs.state, c.idx AS chapter_idx FROM character_states cs
+         JOIN chapters c ON c.id = cs.chapter_id
+         WHERE cs.character_id IN (${ids.map(() => '?').join(',')}) ORDER BY c.idx DESC`
+      )
+      .all(...ids) as { character_id: number; state: string; chapter_idx: number }[];
+    for (const r of rows) {
+      const list = stateTrace[r.character_id] || (stateTrace[r.character_id] = []);
+      if (list.length < 3) list.push({ chapterIdx: r.chapter_idx, state: r.state });
+    }
+  }
+
   const fixedRules = allRules.filter((r) => r.rule_type === 'fixed');
   let rules = fixedRules.filter((r) => {
     if (!text) return true;
@@ -141,10 +161,15 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null, ski
     referenced: rules.some((x) => x.id === r.id) ? 1 : r.referenced,
   }));
   const idx = chapter?.idx ?? 1;
-  const foreshadowings = allForeshadowings.filter(
-    (f) => f.status === 'pending' && f.due_chapter <= idx + 4 && f.due_chapter >= idx - 6
-  );
-  const pendingOthers = allForeshadowings.filter((f) => f.status === 'pending' && !foreshadowings.includes(f));
+  const activeFs = allForeshadowings.filter((f) => f.status === 'pending');
+  // 逾期伏笔不能像以前那样直接丢掉：长篇里逾期才是真正要报警的对象，取最老的 3 条强制进入上下文
+  const overdueFs = activeFs
+    .filter((f) => idx - f.due_chapter > 6)
+    .sort((a, b) => a.due_chapter - b.due_chapter)
+    .slice(0, 3);
+  const nearFs = activeFs.filter((f) => f.due_chapter <= idx + 4 && f.due_chapter >= idx - 6);
+  const foreshadowings = [...overdueFs, ...nearFs];
+  const pendingOthers = activeFs.filter((f) => !foreshadowings.includes(f));
   if (pendingOthers.length) omitted.push(`${pendingOthers.length} 条暂未进入回收窗口的伏笔`);
 
   return {
@@ -164,10 +189,11 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null, ski
     style,
     skills,
     omitted,
+    stateTrace,
   };
 }
 
-export function formatCharacters(characters: Character[]): string {
+export function formatCharacters(characters: Character[], stateTrace?: Record<number, { chapterIdx: number; state: string }[]>): string {
   if (!characters.length) return '（暂无人物档案）';
   return characters
     .map((c) => {
@@ -182,6 +208,10 @@ export function formatCharacters(characters: Character[]): string {
         p.rules && `行为准则（硬约束）：${p.rules}`,
         c.current_state && `当前状态：${c.current_state}`,
       ].filter(Boolean);
+      const trace = stateTrace?.[c.id];
+      if (trace?.length) {
+        lines.push(`状态轨迹：${trace.map((t) => `第 ${t.chapterIdx} 章 ${t.state}`).join(' → ')}`);
+      }
       return lines.join('\n');
     })
     .join('\n\n');
@@ -211,13 +241,14 @@ export function formatRules(rules: WorldRule[], power: PowerSystem | null): stri
   return parts.length ? parts.join('\n\n') : '（暂无世界观规则）';
 }
 
-export function formatForeshadowings(fs: Foreshadowing[]): string {
+export function formatForeshadowings(fs: Foreshadowing[], currentIdx?: number): string {
   if (!fs.length) return '（本章无临近回收的伏笔）';
   return fs
-    .map(
-      (f) =>
-        `· ${f.title}（埋于第 ${f.planted_chapter} 章，计划第 ${f.due_chapter} 章回收）\n  内容：${f.content}\n  回收方式：${f.resolve_plan || '待定'}`
-    )
+    .map((f) => {
+      // 逾期伏笔必须显式报警：长篇里最忌讳埋了就忘，AI 看到才知道该收了
+      const late = currentIdx && f.status === 'pending' && currentIdx - f.due_chapter > 6 ? `【已逾期 ${currentIdx - f.due_chapter} 章，本章须回收或给出交代】` : '';
+      return `· ${late}${f.title}（埋于第 ${f.planted_chapter} 章，计划第 ${f.due_chapter} 章回收）\n  内容：${f.content}\n  回收方式：${f.resolve_plan || '待定'}`;
+    })
     .join('\n');
 }
 
@@ -236,12 +267,15 @@ export function formatRecap(summaries: ChapterSummary[], prev: Chapter | null): 
   return parts.length ? parts.join('\n') : '（尚无前情摘要，这是开篇章节）';
 }
 
-export function formatLongRecap(summaries: (ChapterSummary & { chapter_idx: number })[], currentIdx: number): string {
-  const rows = summaries.filter((s) => s.confirmed === 1 && s.chapter_idx < currentIdx);
-  if (!rows.length) return '（尚无已确认的前情）';
-  const picks = rows.length <= 24 ? rows : rows.filter((_, i) => i % 4 === 0 || i >= rows.length - 6);
-  const lines = picks.map((s) => `· 第 ${s.chapter_idx} 章：${(s.core_event || '').replace(/\s+/g, ' ').slice(0, 70)}`);
-  return lines.join('\n').slice(0, 2600);
+/**
+ * 全书前情回放。
+ * 旧实现把已确认的逐章摘要线性摊开再 slice(0, 2600)——按章号从头截，
+ * 实测第 334 章只覆盖到第 245 章，最近 85 章反而被砍掉，属方向性错误。
+ * 现改为分层装配（近章 → 段落 → 卷 → 全书 → 事实台账），每层预算恒定，
+ * 且分配方向是「从最新往回」，超限先丢最旧的。
+ */
+export function formatLongRecap(workId: number, currentIdx: number): string {
+  return formatLayeredRecap(workId, currentIdx).text;
 }
 
 export function formatVolumePlan(bundle: MemoryBundle): string {
@@ -271,6 +305,13 @@ export function formatPlanContext(bundle: MemoryBundle): string {
   const finalCount = rows.filter((c) => c.status === 'final').length;
   const writtenWords = rows.reduce((sum, c) => sum + (c.word_count || 0), 0);
   const idx = chapter?.idx ?? 1;
+  // 全书主线是「剧情合理」的锚点：没有它，写到中后段必然跑偏，因此常驻提示词
+  const m = db.prepare(`SELECT * FROM mainlines WHERE work_id = ?`).get(work.id) as
+    | { motivation: string; obstacle: string; goal: string; cost: string; growth: string; act1: string; act2: string; act3: string }
+    | undefined;
+  const mainline = m
+    ? `全书主线｜动机：${m.motivation || '—'}｜障碍：${m.obstacle || '—'}｜目标：${m.goal || '—'}｜代价：${m.cost || '—'}｜成长：${m.growth || '—'}\n三幕：一幕 ${m.act1 || '—'}；二幕 ${m.act2 || '—'}；三幕 ${m.act3 || '—'}`
+    : '（尚未设定全书主线，请先在大纲规划中生成）';
   const stage = stageFor(idx, plan.totalChapters);
   const volumeRows = db
     .prepare(`SELECT idx, title FROM chapters WHERE work_id = ? AND volume_id = ? ORDER BY idx`)
@@ -281,6 +322,7 @@ export function formatPlanContext(bundle: MemoryBundle): string {
     `已写 ${written} 章（${wordLabel(writtenWords)}字），已定稿 ${finalCount} 章，当前进度 ${Math.min(100, Math.round((written / Math.max(1, plan.totalChapters)) * 100))}%。`,
     `当前为第 ${idx} 章，处于全书 ${Math.min(100, Math.round((idx / plan.totalChapters) * 100))}% 位置｜阶段：${stage.label}。`,
     stage.guidance,
+    mainline,
     volume ? `当前卷《${volume.title}》｜${position}｜起点：${volume.start_state || '—'}|核心冲突：${volume.core_conflict || '—'}|终点：${volume.end_state || '—'}` : '',
   ].filter(Boolean).join('\n');
 }
@@ -288,13 +330,17 @@ export function formatPlanContext(bundle: MemoryBundle): string {
 export function assembleChapterBlocks(bundle: MemoryBundle) {
   const { work, chapter, volume } = bundle;
   const pw = bundle.power;
+  const idx = chapter?.idx ?? 1;
+  const layered = formatLayeredRecap(bundle.work.id, idx);
+  const canonRows = listCanonFacts(bundle.work.id, 24);
   return {
-    characters: formatCharacters(bundle.characters),
+    characters: formatCharacters(bundle.characters, bundle.stateTrace),
     rules: formatRules(bundle.rules, pw),
-    foreshadowings: formatForeshadowings(bundle.foreshadowings),
+    foreshadowings: formatForeshadowings(bundle.foreshadowings, idx),
     recap: formatRecap(bundle.summaries, bundle.prevChapter),
     plan: formatPlanContext(bundle),
-    long_recap: formatLongRecap(bundle.allSummaries, chapter?.idx ?? 1),
+    long_recap: layered.text,
+    canon: canonRows.length ? canonRows.map((f) => `· 第 ${f.source_chapter} 章已坐实：${f.fact}`).join('\n') : '（暂无已坐实事实）',
     volume_plan: formatVolumePlan(bundle),
     chapter: chapter ? `第 ${chapter.idx} 章《${chapter.title}》` : '未命名章节',
     task: chapter?.task_card || '（未填写任务卡）',
@@ -328,7 +374,10 @@ const LONG_FORM_RULES = `【长线连续性硬约束】
 2. 人物当前状态、能力边界、已定死世界观规则不得矛盾；未确认的设定只能作为传闻或留白，不得写成事实。
 3. 长篇节奏：开篇立局、中段升级、卷末兑现；每一章至少推进一件事，并留下一个具体钩子。
 4. 对话必须符合人物说话习惯；不要用旁白解释情绪，把情绪落在动作、物件与选择上。
-5. 若本章涉及旧人物或旧事件，必须与「全书关键情节回放」保持一致，不得改写已发生的事实。`;
+5. 若本章涉及旧人物或旧事件，必须与「全书关键情节回放」保持一致，不得改写已发生的事实。
+6. 「已坐实事实台账」里的每一条都是已发生的事实，本章不得推翻、不得给出矛盾版本；需要颠覆时必须先写颠覆过程。
+7. 标注为「已逾期」的伏笔，本章必须回收或至少给出明确交代，不得继续悬着。
+8. 人物立体性：主角与重要配角在本章要有一次体现其内在矛盾的具体选择或行为（恐惧、软肋、行为准则三者至少命中一个），不允许只推进剧情不塑造人物。`;
 
 export function buildChapterPrompt(bundle: MemoryBundle, extraVars: Record<string, string> = {}) {
   const blocks = assembleChapterBlocks(bundle);
@@ -352,11 +401,15 @@ export interface MemoryStat {
   foreshadowings: number;
   summaries: number;
   omitted: string[];
+  /** 分层记忆各层的条目数，长线是否真的建起来了看这里 */
+  layers?: { arc: number; volume: number; book: number; canon: number };
 }
 
 export function memoryStats(bundle: MemoryBundle): MemoryStat {
   const blocks = assembleChapterBlocks(bundle);
   const skillText = skillBlockFor(bundle.skills);
+  const arcs = listArcSummaries(bundle.work.id);
+  const canonCount = listCanonFacts(bundle.work.id, 999).length;
   const files =
     bundle.characters.length +
     bundle.rules.length +
@@ -364,8 +417,11 @@ export function memoryStats(bundle: MemoryBundle): MemoryStat {
     bundle.allSummaries.length +
     (bundle.style ? 1 : 0) +
     1 +
-    bundle.skills.length;
+    bundle.skills.length +
+    arcs.length +
+    canonCount;
   const tokens = estimateTokens(
+    // canon 已作为分层回放的第一段并入 long_recap，这里不重复计入，否则 token 会虚高
     `${blocks.characters}\n${blocks.rules}\n${blocks.foreshadowings}\n${blocks.recap}\n${blocks.plan}\n${blocks.long_recap}\n${blocks.volume_plan}\n${blocks.chapter}\n${blocks.task}\n${blocks.volume}\n${blocks.style}\n${skillText}`
   );
   return {
@@ -376,5 +432,11 @@ export function memoryStats(bundle: MemoryBundle): MemoryStat {
     foreshadowings: bundle.foreshadowings.length,
     summaries: bundle.allSummaries.length,
     omitted: bundle.omitted,
+    layers: {
+      arc: arcs.filter((a) => a.level === 'arc').length,
+      volume: arcs.filter((a) => a.level === 'volume').length,
+      book: arcs.filter((a) => a.level === 'book').length,
+      canon: canonCount,
+    },
   };
 }

@@ -15,6 +15,7 @@ import {
 } from '../ai/chapter';
 import type { Chapter, User, Work } from '../types';
 import { countWords, parseJSON } from '../utils';
+import { syncCanonFacts } from '../longform';
 
 async function user() {
   const u = await getCurrentUser();
@@ -315,10 +316,18 @@ export async function confirmSummaryAction(
       }
     }
 
+    // 揭示内容沉淀进事实台账：后续章节直接读台账，不再重读几百章摘要，也防 AI 改写已发生的事实
+    const canonAdded = syncCanonFacts(workId);
     db.prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(workId);
-    logActivity(workId, u.id, 'summary_confirm', `第 ${chapter.idx} 章摘要已确认并回写记忆库`, { chapterId });
+    logActivity(
+      workId,
+      u.id,
+      'summary_confirm',
+      `第 ${chapter.idx} 章摘要已确认并回写记忆库${canonAdded ? `，新增 ${canonAdded} 条已坐实事实` : ''}`,
+      { chapterId }
+    );
     invalidate(workId);
-    return { ok: true };
+    return { ok: true, canonAdded };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '回写失败' };
   }

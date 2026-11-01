@@ -20,6 +20,7 @@ import ChatTab from '@/components/workspace/ChatTab';
 import TeamTab from '@/components/workspace/TeamTab';
 import CoWriteTab from '@/components/workspace/CoWriteTab';
 import PublishTab from '@/components/workspace/PublishTab';
+import LongformTab from '@/components/workspace/LongformTab';
 import WorkModelSelect from '@/components/workspace/WorkModelSelect';
 import SearchPanel from '@/components/workspace/SearchPanel';
 
@@ -30,6 +31,7 @@ const TABS = [
   { key: 'memory', label: '外置记忆库' },
   { key: 'graph', label: '图谱' },
   { key: 'outline', label: '大纲规划' },
+  { key: 'longform', label: '长线' },
   { key: 'write', label: '写作台' },
   { key: 'cowrite', label: '辅助写作' },
   { key: 'quality', label: '质量防线' },
@@ -199,6 +201,7 @@ export default async function WorkPage({
         {tab === 'memory' && <MemoryTab data={data} />}
         {tab === 'graph' && <GraphTab data={data} />}
         {tab === 'outline' && <OutlineTab data={data} />}
+        {tab === 'longform' && <LongformTab data={data} />}
         {tab === 'write' && <WriteTab data={data} />}
         {tab === 'cowrite' && <CoWriteTab data={data} />}
         {tab === 'quality' && <QualityTab data={data} />}
