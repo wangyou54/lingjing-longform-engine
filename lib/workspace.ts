@@ -9,6 +9,7 @@ import type {
   Asset,
   Chapter,
   ChapterAssignment,
+  ChapterMeta,
   ChapterSummary,
   Character,
   CharacterState,
@@ -47,7 +48,7 @@ export interface WorkspaceData {
   workRole?: 'owner' | 'editor' | 'viewer';
   mainline: Mainline | null;
   volumes: Volume[];
-  chapters: Chapter[];
+  chapters: ChapterMeta[];
   characters: Character[];
   rules: WorldRule[];
   power: PowerSystem | null;
@@ -78,7 +79,7 @@ export interface WorkspaceData {
   pitfalls: ReturnType<typeof pitfallState>;
   golden: ReturnType<typeof goldenThree>;
   memoryPreview: {
-    chapter: Chapter | null;
+    chapter: ChapterMeta | null;
     stats: ReturnType<typeof memoryStats>;
     characters: string[];
     rules: number;
@@ -100,7 +101,19 @@ export function loadWorkspace(workId: number): WorkspaceData {
   if (!work) throw new Error('作品不存在');
   const mainline = (db.prepare(`SELECT * FROM mainlines WHERE work_id = ?`).get(workId) as Mainline) ?? null;
   const volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(workId) as Volume[];
-  const chapters = db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx`).all(workId) as Chapter[];
+  // 只取元数据：正文（draft / final）按需通过 loadChapterBody 单独读取。
+  // 整书正文随列表下发的代价见 docs/update-plan-v2.md（实测单次切 Tab 传输 1.34MB）。
+  const chapters = db
+    .prepare(
+      `SELECT id, work_id, volume_id, idx, title, task_card, task_type, rhythm,
+              hook_type, hook_status, hook_due_idx, outline, word_count, status,
+              created_at, updated_at,
+              CASE WHEN TRIM(COALESCE(final, '')) <> '' OR TRIM(COALESCE(draft, '')) <> ''
+                   THEN 1 ELSE 0 END AS has_body,
+              LENGTH(TRIM(COALESCE(NULLIF(final, ''), draft, ''))) AS body_chars
+       FROM chapters WHERE work_id = ? ORDER BY idx`
+    )
+    .all(workId) as ChapterMeta[];
   const characters = db.prepare(`SELECT * FROM characters WHERE work_id = ? ORDER BY CASE tier WHEN 'lead' THEN 0 WHEN 'support' THEN 1 ELSE 2 END, id`).all(workId) as Character[];
   const rules = db.prepare(`SELECT * FROM world_rules WHERE work_id = ? ORDER BY id`).all(workId) as WorldRule[];
   const power = (db.prepare(`SELECT * FROM power_system WHERE work_id = ?`).get(workId) as PowerSystem) ?? null;
@@ -192,7 +205,7 @@ export function loadWorkspace(workId: number): WorkspaceData {
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
   const pendingForeshadow = foreshadowings.filter((f) => f.status === 'pending').length;
   const unconfirmed = chapters.filter(
-    (c) => (c.final || c.draft) && !summaries.some((s) => s.chapter_id === c.id && s.confirmed === 1)
+    (c) => c.has_body && !summaries.some((s) => s.chapter_id === c.id && s.confirmed === 1)
   ).length;
 
   return {
@@ -247,4 +260,16 @@ export function loadWorkspace(workId: number): WorkspaceData {
       unconfirmedSummaries: unconfirmed,
     },
   };
+}
+
+/**
+ * 按需读取单章正文。
+ * 工作台的章节列表只带元数据，编辑与辅助写作在真正需要时才取正文，
+ * 避免把整书正文塞进每次页面切换的 RSC payload。
+ */
+export function loadChapterBody(chapterId: number): { draft: string; final: string } | null {
+  const row = getDb()
+    .prepare(`SELECT draft, final FROM chapters WHERE id = ?`)
+    .get(chapterId) as { draft: string; final: string } | undefined;
+  return row ?? null;
 }

@@ -85,8 +85,8 @@ export default function StatsTab({ data }: { data: WorkspaceData }) {
           </div>
           <div className="max-h-[420px] divide-y divide-ink-900/[0.05] overflow-y-auto">
             {latestChapters.map((chapter) => {
-              const text = chapter.final || chapter.draft || '';
-              const words = countWords(text);
+              // word_count 由保存时用 countWords 写入，与旧版直接数字符一致；body_chars 仅作兜底
+              const words = chapter.word_count || chapter.body_chars || 0;
               const pct = Math.min(100, Math.round((words / Math.max(1, work.chapter_words)) * 100));
               return (
                 <Link

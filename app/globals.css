@@ -218,3 +218,24 @@ input[type='range'] {
   background-size: 200% 100%;
   animation: shimmer 1.6s ease infinite;
 }
+
+/* 顶部路由进度条：切 Tab 属于 searchParams 变化，loading.tsx 不会触发，用它给即时反馈 */
+@keyframes routeGrow {
+  0% {
+    transform: scaleX(0.04);
+  }
+  45% {
+    transform: scaleX(0.55);
+  }
+  100% {
+    transform: scaleX(0.92);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  @keyframes routeGrow {
+    0%,
+    100% {
+      transform: scaleX(0.6);
+    }
+  }
+}

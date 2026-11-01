@@ -70,7 +70,7 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
   const published = summaries.filter((s) => s.confirmed === 1).length;
   const buffer = Math.max(0, stats.finalChapters - published);
   const pendingSummary = chapters.filter(
-    (ch) => (ch.final || ch.draft) && !summaries.some((s) => s.chapter_id === ch.id && s.confirmed === 1)
+    (ch) => ch.has_body && !summaries.some((s) => s.chapter_id === ch.id && s.confirmed === 1)
   );
 
   const save = () =>

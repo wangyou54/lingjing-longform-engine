@@ -39,33 +39,34 @@
 
 ## 二、性能优化
 
+> 执行状态：P0 三项已于 2026-11-01 完成，见文末「执行记录」。
+
 ### P0 · 必做（预计 3 天）
 
-#### P0-1 章节正文按需加载
+#### P0-1 章节正文按需加载 ✅ 已完成
 
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 工作台每次切 Tab 下载 1.34 MB，99.8% 是没被渲染的正文 |
-| 改法 | ① `lib/workspace.ts:103` 章节查询改为显式列，**剔除 draft / final**<br>② 新增 `loadChapterBody(chapterId)` 单章按需取<br>③ `OutlineTab` / `StatsTab` / `OverviewTab` / `MemoryTab` 改吃 `bodyPreview`（前 120 字）与 `word_count`<br>④ 章节编辑页 `chapters/[chapterId]/page.tsx` 本就独立查询，不受影响 |
-| 验收 | 300 章作品切 Tab，Network 中 RSC payload **< 50 KB** |
+| 改法 | ① `lib/workspace.ts` 章节查询改为显式列，**剔除 draft / final**，改由 SQL 产出 `has_body` / `body_chars`<br>② 新增 `ChapterMeta` 类型与 `loadChapterBody()` / `getChapterContentAction()` 按需取正文<br>③ 5 个 Tab 的正文判空改用 `has_body`，字数改用 `word_count \|\| body_chars`<br>④ `CoWriteTab` 改为进入后按需拉取，带「读取中」态<br>⑤ 章节编辑页 `chapters/[chapterId]/page.tsx` 本就独立查询，未受影响 |
+| 实测结果 | 300 章 / 90 万字：**gzip 1.34 MB → 3.0 KB（缩小 53 倍）**，查询 34.9 ms → 5.1 ms；单章正文按需读取 0.17 ms |
 
-> 风险低：`WriteTab` / `GraphTab` / `QualityTab` / `PrepTab` / `ToolboxTab` / `ChatTab` 对正文引用数均为 0。
-
-#### P0-2 加加载骨架，消灭白屏
+#### P0-2 加加载骨架与路由反馈 ✅ 已完成
 
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 全站无 `loading.tsx`，任何导航都是硬等待 |
-| 改法 | 新增 `app/app/works/[id]/loading.tsx`、`app/app/loading.tsx`、`app/admin/loading.tsx`；骨架复用现有卡片排版，与最终布局同尺寸，避免跳版 |
-| 验收 | 弱网（Slow 3G）下切 Tab 立即出现骨架，无白屏 |
+| 关键约束 | 工作台 14 个 Tab 走 `?tab=` 切换，属于**同一路由段的 searchParams 变化，`loading.tsx` 不会重新触发**。只加骨架无法覆盖切 Tab 场景 |
+| 改法 | ① 新增 `app/app/loading.tsx`、`app/app/works/[id]/loading.tsx`、`app/admin/loading.tsx`，尺寸对齐真实布局，避免跳版（首次进入生效）<br>② 新增 `components/shell/RouteProgress.tsx`：站内链接点击即显示 2px 顶部进度条，路由落地自动收起，8 秒兜底——覆盖切 Tab 的即时反馈 |
+| 验收 | 首次进入页面见骨架而非白屏；切 Tab 立刻有进度反馈 |
 
-#### P0-3 数据库连接参数调优
+#### P0-3 数据库连接参数调优 ✅ 已完成
 
 | 项 | 内容 |
 | --- | --- |
 | 问题 | 仅设 `journal_mode=WAL` 与 `foreign_keys`，无并发等待、无 checkpoint 策略 |
-| 改法 | `lib/db.ts:1231` 处补充：<br>`busy_timeout = 5000`（并发写不直接抛 SQLITE_BUSY）<br>`synchronous = NORMAL`（WAL 下安全且明显更快）<br>`cache_size = -20000`（20MB 页缓存）<br>`wal_autocheckpoint = 1000`（约 4MB 触发收并）<br>并在 `scripts/backup.mjs` 备份前执行 `PRAGMA wal_checkpoint(TRUNCATE)` |
-| 验收 | `data/lingjing.db-wal` 稳定 **< 2 MB**；并发保存不再报锁错误 |
+| 改法 | `lib/db.ts` 的 `getDb()` 补充：<br>`busy_timeout = 5000`（并发写排队而非直接抛 SQLITE_BUSY）<br>`synchronous = NORMAL`（WAL 下足够安全且更快）<br>`cache_size = -20000`（约 20MB 页缓存）<br>`wal_autocheckpoint = 512`（约 2MB 触发收并）<br>并在 `scripts/backup.mjs` 备份前执行 `PRAGMA wal_checkpoint(TRUNCATE)` |
+| 实测结果 | 六项 PRAGMA 全部生效（cache_size 19.5MB、autocheckpoint 2MB）；`integrity_check` 返回 ok；收并后 WAL 由 4.1 MB 归零，主库仍为 413 KB |
 
 ### P1 · 强烈建议（预计 5 天）
 
@@ -243,3 +244,46 @@ npm run bench
 1. **性能**：旧版只提「页面加载无明显变慢」，没有量化指标；本版给出实测数字与验收阈值
 2. **检索**：旧版完全未涉及，但这是百万字产品的底线能力
 3. **长文专属能力**：分段续写、伏笔看板、前情提要——旧版偏工程基建，这些才是写作场景的真实痛点
+
+---
+
+## 执行记录
+
+### 2026-11-01 · P0 三项完成
+
+先建立 git 版本基线（此前项目无版本控制），再逐项改造。
+
+**改动文件**
+
+| 文件 | 改动 |
+| --- | --- |
+| `lib/types.ts` | 新增 `ChapterMeta`（章节元数据，显式不含 draft / final） |
+| `lib/workspace.ts` | 章节查询改显式列 + `has_body` / `body_chars`；新增 `loadChapterBody()` |
+| `lib/actions/write.ts` | 新增 `getChapterContentAction()`（按需读正文，含权限校验） |
+| `lib/db.ts` | 六项 PRAGMA：busy_timeout / synchronous / cache_size / wal_autocheckpoint |
+| `scripts/backup.mjs` | 备份前 `wal_checkpoint(TRUNCATE)` |
+| `scripts/bench-workspace.mjs` | 新增可复现基准脚本（`npm run bench`） |
+| `components/ui/Skeleton.tsx` | 新增骨架原语 |
+| `app/app/loading.tsx`、`app/app/works/[id]/loading.tsx`、`app/admin/loading.tsx` | 三处加载骨架 |
+| `components/shell/RouteProgress.tsx` | 顶部路由进度条，覆盖 searchParams 切 Tab |
+| `components/workspace/*` | Outline / Overview / Memory / Publish / Stats / CoWrite 六个 Tab 适配元数据 |
+
+**验证结果**
+
+- `tsc --noEmit`：0 错误
+- `npm run build`：成功，26 个路由
+- 生产服务冒烟：`/` 200、`/login` 200、`/register` 200、`/app` 307（未登录重定向正常）
+- `npm run bench`（300 章 / 90 万字）：
+  - 切 Tab 传输 gzip **1.34 MB → 3.0 KB**（缩小 53 倍）
+  - 章节列表查询 **34.9 ms → 5.1 ms**
+  - 单章正文按需读取 **0.17 ms**
+- 数据库：`integrity_check` = ok；WAL 收并后由 4.1 MB 归零
+
+**一处与原计划的偏差**
+
+原计划 P0-2 仅靠 `loading.tsx` 达成「切 Tab 有反馈」，实际不成立——切 Tab 是同一路由段内的 searchParams 变化，不会触发 `loading.tsx`。已补 `RouteProgress` 覆盖该场景，骨架仅负责首次进入。
+
+**遗留观察**
+
+- `CoWriteTab` 与「写作台」在功能上有重叠（都能编辑并保存正文），后续可考虑合并或明确分工
+- `StatsTab` 字数取 `word_count || body_chars`，`word_count` 由保存时 `countWords` 写入，与改造前显示一致

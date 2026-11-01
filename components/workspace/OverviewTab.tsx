@@ -48,14 +48,14 @@ export default function OverviewTab({ data }: { data: WorkspaceData }) {
     { label: '建立主角人物卡并锁定四项骨架', done: data.characters.some((c) => c.tier === 'lead' && parseJSON<string[]>(c.locked_fields, []).length >= 4), tab: 'prep' },
     { label: '准备一份风格样本', done: data.styles.length > 0, tab: 'prep' },
     { label: '填写三幕主线与章节任务卡', done: !!(data.mainline?.act1 && data.mainline.act2 && data.mainline.act3), tab: 'outline' },
-    { label: '生成第一章初稿', done: chapters.some((c) => (c.draft || c.final).length > 0), tab: 'write' },
+    { label: '生成第一章初稿', done: chapters.some((c) => c.has_body), tab: 'write' },
     { label: '确认至少一章摘要并回写记忆库', done: data.summaries.some((s) => s.confirmed === 1), tab: 'write' },
   ];
   const undone = steps.filter((s) => !s.done);
   const readiness = Math.round(((steps.length - undone.length) / steps.length) * 100);
 
   const recentChapters = [...chapters].sort((a, b) => b.idx - a.idx).slice(0, 6);
-  const hasContent = chapters.some((c) => c.draft || c.final);
+  const hasContent = chapters.some((c) => c.has_body);
   const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
   const planProgress = Math.min(100, Math.round((stats.totalWords / Math.max(1, plan.totalWords)) * 100));
 

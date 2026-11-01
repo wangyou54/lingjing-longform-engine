@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useCallback, useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Copy,
@@ -15,7 +15,7 @@ import {
   ClipboardPaste,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import { saveChapterContentAction } from '@/lib/actions/write';
+import { getChapterContentAction, saveChapterContentAction } from '@/lib/actions/write';
 import { assistWriteAction } from '@/lib/actions/cowrite';
 import type { AssistMode } from '@/lib/ai/cowrite';
 import { Badge, Card, SectionHeading } from '@/components/ui/primitives';
@@ -41,10 +41,9 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   const editable = chapters.filter((c) => c.status !== 'final');
   const [chapterId, setChapterId] = useState<number>(editable[0]?.id ?? chapters[0]?.id ?? 0);
   const chapter = chapters.find((c) => c.id === chapterId);
-  const [content, setContent] = useState(() => {
-    const ch = editable[0] ?? chapters[0];
-    return ch ? ch.draft || ch.final || '' : '';
-  });
+  // 正文不再随工作台列表下发（整书体积过大），进入本页后按需拉取
+  const [content, setContent] = useState('');
+  const [bodyLoading, setBodyLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const [result, setResult] = useState<AssistResultState>(null);
@@ -55,6 +54,25 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   const selectedText = content.slice(selection.start, selection.end).trim();
   const words = countWords(content);
 
+  const loadBody = useCallback(
+    async (id: number) => {
+      setBodyLoading(true);
+      const res = await getChapterContentAction(id);
+      if (res.ok) {
+        setContent(res.content ?? '');
+      } else {
+        setContent('');
+        toast(res.error || '读取正文失败', 'error');
+      }
+      setBodyLoading(false);
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    if (chapterId) void loadBody(chapterId);
+  }, [chapterId, loadBody]);
+
   const switchChapter = (id: number) =>
     start(async () => {
       if (dirty && chapterId) {
@@ -64,9 +82,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
           return;
         }
       }
-      const next = chapters.find((c) => c.id === id);
       setChapterId(id);
-      setContent(next ? next.draft || next.final || '' : '');
       setDirty(false);
       setResult(null);
       setSelection({ start: 0, end: 0 });
@@ -156,7 +172,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
             </Badge>
           </div>
           <div className="flex items-center gap-3 text-[9.5px] text-ink-400">
-            <span className="num">{fmt(words)} 字</span>
+            <span className="num">{bodyLoading ? '读取中…' : `${fmt(words)} 字`}</span>
             <span className={cn(dirty ? 'text-[#a07a20]' : 'text-ink-400')}>{dirty ? '未保存' : '已同步'}</span>
             <button onClick={save} disabled={pending || !dirty} className="btn-ghost !px-2.5 !py-1.5 !text-[10.5px]">
               {pending ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />} 保存
@@ -166,19 +182,24 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
         <div className="px-6 py-6 sm:px-9 sm:py-8">
           {chapter?.status === 'final' ? (
             <div className="prose-doc">
-              {(content || '（无正文）').split(/\n+/).filter(Boolean).map((p, i) => (
-                <p key={i} className="doc-p">{p}</p>
-              ))}
+              {bodyLoading ? (
+                <p className="doc-p text-ink-300">正在读取正文…</p>
+              ) : (
+                (content || '（无正文）').split(/\n+/).filter(Boolean).map((p, i) => (
+                  <p key={i} className="doc-p">{p}</p>
+                ))
+              )}
             </div>
           ) : (
             <textarea
               value={content}
+              disabled={bodyLoading}
               onChange={(e) => {
                 setContent(e.target.value);
                 setDirty(true);
               }}
               onSelect={(e) => setSelection({ start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })}
-              placeholder="从这里开始写。写不动时，用右侧「续写一段」让 AI 补下一段，自己再改。"
+              placeholder={bodyLoading ? '正在读取正文…' : '从这里开始写。写不动时，用右侧「续写一段」让 AI 补下一段，自己再改。'}
               className="min-h-[56vh] w-full resize-none bg-transparent font-sans text-[16px] leading-[2.05] text-ink-800 outline-none placeholder:text-ink-300"
             />
           )}

@@ -50,7 +50,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
   const overdue = foreshadowings.filter((f) => f.status === 'pending' && f.due_chapter <= latestIdx);
   const staleRules = rules.filter((r) => r.rule_type === 'fixed' && r.referenced === 0);
   const noState = characters.filter((c) => !c.current_state);
-  const unconfirmed = data.chapters.filter((c) => (c.draft || c.final) && !summaries.some((s) => s.chapter_id === c.id && s.confirmed === 1));
+  const unconfirmed = data.chapters.filter((c) => c.has_body && !summaries.some((s) => s.chapter_id === c.id && s.confirmed === 1));
 
   const handleCandidate = (id: number, action: 'accept' | 'ignore') => {
     setBusyId(id);

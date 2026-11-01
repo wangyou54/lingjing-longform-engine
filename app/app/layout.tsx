@@ -7,6 +7,7 @@ import { fmt } from '@/lib/utils';
 import { Logo } from '@/components/Logo';
 import { SideNav } from '@/components/shell/SideNav';
 import { MobileNav } from '@/components/shell/MobileNav';
+import { RouteProgress } from '@/components/shell/RouteProgress';
 import { AnnouncementBanner } from '@/components/shell/AnnouncementBanner';
 import { PLAN_INFO } from '@/lib/pricing';
 import type { Announcement, Work } from '@/lib/types';
@@ -38,6 +39,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <div className="min-h-screen">
       <div className="ambient" aria-hidden />
+      <RouteProgress />
       <SideNav
         user={{ id: user.id, name: user.name, role: user.role, plan: user.plan, points: user.points + user.quota_points }}
         works={works}

@@ -22,7 +22,7 @@ import {
   Check,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import type { Chapter, Volume } from '@/lib/types';
+import type { ChapterMeta, Volume } from '@/lib/types';
 import type { BookPlanDraft } from '@/lib/plan';
 import { planSummaryText, resolveBookPlan, wordLabel } from '@/lib/plan';
 import { appendChapters, deleteChapter, saveChapterMeta, saveOutlineMainline, saveVolume } from '@/lib/actions/work';
@@ -56,7 +56,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const canManage = !!data.canManageMembers;
   const canEdit = data.workRole !== 'viewer';
   const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
-  const hasBody = chapters.some((c) => (c.draft || c.final || '').trim().length > 0);
+  const hasBody = chapters.some((c) => c.has_body);
   const writtenChapters = chapters.filter((c) => c.word_count > 0).length;
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
   const [mainlineForm, setMainlineForm] = useState({
@@ -543,7 +543,7 @@ function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean
   );
 }
 
-function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }: { workId: number; volume: Volume; chapters: Chapter[]; mainline: WorkspaceData['mainline']; canManage: boolean; canEdit: boolean }) {
+function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }: { workId: number; volume: Volume; chapters: ChapterMeta[]; mainline: WorkspaceData['mainline']; canManage: boolean; canEdit: boolean }) {
   const [open, setOpen] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [form, setForm] = useState({ title: volume.title, start_state: volume.start_state, core_conflict: volume.core_conflict, end_state: volume.end_state });
@@ -692,7 +692,7 @@ function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }:
       >
         <div className="space-y-3">
           <div className="rounded-xl bg-ink-900/[0.03] px-3 py-2.5 text-[10px] leading-relaxed text-ink-500">
-            本卷共 {chapters.length} 章，其中 {chapters.filter((c) => c.status !== 'final' && !(c.draft || c.final).trim()).length} 章可生成任务卡。
+            本卷共 {chapters.length} 章，其中 {chapters.filter((c) => c.status !== 'final' && !c.has_body).length} 章可生成任务卡。
             起点：{volume.start_state || '—'}｜冲突：{volume.core_conflict || '—'}｜终点：{volume.end_state || '—'}
           </div>
           <div>
@@ -753,7 +753,7 @@ function AddChaptersButton({ workId, volumeId }: { workId: number; volumeId: num
   );
 }
 
-function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: Chapter; canManage: boolean }) {
+function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: ChapterMeta; canManage: boolean }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const [aiPending, startAi] = useTransition();

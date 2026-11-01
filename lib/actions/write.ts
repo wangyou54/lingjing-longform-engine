@@ -175,6 +175,23 @@ export async function getVersionContentAction(versionId: number) {
   }
 }
 
+/**
+ * 读取单章正文。
+ * 工作台的章节列表只带元数据（见 ChapterMeta），辅助写作等需要正文的地方按需调用。
+ */
+export async function getChapterContentAction(chapterId: number) {
+  try {
+    const u = await user();
+    const db = getDb();
+    const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+    if (!chapter) return { ok: false, error: '章节不存在' };
+    if (!workRoleFor(chapter.work_id, u)) return { ok: false, error: '无权访问该作品' };
+    return { ok: true, content: chapter.final || chapter.draft || '' };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '读取章节失败' };
+  }
+}
+
 export async function generateSummaryAction(chapterId: number, modelId?: number | null) {
   try {
     const u = await user();

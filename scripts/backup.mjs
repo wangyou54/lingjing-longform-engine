@@ -20,6 +20,8 @@ const dest = path.join(outDir, `lingjing-${stamp}.db`);
 
 const db = new Database(dbPath);
 try {
+  // 备份前先把 WAL 收并回主库，避免备份期间 WAL 继续膨胀
+  db.pragma('wal_checkpoint(TRUNCATE)');
   await db.backup(dest);
   const size = fs.statSync(dest).size;
   console.log(`备份完成：${path.relative(root, dest)}（${(size / 1024).toFixed(1)} KB）`);

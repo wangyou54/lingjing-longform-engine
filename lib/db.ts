@@ -1230,6 +1230,15 @@ export function getDb(): Database.Database {
     const db = new Database(DB_PATH);
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
+    // 并发与磁盘占用调优
+    // busy_timeout：多请求同时写入时排队等待，而不是直接抛 SQLITE_BUSY
+    db.pragma('busy_timeout = 5000');
+    // WAL 模式下 NORMAL 已足够安全（最坏只丢最后一个事务，不会损坏库），写入更快
+    db.pragma('synchronous = NORMAL');
+    // 约 20MB 页缓存，减少长文作品反复读盘
+    db.pragma('cache_size = -20000');
+    // 约 2MB 触发自动收并，避免 WAL 无限膨胀（实测曾涨到主库的 10 倍）
+    db.pragma('wal_autocheckpoint = 512');
     migrate(db);
     seed(db);
     globalForDb.__ljDb = db;

@@ -137,6 +137,34 @@ export interface Chapter {
   updated_at: string;
 }
 
+/**
+ * 章节元数据：工作台列表专用，**不含 draft / final 正文**。
+ * 正文动辄整书百万字，随列表下发会让每次切 Tab 传输数 MB，
+ * 需要正文的地方一律走 loadChapterBody / getChapterContentAction 按需取。
+ */
+export interface ChapterMeta {
+  id: number;
+  work_id: number;
+  volume_id: number;
+  idx: number;
+  title: string;
+  task_card: string;
+  task_type: Chapter['task_type'];
+  rhythm: Chapter['rhythm'];
+  hook_type: Chapter['hook_type'];
+  hook_status: Chapter['hook_status'];
+  hook_due_idx: number | null;
+  outline: string;
+  word_count: number;
+  status: Chapter['status'];
+  created_at: string;
+  updated_at: string;
+  /** 是否已有正文（0/1），替代旧代码里对 draft / final 的判空 */
+  has_body: number;
+  /** 实际正文字符数，优先取定稿，避免依赖可能落后的 word_count */
+  body_chars: number;
+}
+
 export interface ChapterSummary {
   id: number;
   work_id: number;
