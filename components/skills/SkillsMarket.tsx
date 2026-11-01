@@ -31,11 +31,13 @@ function fmtBytes(n: number): string {
 
 export default function SkillsMarket({
   skills,
+  submissions = [],
   workId,
   mounted,
   canUpload,
 }: {
   skills: SkillRecord[];
+  submissions?: SkillRecord[];
   workId: number;
   mounted: string[];
   canUpload: boolean;
@@ -103,13 +105,19 @@ export default function SkillsMarket({
         toast(data.error || '上传失败', 'error');
         return;
       }
-      toast(`已收录《${data.name}》：${data.fileCount} 个文件，${fmtBytes(data.totalBytes)}`, 'success');
+      if (data.status === 'pending') {
+        toast(`《${data.name}》已提交审核：${data.fileCount} 个文件。管理员通过后会出现在广场。`, 'success');
+      } else {
+        toast(`已收录《${data.name}》：${data.fileCount} 个文件，${fmtBytes(data.totalBytes)}`, 'success');
+      }
       router.refresh();
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
     }
   };
+
+  const unfinished = submissions.filter((s) => s.status !== 'published');
 
   const remove = async (key: string) => {
     const res = await deleteSkillAction(key);
@@ -164,6 +172,30 @@ export default function SkillsMarket({
           )}
         </div>
       </div>
+
+      {unfinished.length > 0 && (
+        <Card className="mb-4 !bg-[#fdf8ec] !p-3.5">
+          <p className="text-[10.5px] font-medium text-[#8a6417]">我的提交（{unfinished.length}）</p>
+          <div className="mt-2 space-y-1.5">
+            {unfinished.map((s) => (
+              <div key={s.key} className="flex flex-wrap items-center gap-2 text-[9.5px]">
+                <Badge tone={s.status === 'pending' ? 'amber' : 'red'} className="!px-1.5 !py-0 !text-[8px]">
+                  {s.status === 'pending' ? '待审核' : '已驳回'}
+                </Badge>
+                <span className="text-ink-700">{s.name}</span>
+                <span className="text-ink-400">v{s.version}</span>
+                <button onClick={() => void openDetail(s.key)} className="text-ink-500 underline decoration-dotted hover:text-ink-900">
+                  查看
+                </button>
+                {s.review_note && <span className="text-[#8a6417]">原因：{s.review_note}</span>}
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-[8.5px] leading-relaxed text-[#8a6417]/80">
+            审核通过后才会出现在下面的广场里。被驳回的可以修改后重新上传。
+          </p>
+        </Card>
+      )}
 
       <div className="mb-4 flex flex-wrap items-center gap-1.5">
         {CATEGORIES.map((c) => (

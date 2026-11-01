@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { canAccessWork, getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { listSkills } from '@/lib/skills';
+import { listMySubmissions, listSkills } from '@/lib/skills';
 import SkillsMarket from '@/components/skills/SkillsMarket';
 
 export const dynamic = 'force-dynamic';
@@ -27,10 +27,13 @@ export default async function SkillsPage({
     : [];
 
   const skills = listSkills();
+  // 待审与被拒的提交对作者可见，避免上传后就石沉大海
+  const submissions = listMySubmissions(user.id);
 
   return (
     <SkillsMarket
       skills={skills}
+      submissions={submissions}
       workId={validWorkId}
       mounted={mounted}
       canUpload={true}

@@ -70,10 +70,13 @@ export async function POST(req: NextRequest) {
   });
 
   const totalBytes = pkg.totalBytes;
+  // 先审后发：普通用户上传进待审队列，管理员自己传的直接发布
+  const isAdmin = user.role === 'admin';
+  const status = isAdmin ? 'published' : 'pending';
   db.prepare(
     `INSERT INTO skills (key, name, version, description, category, tags, author_name, source, owner_id,
                          content, files, file_count, total_bytes, status)
-     VALUES (?, ?, ?, ?, '写作方法', '[]', ?, 'upload', ?, ?, ?, ?, ?, 'published')`
+     VALUES (?, ?, ?, ?, '写作方法', '[]', ?, 'upload', ?, ?, ?, ?, ?, ?)`
   ).run(
     key,
     name,
@@ -84,7 +87,8 @@ export async function POST(req: NextRequest) {
     pkg.skillMd,
     JSON.stringify(files),
     files.length,
-    totalBytes
+    totalBytes,
+    status
   );
 
   return Response.json({
@@ -93,6 +97,7 @@ export async function POST(req: NextRequest) {
     name,
     fileCount: files.length,
     totalBytes,
+    status,
     hasSkillMd: true,
   });
 }

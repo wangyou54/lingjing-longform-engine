@@ -37,12 +37,14 @@ export interface SkillRecord {
   tags: string[];
   author_name: string;
   source: 'builtin' | 'upload';
+  owner_id: number | null;
   content: string;
   files: { path: string; size: number }[];
   file_count: number;
   total_bytes: number;
   usage_count: number;
   status: string;
+  review_note?: string;
   created_at: string;
 }
 
@@ -64,6 +66,7 @@ function rowToSkill(row: any, withContent = true): SkillRecord {
     })(),
     author_name: row.author_name,
     source: row.source,
+    owner_id: row.owner_id ?? null,
     content: withContent ? row.content || '' : '',
     files: (() => {
       try {
@@ -97,6 +100,36 @@ export function listSkills(): SkillRecord[] {
 export function getSkill(key: string): SkillRecord | null {
   const row = getDb().prepare(`SELECT * FROM skills WHERE key = ? AND status = 'published'`).get(key) as any;
   return row ? rowToSkill(row) : null;
+}
+
+/** 不限状态读取：审核页与「我的提交」要用，调用方必须自己校验权限 */
+export function getSkillAnyStatus(key: string): SkillRecord | null {
+  const row = getDb().prepare(`SELECT * FROM skills WHERE key = ?`).get(key) as any;
+  return row ? rowToSkill(row) : null;
+}
+
+/** 待审队列：管理员用 */
+export function listPendingSkills(): SkillRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, key, name, version, description, category, tags, author_name, source,
+              files, file_count, total_bytes, usage_count, status, created_at
+       FROM skills WHERE status = 'pending' ORDER BY created_at ASC`
+    )
+    .all() as any[];
+  return rows.map((r) => rowToSkill(r, false));
+}
+
+/** 我上传的技能（含待审与被拒），让作者知道卡在哪 */
+export function listMySubmissions(ownerId: number): SkillRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, key, name, version, description, category, tags, author_name, source,
+              files, file_count, total_bytes, usage_count, status, review_note, created_at
+       FROM skills WHERE owner_id = ? AND source = 'upload' ORDER BY id DESC LIMIT 50`
+    )
+    .all(ownerId) as any[];
+  return rows.map((r) => ({ ...rowToSkill(r, false), review_note: r.review_note || '' }));
 }
 
 /** 去掉 YAML frontmatter，只留正文 */

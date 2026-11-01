@@ -259,6 +259,9 @@ CREATE TABLE IF NOT EXISTS skills (
   total_bytes INTEGER NOT NULL DEFAULT 0,
   usage_count INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'published',
+  review_note TEXT NOT NULL DEFAULT '',
+  reviewed_by INTEGER,
+  reviewed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -540,6 +543,10 @@ function migrate(db: Database.Database) {
        VALUES (?, ?, '1.0.0', ?, '写作方法', ?, '官方', 'builtin', ?, 'published')`
     ).run(s.key, s.name, s.desc, JSON.stringify([s.tag]), s.instruction);
   }
+  // 技能包改为先审后发：审核意见与被拒原因需要落库
+  ensureColumn(db, 'skills', 'review_note', "review_note TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'skills', 'reviewed_by', 'reviewed_by INTEGER');
+  ensureColumn(db, 'skills', 'reviewed_at', 'reviewed_at TEXT');
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
 }
