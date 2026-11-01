@@ -3,10 +3,10 @@
 import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
 import { assertWorkOwner, getCurrentUser } from '../auth';
-import { generate } from '../ai/gateway';
+import { generate, generateStream } from '../ai/gateway';
 import { chatPrompt, memoryContextForChat } from '../prompts';
 import { extractJSON, parseJSON } from '../utils';
-import type { Chapter, Character } from '../types';
+import type { Chapter, Character, User } from '../types';
 
 async function user() {
   const u = await getCurrentUser();
@@ -30,50 +30,60 @@ function chapterIdxFrom(text: string): number | null {
   return null;
 }
 
-export async function sendChatAction(workId: number, message: string) {
-  try {
-    const u = await user();
-    assertWorkOwner(workId, u);
-    const db = getDb();
-    const text = message.trim().slice(0, 500);
-    if (!text) return { ok: false, error: '请输入指令' };
-    db.prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'user', ?, '[]')`).run(
-      workId,
-      u.id,
-      text
-    );
-    const context = memoryContextForChat(workId);
-    const result = await generate({
-      taskKey: 'chat_command',
-      prompt: chatPrompt(text, context),
-      user: u,
-      module: '对话即创作',
-      workId,
-      expectedOutputTokens: 500,
-      useCache: false,
-    });
-    const parsed = extractJSON<{ reply: string; actions: any[] }>(result.content, {
-      reply: result.content,
-      actions: [],
-    });
-    // prompt 要求最多 3 个动作，但模型不一定听话：这里兜底截断，避免一次刷出十几条
-    const actions = (Array.isArray(parsed.actions) ? parsed.actions : []).slice(0, 3);
-    const assistantId = Number(
-      db
-        .prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'assistant', ?, ?)`)
-        .run(workId, u.id, parsed.reply || '我收到了。', JSON.stringify(actions)).lastInsertRowid
-    );
-    revalidatePath(`/app/works/${workId}`);
-    return {
-      ok: true,
-      messageId: assistantId,
-      reply: parsed.reply,
-      actions,
-      meta: { cost: result.cost, model: result.modelLabel, via: result.via },
-    };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '指令解析失败' };
-  }
+/**
+ * 流式版指令解析：供 /api/chat/stream 使用。
+ * 与 sendChatAction 共享上下文构造与落库逻辑，只是生成阶段走流式。
+ */
+export async function runChatCommand(
+  u: User,
+  workId: number,
+  message: string,
+  opts?: { stream?: boolean; signal?: AbortSignal; onDelta?: (text: string) => void }
+) {
+  const db = getDb();
+  const text = message.trim().slice(0, 500);
+  if (!text) throw new Error('请输入指令');
+  db.prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'user', ?, '[]')`).run(
+    workId,
+    u.id,
+    text
+  );
+  const recent = db
+    .prepare(`SELECT role, content FROM chat_messages WHERE work_id = ? ORDER BY id DESC LIMIT 7`)
+    .all(workId)
+    .reverse()
+    .slice(0, 6) as { role: string; content: string }[];
+  const context = memoryContextForChat(workId, recent);
+  const base = {
+    taskKey: 'chat_command',
+    prompt: chatPrompt(text, context),
+    user: u as any,
+    module: '对话即创作' as const,
+    workId,
+    expectedOutputTokens: 500,
+    useCache: false,
+  };
+  const result = opts?.stream && opts.onDelta
+    ? await generateStream({ ...base, signal: opts.signal }, opts.onDelta)
+    : await generate(base);
+
+  const parsed = extractJSON<{ reply: string; actions: any[] }>(result.content, {
+    reply: result.content,
+    actions: [],
+  });
+  const actions = (Array.isArray(parsed.actions) ? parsed.actions : []).slice(0, 3);
+  const assistantId = Number(
+    db
+      .prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'assistant', ?, ?)`)
+      .run(workId, u.id, parsed.reply || '我收到了。', JSON.stringify(actions)).lastInsertRowid
+  );
+  revalidatePath(`/app/works/${workId}`);
+  return {
+    messageId: assistantId,
+    reply: parsed.reply,
+    actions,
+    meta: { cost: result.cost, model: result.modelLabel, via: result.via },
+  };
 }
 
 export async function acceptChatAction(workId: number, messageId: number, actionIndex: number) {

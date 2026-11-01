@@ -78,9 +78,45 @@ export function toolPrompt(kind: string, work: Work, extra: Record<string, strin
   return prompts[kind] || prompts.characters;
 }
 
-export function memoryContextForChat(workId: number) {
+export function memoryContextForChat(workId: number, recentMessages?: { role: string; content: string }[]) {
   const bundle = buildMemoryBundle(workId);
+  // 角色带关键档案：AI 才能引用真实设定生成 profilePatch，而不是凭名字瞎编
+  const characters = bundle.allCharacters
+    .slice(0, 8)
+    .map((c) => {
+      let outer = '';
+      let rules = '';
+      try {
+        const p = JSON.parse(c.profile || '{}');
+        outer = p.outer || '';
+        rules = p.rules || '';
+      } catch {
+        /* 档案不是 JSON 时只有名字 */
+      }
+      return `- ${c.name}${outer ? `（${outer.slice(0, 60)}）` : ''}${rules ? `｜铁律：${rules.slice(0, 50)}` : ''}`;
+    })
+    .join('\n');
+  // 规则传内容：避免 rule_add 加出重复规则
+  const rules = bundle.allRules
+    .slice(0, 12)
+    .map((r) => `- ${r.category}｜${r.rule_type === 'fixed' ? '已定死' : '留白'}｜${r.content.slice(0, 60)}`)
+    .join('\n');
+  const foreshadowings = bundle.allForeshadowings
+    .slice(0, 8)
+    .map((f) => `- 第${f.planted_chapter ?? '?'}章埋｜${f.title}${f.due_chapter ? `（计划第${f.due_chapter}章回收）` : ''}`)
+    .join('\n');
+
+  // 最近对话：让 AI 记得上一轮说了什么，"把刚才那条改一下"才有迹可循
+  const recent = (recentMessages || [])
+    .slice(-6)
+    .map((m) => `${m.role === 'user' ? '作者' : 'AI'}：${m.content.slice(0, 150)}`)
+    .join('\n');
+
   return `作品《${bundle.work.title}》，当前章节：${
     bundle.chapter ? `第${bundle.chapter.idx}章《${bundle.chapter.title}》，任务：${bundle.chapter.task_card}` : '无'
-  }；角色：${bundle.allCharacters.map((c) => c.name).join('、')}；规则 ${bundle.allRules.length} 条；伏笔 ${bundle.allForeshadowings.length} 条；已确认摘要 ${bundle.summaries.length} 条。`;
+  }
+【角色】${characters || '（暂无）'}
+【世界观规则】${rules || '（暂无）'}
+【伏笔】${foreshadowings || '（暂无）'}
+【最近对话】${recent || '（新对话）'}`;
 }

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Send,
+  Square,
   Loader2,
   Sparkles,
   FileEdit,
@@ -17,7 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import { sendChatAction, acceptChatAction, rejectChatAction, clearChatAction } from '@/lib/actions/chat';
+import { acceptChatAction, rejectChatAction, clearChatAction } from '@/lib/actions/chat';
 import { Badge, Card } from '@/components/ui/primitives';
 import { ConfirmButton } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
@@ -33,6 +34,34 @@ const ACTION_LABEL: Record<string, string> = {
 /** 服务端真正实现的动作类型；不在列表里的（例如旧模板残留的 outline_update）要显式提示，不能等用户点了才报错 */
 const SUPPORTED_ACTIONS = Object.keys(ACTION_LABEL);
 
+/**
+ * 从尚未完成的 JSON 流里实时抠出 reply 字段，处理 JSON 转义。
+ * AI 输出形如 {"reply":"……","actions":[…] }，reply 是第一个字符串字段，
+ * 我们边收边解码，让用户能在解析过程中就看到 AI 正在回什么。
+ */
+function extractReply(partial: string): string {
+  const m = partial.match(/"reply"\s*:\s*"/);
+  if (!m) return '';
+  const raw = partial.slice(m.index! + m[0].length);
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') break; // reply 字段收尾
+    if (ch === '\\' && i + 1 < raw.length) {
+      const n = raw[i + 1];
+      if (n === 'n') { out += '\n'; i++; }
+      else if (n === 't') { out += '\t'; i++; }
+      else if (n === '"') { out += '"'; i++; }
+      else if (n === '\\') { out += '\\'; i++; }
+      else if (n === 'u' && i + 5 < raw.length) {
+        out += String.fromCharCode(parseInt(raw.slice(i + 2, i + 6), 16));
+        i += 5;
+      } else out += ch;
+    } else out += ch;
+  }
+  return out;
+}
+
 export default function ChatTab({ data }: { data: WorkspaceData }) {
   const { work, chat, characters, rules, chapters } = data;
   const [input, setInput] = useState('');
@@ -40,43 +69,83 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
   // 动作级忙碌标记：只禁用正在执行的那一张卡，不要因为一个动作把整页按钮都锁住
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<any[]>([]);
+  const [streaming, setStreaming] = useState(false);
+  const [streamText, setStreamText] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
   const { toast } = useToast();
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [chat.length, pending, optimistic.length]);
+  }, [chat.length, pending, optimistic.length, streaming]);
+
+  // 离开页面中止进行中的解析，避免后台继续烧 token
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   // 服务端消息 + 本地乐观消息
   const messages = optimistic.length ? [...chat, ...optimistic] : chat;
 
   const send = (text?: string) => {
     const message = (text ?? input).trim();
-    if (!message || pending) return;
+    if (!message || streaming) return;
     // 乐观插入：AI 解析要等十几秒，不能让用户打完字看不到自己说的话
-    const temp = {
-      id: -Date.now(),
-      role: 'user',
-      content: message,
-      actions: '[]',
-      created_at: new Date().toISOString(),
-    };
-    setOptimistic([temp]);
-    start(async () => {
+    setOptimistic([
+      { id: -Date.now(), role: 'user', content: message, actions: '[]', created_at: new Date().toISOString() },
+    ]);
+    setInput('');
+    setStreaming(true);
+    setStreamText('');
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    (async () => {
       try {
-        const res = await sendChatAction(work.id, message);
-        if (!res.ok) {
-          toast(res.error || '指令解析失败', 'error');
-          return;
+        const res = await fetch('/api/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ac.signal,
+          body: JSON.stringify({ workId: work.id, message }),
+        });
+        if (!res.ok || !res.body) {
+          const data = await res.json().catch(() => ({ error: '指令解析失败' }));
+          throw new Error(data.error || `指令解析失败（${res.status}）`);
         }
-        setInput('');
-        toast(res.meta ? `指令已解析 · ${res.meta.cost} 积分` : '指令已解析', 'success');
-        router.refresh();
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        let acc = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            const data = line.startsWith('data: ') ? JSON.parse(line.slice(6)) : null;
+            if (!data) continue;
+            if (data.type === 'delta') {
+              acc += data.text;
+              setStreamText(extractReply(acc));
+            }
+            if (data.type === 'result') {
+              toast(data.meta ? `指令已解析 · ${data.meta.cost} 积分` : '指令已解析', 'success');
+              router.refresh();
+            }
+            if (data.type === 'error') throw new Error(data.error);
+          }
+        }
+      } catch (e) {
+        if ((e as Error).name !== 'AbortError') {
+          toast((e as Error).message || '指令解析失败', 'error');
+          setInput(message); // 失败把话还回输入框，别让用户重打
+        }
       } finally {
+        setStreaming(false);
+        setStreamText('');
         setOptimistic([]);
       }
-    });
+    })();
   };
 
   const accept = (messageId: number, index: number, actionType?: string) =>
@@ -191,13 +260,35 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
               <Loader2 size={12} className="animate-spin" /> 正在解析指令并组装文件操作…
             </div>
           )}
+          {/* 流式解析中：实时显示 AI 正在写的 reply（从 JSON 流里增量提取） */}
+          {streaming && (
+            <div className="flex gap-2.5">
+              <span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white text-ink-600 hairline">
+                <Sparkles size={12} />
+              </span>
+              <div className="max-w-[86%]">
+                <div className="inline-block rounded-2xl bg-white/70 px-3.5 py-2.5 text-left text-[11.5px] leading-[1.8] text-ink-700 hairline">
+                  <p className="whitespace-pre-wrap">
+                    {streamText || '正在理解你的指令…'}
+                    <span className="ml-0.5 inline-block h-3 w-[1px] animate-blink bg-ink-900/50 align-middle" />
+                  </p>
+                </div>
+                <div className="mt-1.5 flex items-center gap-2 pl-1">
+                  <span className="text-[8.5px] text-ink-300">解析中 · 动作将在完成后出现</span>
+                  <button onClick={() => abortRef.current?.abort()} className="text-[8.5px] text-seal-600 hover:text-seal-700">
+                    停止
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           <div ref={bottomRef} />
         </div>
 
         <div className="border-t border-ink-900/[0.06] bg-white/40 p-3.5">
           <div className="mb-2 flex flex-wrap gap-1.5">
             {suggestions.map((s) => (
-              <button key={s} onClick={() => send(s)} disabled={pending} className="rounded-full bg-white/70 px-2.5 py-1 text-[9.5px] text-ink-500 hairline transition hover:bg-white hover:text-ink-800">
+              <button key={s} onClick={() => send(s)} disabled={pending || streaming} className="rounded-full bg-white/70 px-2.5 py-1 text-[9.5px] text-ink-500 hairline transition hover:bg-white hover:text-ink-800">
                 {s}
               </button>
             ))}
@@ -212,13 +303,25 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                   send();
                 }
               }}
+              disabled={streaming}
               rows={2}
               placeholder="说一句指令，例如：给主角加一个怕水的设定。"
               className="min-h-[46px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[12px] leading-relaxed text-ink-800 outline-none placeholder:text-ink-400"
             />
-            <button onClick={() => send()} disabled={pending || !input.trim()} className="btn-primary !h-9 !w-9 !rounded-full !p-0" aria-label="发送">
-              {pending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-            </button>
+            {streaming ? (
+              <button
+                onClick={() => abortRef.current?.abort()}
+                className="btn-primary !h-9 !w-9 !rounded-full !p-0"
+                aria-label="停止"
+                title="停止解析（已扣积分按失败自动退还）"
+              >
+                <Square size={12} />
+              </button>
+            ) : (
+              <button onClick={() => send()} disabled={!input.trim()} className="btn-primary !h-9 !w-9 !rounded-full !p-0" aria-label="发送">
+                <Send size={14} />
+              </button>
+            )}
           </div>
           <p className="mt-1.5 flex items-center justify-between px-1 text-[8.5px] text-ink-400">
             <span>Enter 发送 · Shift + Enter 换行</span>
