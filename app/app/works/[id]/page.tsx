@@ -191,7 +191,8 @@ export default async function WorkPage({
         </nav>
       </div>
 
-      <div key={tab} className="animate-fadeUp">
+      {/* key 变化触发重挂载 → 入场动画；tabEnter 比 fadeUp 快得多，切 Tab 不该让人等 0.6 秒 */}
+      <div key={tab} className="animate-tabEnter">
         {tab === 'overview' && <OverviewTab data={data} />}
         {tab === 'stats' && <StatsTab data={data} />}
         {tab === 'prep' && <PrepTab data={data} />}

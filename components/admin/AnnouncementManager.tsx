@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Megaphone, Plus, Trash2 } from 'lucide-react';
@@ -67,13 +68,17 @@ export default function AnnouncementManager({ items }: { items: Announcement[] }
           </div>
           <div>
             <label className="label">级别</label>
-            <select className="field !text-[12px]" value={form.level} onChange={(e) => setForm({ ...form, level: e.target.value })}>
-              {Object.entries(LEVELS).map(([key, info]) => (
-                <option key={key} value={key}>
-                  {info.label} · {info.hint}
-                </option>
-              ))}
-            </select>
+            <Select
+              className="!text-[12px]"
+              value={form.level}
+              onChange={(v) => setForm({ ...form, level: v })}
+              menuWidth={260}
+              ariaLabel="公告级别"
+              options={Object.entries(LEVELS).map(([key, info]) => ({
+                value: key,
+                label: `${info.label} · ${info.hint}`,
+              }))}
+            />
           </div>
           <div>
             <label className="label">正文</label>

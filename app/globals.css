@@ -274,3 +274,74 @@ select option {
 select option:disabled {
   color: #c2c1c7;
 }
+
+/* ── 交互动效统一 ─────────────────────────────────────
+   原则：只用 transform / opacity（走合成器，不触发重排），
+   时长按层级分档：微交互 120ms、面板 200—240ms、区块 400—600ms。
+   缓动统一 cubic-bezier(.16,1,.3,1)，与既有的 fadeUp 保持一致。 */
+
+/* 按钮：按下微缩 + 悬停过渡，给"点到了"的物理反馈 */
+.btn-primary,
+.btn-secondary,
+.btn-ghost {
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.18s ease, color 0.18s ease,
+    box-shadow 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+  will-change: transform;
+}
+.btn-primary:active:not(:disabled),
+.btn-secondary:active:not(:disabled) {
+  transform: scale(0.975);
+}
+.btn-ghost:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* 文本链接与图标按钮：不要突然变色，给一点过渡 */
+a,
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 输入控件：聚焦时边框与光晕的过渡已在 .field 里，这里补上开关/滑块类交互 */
+input[type='checkbox'],
+input[type='range'] {
+  cursor: pointer;
+  accent-color: #17171c;
+}
+
+/* 滚动条：全局统一成更轻量的细条，避免原生粗滚动条破坏卡片感 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(23, 23, 28, 0.16) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(23, 23, 28, 0.14);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(23, 23, 28, 0.24);
+}
+/* 隐藏滚动条的场景保留（已有 .scrollbar-none 类，若存在不冲突） */
+
+/* 系统开启「减少动态效果」时，所有动画与过渡归零（含 animate-* 类） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

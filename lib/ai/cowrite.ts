@@ -1,7 +1,7 @@
 import { getDb } from '../db';
 import { buildMemoryBundle, assembleChapterBlocks } from '../memory';
 import { fiveStandardCheck } from '../checks';
-import { generate } from './gateway';
+import { generate, generateStream } from './gateway';
 import type { Chapter, User, Work } from '../types';
 
 export type AssistMode =
@@ -44,9 +44,35 @@ export async function runAssist(
   content: string,
   selection?: { start: number; end: number } | null,
   instruction?: string,
-  skillKeys?: string[]
+  skillKeys?: string[],
+  opts?: {
+    stream?: boolean;
+    signal?: AbortSignal;
+    onDelta?: (text: string) => void;
+    modelId?: number | null;
+  }
 ): Promise<AssistResult> {
   const db = getDb();
+  /** 同一个辅助任务，流式与否只在这里分岔，其余分支共享同一份参数 */
+  const run = (taskKey: string, prompt: string, expected: number, max: number) => {
+    const base = {
+      taskKey,
+      prompt,
+      user,
+      module: '辅助写作' as const,
+      workId,
+      chapterId,
+      expectedOutputTokens: expected,
+      maxTokens: max,
+      useCache: false,
+      modelId: opts?.modelId ?? null,
+    };
+    if (opts?.stream && opts.onDelta) {
+      const { signal } = opts;
+      return generateStream({ ...base, signal }, opts.onDelta);
+    }
+    return generate(base);
+  };
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) throw new Error('作品不存在');
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ? AND work_id = ?`).get(chapterId, workId) as Chapter | undefined;
@@ -80,17 +106,7 @@ ${tail}
 2. 人物言行严格符合上述人物卡与说话习惯，不新增未登记设定；
 3. 只输出续写正文，不要标题、解释、编号或“以下是续写”等提示；
 4. 结尾留一个能继续写下去的细微钩子。`;
-    const result = await generate({
-      taskKey: 'assist_continue',
-      prompt,
-      user,
-      module: '辅助写作',
-      workId,
-      chapterId,
-      expectedOutputTokens: 400,
-      maxTokens: 900,
-      useCache: false,
-    });
+    const result = await run('assist_continue', prompt, 400, 900);
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
@@ -111,17 +127,7 @@ ${target}
 1. 对齐上述文风与人物说话习惯，对白不写成解释性旁白；
 2. 删掉“非常、十分、极其”这类空泛程度词，情绪落到动作与停顿；
 3. 输出润色后的段落即可，不要标题、解释或对照说明。`;
-    const result = await generate({
-      taskKey: 'assist_polish',
-      prompt,
-      user,
-      module: '辅助写作',
-      workId,
-      chapterId,
-      expectedOutputTokens: Math.max(200, Math.min(700, target.length)),
-      maxTokens: Math.max(600, Math.min(1600, target.length * 2)),
-      useCache: false,
-    });
+    const result = await run('assist_polish', prompt, Math.max(200, Math.min(700, target.length)), Math.max(600, Math.min(1600, target.length * 2)));
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
@@ -190,17 +196,7 @@ ${target}
 【要求】
 ${spec.rules}`;
     const base = Math.max(200, target.length);
-    const result = await generate({
-      taskKey: spec.taskKey,
-      prompt,
-      user,
-      module: '辅助写作',
-      workId,
-      chapterId,
-      expectedOutputTokens: Math.round(Math.min(1200, base * spec.outMul)),
-      maxTokens: Math.round(Math.min(2400, base * spec.maxMul)),
-      useCache: false,
-    });
+    const result = await run(spec.taskKey, prompt, Math.round(Math.min(1200, base * spec.outMul)), Math.round(Math.min(2400, base * spec.maxMul)));
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
@@ -228,17 +224,7 @@ ${context}
 ${target}
 
 只输出改写后的正文，不要解释。`;
-    const result = await generate({
-      taskKey: 'assist_polish',
-      prompt,
-      user,
-      module: '辅助写作',
-      workId,
-      chapterId,
-      expectedOutputTokens: Math.max(200, Math.min(700, target.length)),
-      maxTokens: Math.max(600, Math.min(1800, target.length * 2)),
-      useCache: false,
-    });
+    const result = await run('assist_polish', prompt, Math.max(200, Math.min(700, target.length)), Math.max(600, Math.min(1800, target.length * 2)));
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
@@ -258,17 +244,7 @@ ${tail}
 1. 按“【场景一｜地点｜时间】”分场，每场写清出场人物；
 2. 动作行用“△”开头，对白用“人物：台词”；
 3. 只输出剧本正文，不要解释与总结。`;
-    const result = await generate({
-      taskKey: 'assist_screenplay',
-      prompt,
-      user,
-      module: '辅助写作',
-      workId,
-      chapterId,
-      expectedOutputTokens: 700,
-      maxTokens: 1400,
-      useCache: false,
-    });
+    const result = await run('assist_screenplay', prompt, 700, 1400);
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
@@ -285,17 +261,7 @@ ${tail || '（本章刚开头）'}
 
 【要求】
 给出三个接下来可以走的情节方向，每行一个，严格用“方向｜爽点｜风险”的格式；每个方向不超过 30 字，不要编号，不要解释。`;
-  const result = await generate({
-    taskKey: 'assist_options',
-    prompt,
-    user,
-    module: '辅助写作',
-    workId,
-    chapterId,
-    expectedOutputTokens: 200,
-    maxTokens: 400,
-    useCache: false,
-  });
+  const result = await run('assist_options', prompt, 200, 400);
   return {
     content: result.content.trim(),
     meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },

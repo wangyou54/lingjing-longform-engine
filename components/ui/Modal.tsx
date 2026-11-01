@@ -42,9 +42,9 @@ export function Modal({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-ink-900/25 px-4 py-4 backdrop-blur-sm sm:items-center">
+    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-ink-900/25 px-4 py-4 backdrop-blur-sm animate-fadeIn sm:items-center">
       <div className="absolute inset-0" onClick={onClose} aria-hidden />
-      <div className={cn('glass-strong relative max-h-[90vh] w-full overflow-hidden rounded-[1.6rem] animate-fadeUp', width)}>
+      <div className={cn('glass-strong relative max-h-[90vh] w-full overflow-hidden rounded-[1.6rem] animate-popIn', width)}>
         <div className="flex items-start justify-between gap-4 border-b border-ink-900/[0.07] px-6 py-5">
           <div>
             <h3 className="text-[17px] font-semibold tracking-tight text-ink-900">{title}</h3>

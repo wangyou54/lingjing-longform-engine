@@ -39,7 +39,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {items.map((item) => (
           <div
             key={item.id}
-            className="glass-strong animate-fadeUp pointer-events-auto flex items-center gap-2.5 rounded-full px-4 py-2.5 text-[13px] text-ink-800"
+            className="glass-strong animate-popIn pointer-events-auto flex items-center gap-2.5 rounded-full px-4 py-2.5 text-[13px] text-ink-800"
           >
             {item.kind === 'success' && <CheckCircle2 size={15} className="text-jade-500" />}
             {item.kind === 'error' && <AlertTriangle size={15} className="text-seal-500" />}

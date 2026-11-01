@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Pencil, Plus, Loader2, KeyRound, CheckCircle2, XCircle, CloudDownload } from 'lucide-react';
@@ -234,16 +235,24 @@ export function ModelManager({ models }: { models: any[] }) {
             </div>
             <div>
               <label className="label">Provider</label>
-              <select className="field" value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}>
-                {PROVIDERS.map((p) => <option key={p}>{p}</option>)}
-              </select>
+              <Select
+                value={form.provider}
+                onChange={(v) => setForm({ ...form, provider: v })}
+                ariaLabel="模型厂商"
+                options={PROVIDERS.map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">模型类型</label>
-              <select className="field" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
-                <option value="chat">对话（写正文、大纲、辅助）</option>
-                <option value="image">图像（生成封面）</option>
-              </select>
+              <Select
+                value={form.kind}
+                onChange={(v) => setForm({ ...form, kind: v })}
+                ariaLabel="模型类型"
+                options={[
+                  { value: 'chat', label: '对话（写正文、大纲、辅助）' },
+                  { value: 'image', label: '图像（生成封面）' },
+                ]}
+              />
               <p className="mt-1 text-[9px] leading-relaxed text-ink-400">
                 图像模型走 images/generations，按次计费；填 <code className="font-mono">gpt-image-1</code> 或{' '}
                 <code className="font-mono">dall-e-3</code> 这类模型 ID。
@@ -312,16 +321,15 @@ export function ModelManager({ models }: { models: any[] }) {
         <div className="space-y-3">
           <div>
             <label className="label">厂商</label>
-            <select
-              className="field"
+            <Select
               value={pull.provider}
-              onChange={(e) => {
-                setPull({ ...pull, provider: e.target.value });
+              onChange={(v) => {
+                setPull({ ...pull, provider: v });
                 setFound([]);
               }}
-            >
-              {PROVIDERS.map((p) => <option key={p}>{p}</option>)}
-            </select>
+              ariaLabel="拉取模型的厂商"
+              options={PROVIDERS.map((v) => ({ value: v, label: v }))}
+            />
           </div>
           <div>
             <label className="label">API Base（留空使用默认端点）</label>

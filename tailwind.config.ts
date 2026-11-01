@@ -84,6 +84,30 @@ const config: Config = {
           '0%, 100%': { opacity: '1' },
           '50%': { opacity: '0' },
         },
+        // 弹层（Modal / 下拉面板）：缩放 + 微上移，比纯位移更有"浮出来"的感觉
+        popIn: {
+          '0%': { opacity: '0', transform: 'scale(.97) translateY(6px)' },
+          '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+        },
+        popOut: {
+          '0%': { opacity: '1', transform: 'scale(1)' },
+          '100%': { opacity: '0', transform: 'scale(.97) translateY(4px)' },
+        },
+        // Toast 从顶部滑入
+        slideDown: {
+          '0%': { opacity: '0', transform: 'translateY(-8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        // Tab 内容切换：短促、克制的入场，不打断阅读节奏
+        tabEnter: {
+          '0%': { opacity: '0', transform: 'translateY(5px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        // 抽屉（移动端导航）
+        slideUp: {
+          '0%': { transform: 'translateY(100%)' },
+          '100%': { transform: 'translateY(0)' },
+        },
       },
       animation: {
         fadeUp: 'fadeUp .6s cubic-bezier(.16,1,.3,1) both',
@@ -91,6 +115,11 @@ const config: Config = {
         sheen: 'sheen 2.6s ease-in-out infinite',
         pulseSoft: 'pulseSoft 2.4s ease-in-out infinite',
         blink: 'blink 1s step-end infinite',
+        popIn: 'popIn .22s cubic-bezier(.16,1,.3,1) both',
+        popOut: 'popOut .16s ease both',
+        slideDown: 'slideDown .2s cubic-bezier(.16,1,.3,1) both',
+        tabEnter: 'tabEnter .22s cubic-bezier(.16,1,.3,1) both',
+        slideUp: 'slideUp .3s cubic-bezier(.16,1,.3,1) both',
       },
     },
   },

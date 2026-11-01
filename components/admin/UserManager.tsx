@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Loader2, Settings2, Coins, ShieldCheck, User as UserIcon } from 'lucide-react';
@@ -97,16 +98,24 @@ export function UserManager({ users }: { users: any[] }) {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">会员等级</label>
-              <select className="field" value={form.plan} onChange={(e) => setForm({ ...form, plan: e.target.value })}>
-                {['free', 'vip', 'svip'].map((p) => <option key={p} value={p}>{p.toUpperCase()}</option>)}
-              </select>
+              <Select
+                value={form.plan}
+                onChange={(v) => setForm({ ...form, plan: v })}
+                ariaLabel="会员等级"
+                options={['free', 'vip', 'svip'].map((v) => ({ value: v, label: v.toUpperCase() }))}
+              />
             </div>
             <div>
               <label className="label">角色</label>
-              <select className="field" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                <option value="user">作者</option>
-                <option value="admin">管理员</option>
-              </select>
+              <Select
+                value={form.role}
+                onChange={(v) => setForm({ ...form, role: v })}
+                ariaLabel="用户角色"
+                options={[
+                  { value: 'user', label: '作者' },
+                  { value: 'admin', label: '管理员' },
+                ]}
+              />
             </div>
           </div>
           {selected && (

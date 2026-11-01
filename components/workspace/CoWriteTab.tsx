@@ -1,7 +1,7 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
-import { useCallback, useEffect, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Copy,
@@ -70,6 +70,10 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   // 本次辅助使用的技能包：默认沿用作品挂载的，可临时增减
   const [selectedSkills, setSelectedSkills] = useState<string[]>(mountedSkillKeys ?? []);
   const [result, setResult] = useState<AssistResultState>(null);
+  // 流式辅助：逐字显示 + 可停止
+  const [streaming, setStreaming] = useState(false);
+  const [streamText, setStreamText] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
   const [pending, start] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
@@ -122,24 +126,83 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
       } else toast(res.error || '保存失败', 'error');
     });
 
-  const assist = (mode: AssistMode, needSelection?: boolean) =>
-    start(async () => {
-      if (!chapterId) return;
-      if (needSelection && !selectedText) {
-        toast('先在正文里选中要润色的段落', 'error');
-        return;
+  /** 本地规则校验不经过模型，继续走 server action；AI 辅助走 SSE 流式 */
+  const assist = (mode: AssistMode, needSelection?: boolean) => {
+    if (mode === 'check') {
+      start(async () => {
+        if (!chapterId) return;
+        const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null, instruction, selectedSkills);
+        if (!res.ok) {
+          toast(res.error || '辅助失败', 'error');
+          return;
+        }
+        const payload = res as { items?: any[] };
+        setResult({ mode, items: payload.items });
+      });
+      return;
+    }
+    if (!chapterId) return;
+    if (needSelection && !selectedText) {
+      toast('先在正文里选中要润色的段落', 'error');
+      return;
+    }
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setStreaming(true);
+    setStreamText('');
+    setResult(null);
+    (async () => {
+      try {
+        const res = await fetch('/api/cowrite/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ac.signal,
+          body: JSON.stringify({
+            workId: work.id,
+            chapterId,
+            mode,
+            content,
+            selection: needSelection ? selection : null,
+            instruction,
+            skills: selectedSkills,
+          }),
+        });
+        if (!res.ok || !res.body) {
+          const data = await res.json().catch(() => ({ error: '辅助失败' }));
+          throw new Error(data.error || `辅助失败（${res.status}）`);
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split('\n\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            const data = line.startsWith('data: ') ? JSON.parse(line.slice(6)) : null;
+            if (!data) continue;
+            if (data.type === 'delta') setStreamText((t) => t + data.text);
+            if (data.type === 'result') {
+              setResult({ mode, content: data.content, items: data.items, meta: data.meta });
+              if (data.meta) toast(`已完成 · ${data.meta.cost} 积分`, 'success');
+            }
+            if (data.type === 'error') throw new Error(data.error);
+          }
+        }
+      } catch (e) {
+        if ((e as Error).name !== 'AbortError') toast((e as Error).message || '辅助失败', 'error');
+      } finally {
+        setStreaming(false);
+        setStreamText('');
       }
-      const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null, instruction, selectedSkills);
-      if (!res.ok) {
-        toast(res.error || '辅助失败', 'error');
-        return;
-      }
-      const payload = res as { content?: string; items?: any[]; meta?: { cost: number; model: string; via: string; cacheHit: boolean } };
-      setResult({ mode, content: payload.content, items: payload.items, meta: payload.meta });
-      if (payload.meta) {
-        toast(`已完成 · ${payload.meta.cost} 积分`, 'success');
-      }
-    });
+    })();
+  };
+
+  // 离开页面中止进行中的辅助，避免后台继续烧 token
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const insertContinue = () => {
     if (!result?.content) return;
@@ -296,6 +359,25 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
           </p>
         </Card>
 
+        {streaming && (
+          <div className="mt-3 rounded-xl border border-ink-900/[0.08] bg-white/70 p-3">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-[10px] text-ink-500">
+                <Loader2 size={11} className="animate-spin" /> 正在生成…
+              </span>
+              <button
+                onClick={() => abortRef.current?.abort()}
+                className="text-[9.5px] text-seal-600 hover:text-seal-700"
+              >
+                停止
+              </button>
+            </div>
+            <pre className="mt-2 max-h-[36vh] overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink-900/[0.03] p-2.5 text-[10.5px] leading-[1.9] text-ink-600">
+              {streamText || '正在组织语言…'}
+              <span className="ml-0.5 inline-block h-3 w-[1px] animate-blink bg-ink-900/50 align-middle" />
+            </pre>
+          </div>
+        )}
         {result && (
           <Card>
             <div className="flex items-start justify-between gap-2">

@@ -179,7 +179,7 @@ export function Select({
             ref={menuRef}
             role="listbox"
             style={{ top: pos.top, left: pos.left, width: pos.width }}
-            className="fixed z-[100] max-h-[280px] overflow-y-auto rounded-xl border border-ink-900/10 bg-white/95 p-1 shadow-lift backdrop-blur-xl animate-fadeIn"
+            className="fixed z-[100] max-h-[280px] overflow-y-auto rounded-xl border border-ink-900/10 bg-white/95 p-1 shadow-lift backdrop-blur-xl animate-popIn"
           >
             {options.map((opt, i) => {
               const on = opt.value === value;
