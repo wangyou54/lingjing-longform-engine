@@ -100,21 +100,41 @@ export interface WorkspaceData {
  * 这些计算（冲突检测 / 写作统计 / 质量四件套 / 记忆包）原先无论切到哪个 Tab 都全量执行，
  * 而它们各自只被 1—2 个 Tab 消费，按 Tab 跳过可显著减少单次渲染的查询与计算量。
  */
-type WorkspaceSection = 'conflicts' | 'stats' | 'issues' | 'rhythm' | 'pitfalls' | 'golden' | 'preview';
+type WorkspaceSection =
+  | 'conflicts'
+  | 'stats'
+  | 'issues'
+  | 'rhythm'
+  | 'pitfalls'
+  | 'golden'
+  | 'preview'
+  | 'chat'
+  | 'usage';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
-  overview: ['issues', 'pitfalls', 'preview'],
+  overview: ['issues', 'pitfalls', 'preview', 'usage'],
   stats: ['stats'],
   outline: ['rhythm'],
   memory: ['conflicts', 'preview'],
   quality: ['issues', 'rhythm', 'pitfalls', 'golden'],
   publish: ['golden'],
   write: ['preview'],
-  chat: ['preview'],
+  chat: ['preview', 'chat'],
   team: ['preview'],
+  toolbox: ['usage'],
 };
 
-const ALL_SECTIONS: WorkspaceSection[] = ['conflicts', 'stats', 'issues', 'rhythm', 'pitfalls', 'golden', 'preview'];
+const ALL_SECTIONS: WorkspaceSection[] = [
+  'conflicts',
+  'stats',
+  'issues',
+  'rhythm',
+  'pitfalls',
+  'golden',
+  'preview',
+  'chat',
+  'usage',
+];
 
 function sectionsFor(tab?: string): Set<WorkspaceSection> {
   // 未指定 tab、或 tab 不在映射表里（例如只读成员被回退到 overview），一律按全量计算，
@@ -264,8 +284,13 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
       .all() as any[]
   ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
   const taskPrices = db.prepare(`SELECT * FROM task_prices WHERE enabled = 1 ORDER BY points DESC`).all() as TaskPrice[];
-  const usage = db.prepare(`SELECT * FROM usage_logs WHERE work_id = ? ORDER BY id DESC LIMIT 10`).all(workId) as any[];
-  const chat = db.prepare(`SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id ASC LIMIT 80`).all(workId) as any[];
+  // 聊天记录最长 80 条、用量日志只被总览与工具箱展示，按 Tab 取，避免每次切换都带上
+  const usage = needs.has('usage')
+    ? (db.prepare(`SELECT * FROM usage_logs WHERE work_id = ? ORDER BY id DESC LIMIT 10`).all(workId) as any[])
+    : [];
+  const chat = needs.has('chat')
+    ? (db.prepare(`SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id ASC LIMIT 80`).all(workId) as any[])
+    : [];
 
   const nextChapter =
     chapters.find((c) => c.status !== 'final') ?? chapters[chapters.length - 1] ?? null;

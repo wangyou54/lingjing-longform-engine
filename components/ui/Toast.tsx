@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Info } from 'lucide-react';
 
 type ToastKind = 'success' | 'error' | 'info';
@@ -21,14 +21,19 @@ export function useToast() {
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
 
-  const toast = (message: string, kind: ToastKind = 'info') => {
+  // 必须保持引用稳定：调用方会把 toast 放进 useCallback / useEffect 的依赖数组，
+  // 若每次渲染都新建函数，弹一次提示就会让这些 effect 全部重跑。
+  // 极端情况下（例如某处请求失败 → toast → effect 重跑 → 再失败）会形成死循环。
+  const toast = useCallback((message: string, kind: ToastKind = 'info') => {
     const id = Date.now() + Math.random();
     setItems((prev) => [...prev, { id, message, kind }]);
     setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 3600);
-  };
+  }, []);
+
+  const value = useMemo(() => ({ toast }), [toast]);
 
   return (
-    <ToastContext.Provider value={{ toast }}>
+    <ToastContext.Provider value={value}>
       {children}
       <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[80] flex flex-col items-center gap-2 px-4">
         {items.map((item) => (

@@ -55,8 +55,11 @@ export default async function WorkPage({
   try {
     // 传入当前 Tab：只计算该 Tab 用到的派生数据，未识别的 tab 会自动回退为全量计算
     data = loadWorkspace(Number(id), sp.tab);
-  } catch {
-    notFound();
+  } catch (e) {
+    // 只有「作品不存在」才是 404；其他异常（数据库出错等）应交给 error.tsx 显示可重试的错误页，
+    // 否则用户会以为自己的书被删了。
+    if (e instanceof Error && e.message === '作品不存在') notFound();
+    throw e;
   }
   if (!canAccessWork(data.work.id, user)) redirect('/app');
   data.viewerId = user.id;

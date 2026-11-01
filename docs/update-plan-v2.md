@@ -438,3 +438,51 @@ P0 之后的剩余项一次性做完，累计 10 项改动。
 
 - 「对话即创作」里生成整章仍是同步等待，没有流式。彻底解决需要把动作执行改成后台任务队列 + 前端轮询，改动较大，暂记待办。
 - `temperature` 参数对 o1 系可能被拒，当前不做自动降级（错误信息里能看到原因，换模型即可）
+
+---
+
+### 2026-11-01 · 引用稳定性与交互细节
+
+这轮从「React 引用稳定性」切入，揪出一个可能引发死循环的根因问题。
+
+#### 1. Toast 的 `toast` 函数引用不稳定（根因级缺陷）
+
+`ToastProvider` 里 `const toast = (…) => {…}` 每次渲染都是新函数，`value={{ toast }}` 也是新对象。凡是把 `toast` 放进 `useCallback` / `useEffect` 依赖的组件都会被动重跑。
+
+最危险的组合在 `CoWriteTab`：
+
+```
+loadBody = useCallback(…, [toast])          // toast 变 → loadBody 变
+useEffect(…, [chapterId, loadBody])          // loadBody 变 → 重新拉正文
+```
+
+一旦拉取失败就会 `toast(错误)` → Provider 重渲染 → `toast` 变化 → effect 重跑 → 再次失败……**形成死循环**。`useAutoToast` 也会因此重复弹窗。
+
+修复：`toast` 用 `useCallback(…, [])`（内部只用稳定的 `setItems`），`value` 用 `useMemo`。这是一处改动、全站受益。
+
+#### 2. 搜索结果 loading 残留
+
+清空输入框或关闭弹窗时没有复位 `pending`，上一个请求的转圈会一直挂在界面上。已补。
+
+#### 3. 聊天记录与用量日志每次切 Tab 都在传
+
+`chat_messages` 最多 80 条（每条几百字），却只有 ChatTab 用；`usage_logs` 只有总览与工具箱用。两者原先都是无条件查询。已加入按需映射（新增 `chat` / `usage` 两个 section，并把 toolbox 纳入映射表）。
+
+#### 4. 数据库出错会显示「页面不存在」
+
+`app/app/works/[id]/page.tsx` 原来是 `catch { notFound() }`——数据库异常也会渲染 404，用户会以为自己的书被删了。改为只对「作品不存在」走 404，其余异常抛给 `error.tsx` 显示可重试的错误页。
+
+> 实测补充：即使正确调用 `notFound()`，响应状态码仍是 **200**——因为 `layout` 的侧边栏已经先行渲染并 flush，Next.js 无法再改 header。页面内容是正确的 404 页（含「404」「回到工作台」）。对登录后的应用内页面，这只影响 SEO，不影响用户；要真拿到 404 得把存在性校验提到 `layout` 或 middleware，收益不值这个改动。
+
+#### 5. 弹窗缺 Esc 关闭与背景滚动锁
+
+`Modal` 只支持点遮罩和点关闭按钮。已补 `Escape` 关闭 + 打开时锁 `body` 滚动（关闭/卸载时恢复）。`onClose` 用 ref 承接，避免内联箭头函数导致 effect 反复重绑。
+
+#### 验证
+
+- `tsc --noEmit`：0 错误
+- `npm run build`：通过
+- 客户端 bundle 复查：`.next/static` 中 `better-sqlite3` 命中 0 个文件（服务端代码未泄漏到客户端）
+- CSS 类名核查：`field` / `hairline` / `glass` / `btn-*` / `prose-doc` 等 13 个自定义类全部有定义
+
+> 附一条判断教训：`if grep … | head; then` 这种写法取的是 `head` 的退出码，永远为真，会被误判成「发现泄漏」。要用 `$(… | wc -l)` 取数量再判断。

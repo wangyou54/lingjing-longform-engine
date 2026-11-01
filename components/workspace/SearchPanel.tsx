@@ -48,8 +48,10 @@ export default function SearchPanel({ workId }: { workId: number }) {
     if (!open) return;
     const q = query.trim();
     if (!q) {
+      // 清空输入时必须一起收起 loading，否则上一个请求的转圈会一直挂着
       setResult(null);
       setError('');
+      setPending(false);
       return;
     }
     let alive = true;
@@ -77,6 +79,7 @@ export default function SearchPanel({ workId }: { workId: number }) {
     setQuery('');
     setResult(null);
     setError('');
+    setPending(false);
   };
 
   const grouped = KINDS.map((k) => ({
