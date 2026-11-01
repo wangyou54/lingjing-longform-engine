@@ -1,0 +1,250 @@
+import { getDb } from './db';
+import { buildMemoryBundle, memoryStats } from './memory';
+import { structuralIssues, rhythmHealth, pitfallState, goldenThree } from './checks';
+import { writingStats } from './writing-stats';
+import { detectMemoryConflicts } from './memory-conflicts';
+import { getWorkActivities } from './activity';
+import type {
+  AgentTask,
+  Asset,
+  Chapter,
+  ChapterAssignment,
+  ChapterSummary,
+  Character,
+  CharacterState,
+  ConsistencyReport,
+  Continuation,
+  Department,
+  Feedback,
+  Foreshadowing,
+  Mainline,
+  MemoryCandidate,
+  ModelConfig,
+  PowerSystem,
+  StyleSample,
+  TaskPrice,
+  TimelineEntry,
+  Volume,
+  Work,
+  WorkActivity,
+  WorldRule,
+} from './types';
+
+export interface WorkMemberInfo {
+  user_id: number;
+  role: string;
+  name: string;
+  email: string;
+  created_at: string;
+}
+
+export interface WorkspaceData {
+  work: Work;
+  workOwner: { id: number; name: string; email: string } | null;
+  workMembers: WorkMemberInfo[];
+  viewerId?: number;
+  canManageMembers?: boolean;
+  workRole?: 'owner' | 'editor' | 'viewer';
+  mainline: Mainline | null;
+  volumes: Volume[];
+  chapters: Chapter[];
+  characters: Character[];
+  rules: WorldRule[];
+  power: PowerSystem | null;
+  styles: StyleSample[];
+  foreshadowings: Foreshadowing[];
+  timeline: TimelineEntry[];
+  characterStates: CharacterState[];
+  summaries: (ChapterSummary & { chapter_idx: number; chapter_title: string })[];
+  departments: Department[];
+  skills: string[];
+  skillUsage: Record<string, number>;
+  agentTasks: AgentTask[];
+  assignments: ChapterAssignment[];
+  activities: WorkActivity[];
+  memoryCandidates: MemoryCandidate[];
+  conflicts: ReturnType<typeof detectMemoryConflicts>;
+  writingStats: ReturnType<typeof writingStats>;
+  continuation: Continuation | null;
+  assets: Asset[];
+  feedback: Feedback[];
+  reports: ConsistencyReport[];
+  models: ModelConfig[];
+  taskPrices: TaskPrice[];
+  usage: any[];
+  chat: any[];
+  issues: ReturnType<typeof structuralIssues>;
+  rhythm: ReturnType<typeof rhythmHealth>;
+  pitfalls: ReturnType<typeof pitfallState>;
+  golden: ReturnType<typeof goldenThree>;
+  memoryPreview: {
+    chapter: Chapter | null;
+    stats: ReturnType<typeof memoryStats>;
+    characters: string[];
+    rules: number;
+    foreshadowings: (Foreshadowing & { chapter_idx?: number })[];
+    summaries: number;
+  };
+  stats: {
+    totalWords: number;
+    finalChapters: number;
+    totalChapters: number;
+    pendingForeshadow: number;
+    unconfirmedSummaries: number;
+  };
+}
+
+export function loadWorkspace(workId: number): WorkspaceData {
+  const db = getDb();
+  const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work;
+  if (!work) throw new Error('作品不存在');
+  const mainline = (db.prepare(`SELECT * FROM mainlines WHERE work_id = ?`).get(workId) as Mainline) ?? null;
+  const volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(workId) as Volume[];
+  const chapters = db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx`).all(workId) as Chapter[];
+  const characters = db.prepare(`SELECT * FROM characters WHERE work_id = ? ORDER BY CASE tier WHEN 'lead' THEN 0 WHEN 'support' THEN 1 ELSE 2 END, id`).all(workId) as Character[];
+  const rules = db.prepare(`SELECT * FROM world_rules WHERE work_id = ? ORDER BY id`).all(workId) as WorldRule[];
+  const power = (db.prepare(`SELECT * FROM power_system WHERE work_id = ?`).get(workId) as PowerSystem) ?? null;
+  const styles = db.prepare(`SELECT * FROM style_samples WHERE work_id = ? ORDER BY id`).all(workId) as StyleSample[];
+  const foreshadowings = db.prepare(`SELECT * FROM foreshadowings WHERE work_id = ? ORDER BY due_chapter`).all(workId) as Foreshadowing[];
+  const timeline = db.prepare(`SELECT * FROM timeline WHERE work_id = ? ORDER BY chapter_idx, id`).all(workId) as TimelineEntry[];
+  const characterStates = db
+    .prepare(`SELECT cs.* FROM character_states cs WHERE cs.work_id = ? ORDER BY cs.id DESC`)
+    .all(workId) as CharacterState[];
+  const summaries = db
+    .prepare(
+      `SELECT s.*, c.idx AS chapter_idx, c.title AS chapter_title FROM summaries s
+       JOIN chapters c ON c.id = s.chapter_id WHERE s.work_id = ? ORDER BY c.idx`
+    )
+    .all(workId) as (ChapterSummary & { chapter_idx: number; chapter_title: string })[];
+  const departments = db.prepare(`SELECT * FROM departments WHERE work_id = ? ORDER BY sort, id`).all(workId) as Department[];
+  const workMembers = db
+    .prepare(
+      `SELECT m.user_id, m.role, m.created_at, u.name, u.email
+       FROM work_members m JOIN users u ON u.id = m.user_id
+       WHERE m.work_id = ? ORDER BY m.id`
+    )
+    .all(workId) as WorkMemberInfo[];
+  const workOwner =
+    (db.prepare(`SELECT id, name, email FROM users WHERE id = ?`).get(work.user_id) as {
+      id: number;
+      name: string;
+      email: string;
+    } | undefined) ?? null;
+  const assignments = db
+    .prepare(
+      `SELECT a.*, u.name AS assignee_name, u.email AS assignee_email,
+              c.idx AS chapter_idx, c.title AS chapter_title
+       FROM chapter_assignments a
+       JOIN users u ON u.id = a.assignee_id
+       LEFT JOIN chapters c ON c.id = a.chapter_id
+       WHERE a.work_id = ?
+       ORDER BY CASE a.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 ELSE 2 END, a.id DESC`
+    )
+    .all(workId) as ChapterAssignment[];
+  const activities = getWorkActivities(workId, 40);
+  const memoryCandidates = db
+    .prepare(
+      `SELECT m.*, c.idx AS chapter_idx
+       FROM memory_candidates m LEFT JOIN chapters c ON c.id = m.chapter_id
+       WHERE m.work_id = ? AND m.status = 'pending' ORDER BY m.id DESC`
+    )
+    .all(workId) as MemoryCandidate[];
+  const conflicts = detectMemoryConflicts(workId);
+  const writeStats = writingStats(workId);
+  const agentTasks = db.prepare(`SELECT * FROM agent_tasks WHERE work_id = ? ORDER BY updated_at DESC`).all(workId) as AgentTask[];
+  const continuation = (db.prepare(`SELECT * FROM continuations WHERE work_id = ?`).get(workId) as Continuation) ?? null;
+  const assets = db.prepare(`SELECT * FROM assets WHERE work_id = ? ORDER BY id DESC`).all(workId) as Asset[];
+  const feedback = db.prepare(`SELECT * FROM feedback WHERE work_id = ? ORDER BY id DESC LIMIT 50`).all(workId) as Feedback[];
+  const skillUsage = Object.fromEntries(
+    (
+      db.prepare(`SELECT skill_key, COUNT(*) AS calls FROM skill_usage WHERE work_id = ? GROUP BY skill_key`).all(workId) as {
+        skill_key: string;
+        calls: number;
+      }[]
+    ).map((row) => [row.skill_key, row.calls])
+  );
+  const reports = db
+    .prepare(`SELECT * FROM consistency_reports WHERE work_id = ? ORDER BY id DESC LIMIT 5`)
+    .all(workId) as ConsistencyReport[];
+  // 只下发模型的基础展示字段，API Key / API Base 不出服务端
+  const models = (
+    db
+      .prepare(
+        `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes
+         FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`
+      )
+      .all() as any[]
+  ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
+  const taskPrices = db.prepare(`SELECT * FROM task_prices WHERE enabled = 1 ORDER BY points DESC`).all() as TaskPrice[];
+  const usage = db.prepare(`SELECT * FROM usage_logs WHERE work_id = ? ORDER BY id DESC LIMIT 10`).all(workId) as any[];
+  const chat = db.prepare(`SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id ASC LIMIT 80`).all(workId) as any[];
+
+  const nextChapter =
+    chapters.find((c) => c.status !== 'final') ?? chapters[chapters.length - 1] ?? null;
+  const memoryBundle = buildMemoryBundle(workId, nextChapter?.id ?? null);
+  const stats = memoryStats(memoryBundle);
+  const issues = structuralIssues(workId);
+  const rhythm = rhythmHealth(workId);
+  const pitfalls = pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null);
+  const golden = goldenThree(workId);
+
+  const totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
+  const finalChapters = chapters.filter((c) => c.status === 'final').length;
+  const pendingForeshadow = foreshadowings.filter((f) => f.status === 'pending').length;
+  const unconfirmed = chapters.filter(
+    (c) => (c.final || c.draft) && !summaries.some((s) => s.chapter_id === c.id && s.confirmed === 1)
+  ).length;
+
+  return {
+    work,
+    workOwner,
+    workMembers,
+    mainline,
+    volumes,
+    chapters,
+    characters,
+    rules,
+    power,
+    styles,
+    foreshadowings,
+    timeline,
+    characterStates,
+    summaries,
+    departments,
+    skills: memoryBundle.skills,
+    skillUsage,
+    agentTasks,
+    assignments,
+    activities,
+    memoryCandidates,
+    conflicts,
+    writingStats: writeStats,
+    continuation,
+    assets,
+    feedback,
+    reports,
+    models,
+    taskPrices,
+    usage,
+    chat,
+    issues,
+    rhythm,
+    pitfalls,
+    golden,
+    memoryPreview: {
+      chapter: nextChapter,
+      stats,
+      characters: memoryBundle.characters.map((c) => c.name),
+      rules: memoryBundle.rules.length,
+      foreshadowings: memoryBundle.foreshadowings,
+      summaries: memoryBundle.summaries.length,
+    },
+    stats: {
+      totalWords,
+      finalChapters,
+      totalChapters: chapters.length,
+      pendingForeshadow,
+      unconfirmedSummaries: unconfirmed,
+    },
+  };
+}

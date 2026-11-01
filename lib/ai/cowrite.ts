@@ -1,0 +1,211 @@
+import { getDb } from '../db';
+import { buildMemoryBundle, assembleChapterBlocks } from '../memory';
+import { fiveStandardCheck } from '../checks';
+import { generate } from './gateway';
+import type { Chapter, User, Work } from '../types';
+
+export type AssistMode = 'continue' | 'polish' | 'options' | 'check' | 'proofread' | 'deslop' | 'screenplay';
+
+export interface AssistResult {
+  content?: string;
+  items?: ReturnType<typeof fiveStandardCheck>;
+  meta?: { cost: number; model: string; via: string; cacheHit: boolean };
+}
+
+function contextBlock(work: Work, chapter: Chapter, blocks: Record<string, string>): string {
+  return [
+    `【作品】${work.title}｜${work.genre}｜${work.pov}｜${work.tone}`,
+    `【本章】${blocks.chapter}｜任务类型：${blocks.task_type}｜节奏：${blocks.rhythm}｜钩子：${blocks.hook}`,
+    `【本章任务】${blocks.task}`,
+    `【记忆约束·人物】\n${blocks.characters}`,
+    `【记忆约束·规则】\n${blocks.rules}`,
+    `【前情提要】\n${blocks.recap}`,
+    `【文风样本】\n${blocks.style}`,
+  ].join('\n\n');
+}
+
+/** 用户主导的辅助写作：一次只处理一段，结果由用户决定是否插入 */
+export async function runAssist(
+  user: User,
+  workId: number,
+  chapterId: number,
+  mode: AssistMode,
+  content: string,
+  selection?: { start: number; end: number } | null
+): Promise<AssistResult> {
+  const db = getDb();
+  const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
+  if (!work) throw new Error('作品不存在');
+  const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ? AND work_id = ?`).get(chapterId, workId) as Chapter | undefined;
+  if (!chapter) throw new Error('章节不存在');
+
+  if (mode === 'check') {
+    const text = content.trim();
+    if (!text) throw new Error('先写一点内容再检查');
+    return { items: fiveStandardCheck(work, chapter, text) };
+  }
+
+  const bundle = buildMemoryBundle(workId, chapterId);
+  const blocks = assembleChapterBlocks(bundle);
+  const context = contextBlock(work, chapter, blocks);
+  const text = content.trim();
+  const selected =
+    selection && selection.end > selection.start ? content.slice(selection.start, selection.end).trim() : '';
+  const tail = text.slice(-1200);
+
+  if (mode === 'continue') {
+    if (!text) throw new Error('先写一段，再从结尾继续');
+    const prompt = `你在协助作者续写长篇小说。作者自己写作，只让你补下一段，不要整章代写。
+
+${context}
+
+【作者已写到】
+${tail}
+
+【要求】
+1. 从作者最后一句自然接续 250—400 字，不重复已写内容；
+2. 人物言行严格符合上述人物卡与说话习惯，不新增未登记设定；
+3. 只输出续写正文，不要标题、解释、编号或“以下是续写”等提示；
+4. 结尾留一个能继续写下去的细微钩子。`;
+    const result = await generate({
+      taskKey: 'assist_continue',
+      prompt,
+      user,
+      module: '辅助写作',
+      workId,
+      chapterId,
+      expectedOutputTokens: 400,
+      maxTokens: 900,
+      useCache: false,
+    });
+    return {
+      content: result.content.trim(),
+      meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+    };
+  }
+
+  if (mode === 'polish') {
+    const target = selected || tail;
+    if (!target) throw new Error('先选中要润色的段落，或先写一段');
+    const prompt = `你是小说润色助手。只润色下面这段，不改情节、信息与人物动作顺序，只改表达与节奏。
+
+${context}
+
+【待润色段落】
+${target}
+
+【要求】
+1. 对齐上述文风与人物说话习惯，对白不写成解释性旁白；
+2. 删掉“非常、十分、极其”这类空泛程度词，情绪落到动作与停顿；
+3. 输出润色后的段落即可，不要标题、解释或对照说明。`;
+    const result = await generate({
+      taskKey: 'assist_polish',
+      prompt,
+      user,
+      module: '辅助写作',
+      workId,
+      chapterId,
+      expectedOutputTokens: Math.max(200, Math.min(700, target.length)),
+      maxTokens: Math.max(600, Math.min(1600, target.length * 2)),
+      useCache: false,
+    });
+    return {
+      content: result.content.trim(),
+      meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+    };
+  }
+
+  if (mode === 'proofread' || mode === 'deslop') {
+    const target = (selected || text).trim();
+    if (!target) throw new Error('没有可处理的正文');
+    const proofread = mode === 'proofread';
+    const prompt = proofread
+      ? `你是中文校对助手。只修正下面正文中的错别字、标点误用与重复词，不改情节、句式和用词风格，不增删段落。
+
+${context}
+
+【待校对正文】
+${target}
+
+只输出校对后的正文，不要解释。`
+      : `你是小说去 AI 腔助手。删除下面正文中的空泛总结、套话、过度排比与抽象形容，保留人物动作、对白与情节信息。
+
+${context}
+
+【待处理正文】
+${target}
+
+只输出改写后的正文，不要解释。`;
+    const result = await generate({
+      taskKey: 'assist_polish',
+      prompt,
+      user,
+      module: '辅助写作',
+      workId,
+      chapterId,
+      expectedOutputTokens: Math.max(200, Math.min(700, target.length)),
+      maxTokens: Math.max(600, Math.min(1800, target.length * 2)),
+      useCache: false,
+    });
+    return {
+      content: result.content.trim(),
+      meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+    };
+  }
+
+  if (mode === 'screenplay') {
+    if (!text) throw new Error('正文为空，无法改编');
+    const prompt = `你是剧本改编助手。把下面这一章正文改编为可读的剧本片段，保留主要情节与人物关系。
+
+${context}
+
+【正文】
+${tail}
+
+【格式要求】
+1. 按“【场景一｜地点｜时间】”分场，每场写清出场人物；
+2. 动作行用“△”开头，对白用“人物：台词”；
+3. 只输出剧本正文，不要解释与总结。`;
+    const result = await generate({
+      taskKey: 'assist_screenplay',
+      prompt,
+      user,
+      module: '辅助写作',
+      workId,
+      chapterId,
+      expectedOutputTokens: 700,
+      maxTokens: 1400,
+      useCache: false,
+    });
+    return {
+      content: result.content.trim(),
+      meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+    };
+  }
+
+  // options：给出三个可以继续走的方向，作者自己选
+  const prompt = `你在给作者提供写作方向，不写正文。
+
+${context}
+
+【作者已写到】
+${tail || '（本章刚开头）'}
+
+【要求】
+给出三个接下来可以走的情节方向，每行一个，严格用“方向｜爽点｜风险”的格式；每个方向不超过 30 字，不要编号，不要解释。`;
+  const result = await generate({
+    taskKey: 'assist_options',
+    prompt,
+    user,
+    module: '辅助写作',
+    workId,
+    chapterId,
+    expectedOutputTokens: 200,
+    maxTokens: 400,
+    useCache: false,
+  });
+  return {
+    content: result.content.trim(),
+    meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+  };
+}

@@ -1,0 +1,1822 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Save,
+  Loader2,
+  Sparkles,
+  ShieldCheck,
+  ClipboardCheck,
+  Database,
+  Layers,
+  History,
+  CheckCircle2,
+  XCircle,
+  PenLine,
+  Lock,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  RotateCcw,
+  CornerDownLeft,
+  AlertTriangle,
+  FileText,
+  Gauge,
+  Maximize2,
+  Minimize2,
+  Eraser,
+  Type,
+  Wand2,
+  BookOpen,
+  Wrench,
+  Clapperboard,
+  SpellCheck,
+  Search,
+  Replace,
+  MessageSquare,
+  Reply,
+  CheckCheck,
+  Trash2,
+  Smartphone,
+  Send,
+  X,
+} from 'lucide-react';
+import type { Chapter, CommentWithUser } from '@/lib/types';
+import {
+  saveChapterContentAction,
+  restoreVersionAction,
+  reopenChapterAction,
+  reviewChapterAction,
+  generateSummaryAction,
+  confirmSummaryAction,
+  runQuickCheckAction,
+  polishAction,
+  chapterOutlineAction,
+  getVersionContentAction,
+} from '@/lib/actions/write';
+import { deleteChapter } from '@/lib/actions/work';
+import { addCommentAction, replyCommentAction, setCommentResolvedAction, deleteCommentAction } from '@/lib/actions/comments';
+import { assistWriteAction } from '@/lib/actions/cowrite';
+import type { AssistMode } from '@/lib/ai/cowrite';
+import { ConfirmButton, Modal } from '@/components/ui/Modal';
+import { useToast } from '@/components/ui/Toast';
+import { Badge, Card, Progress } from '@/components/ui/primitives';
+import { PLAN_INFO } from '@/lib/pricing';
+import { cn, countWords, fmt, parseJSON, wordDiff, timeAgo } from '@/lib/utils';
+
+interface EditorProps {
+  work: { id: number; title: string; tone: string; pov: string; chapter_words: number; locked_model: string | null; platform: string };
+  chapter: Chapter;
+  volume: { id: number; title: string; idx: number } | null;
+  prev: { id: number; idx: number; title: string } | null;
+  next: { id: number; idx: number; title: string } | null;
+  blocks: Record<string, string>;
+  prompt: string;
+  templateVersion: number;
+  stats: { files: number; tokens: number; characters: number; rules: number; foreshadowings: number; summaries: number; omitted: string[] };
+  summary: null | {
+    id: number;
+    core_event: string;
+    confirmed: number;
+    character_changes: { name: string; state: string }[];
+    reveals: string[];
+    foreshadowing_in: any[];
+    foreshadowing_out: any[];
+  };
+  versions: { id: number; label: string; created_at: string; preview: string }[];
+  comments: CommentWithUser[];
+  models: any[];
+  tasks: { write: any; summarize: any; polish: any };
+  defaultModelId: number | null;
+  estimate: number;
+  user: { name: string; role: string; plan: string; points: number; quota: number };
+  characters: { name: string; profile: string; tier: string; current_state: string }[];
+  readOnly?: boolean;
+  canDelete?: boolean;
+}
+
+type PanelTab = 'context' | 'prompt' | 'summary' | 'check' | 'versions' | 'comments';
+
+interface SummaryState {
+  core_event: string;
+  time_span: string;
+  changes: { name: string; state: string }[];
+  reveals: string[];
+  fin: string;
+  fout: string;
+}
+
+function initSummary(summary: EditorProps['summary'], chapter: Chapter): SummaryState {
+  if (!summary) {
+    return { core_event: '', time_span: '', changes: [], reveals: [], fin: '', fout: '' };
+  }
+  const fin = (summary.foreshadowing_in || [])
+    .map((x: any) => (typeof x === 'string' ? x : `${x.title}${x.due_chapter ? ` | ${x.due_chapter}` : ''}`))
+    .join('\n');
+  const fout = (summary.foreshadowing_out || []).map((x: any) => (typeof x === 'string' ? x : x.title)).join('\n');
+  return {
+    core_event: summary.core_event,
+    time_span: '',
+    changes: summary.character_changes || [],
+    reveals: summary.reveals || [],
+    fin,
+    fout,
+  };
+}
+
+export default function ChapterEditor(props: EditorProps) {
+  const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, tasks, user, characters, readOnly, canDelete } = props;
+  // 已定稿章节展示定稿文本；草稿态展示当前草稿，避免重载后回到旧的定稿
+  const initialContent = (chapter.status === 'final' ? chapter.final || chapter.draft : chapter.draft || chapter.final) || '';
+  const [content, setContent] = useState(initialContent);
+  const [dirty, setDirty] = useState(false);
+  const [mode, setMode] = useState<'edit' | 'read'>('edit');
+  const [panel, setPanel] = useState<PanelTab>('context');
+  const [modelId, setModelId] = useState<number | null>(props.defaultModelId);
+  const [streaming, setStreaming] = useState(false);
+  const [streamText, setStreamText] = useState('');
+  const [statusText, setStatusText] = useState('');
+  const [genMeta, setGenMeta] = useState<any>(null);
+  const [saving, setSaving] = useState(false);
+  const [summaryState, setSummaryState] = useState<SummaryState>(initSummary(props.summary, chapter));
+  const [summaryConfirmed, setSummaryConfirmed] = useState(!!props.summary?.confirmed);
+  const [checks, setChecks] = useState<any[] | null>(null);
+  const [polishOpen, setPolishOpen] = useState(false);
+  const [polishResult, setPolishResult] = useState<{ original: string; polished: string; meta: any } | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [fontSize, setFontSize] = useState(16.5);
+  const [lineHeight, setLineHeight] = useState(2.05);
+  const [focusMode, setFocusMode] = useState(false);
+  const [polishScope, setPolishScope] = useState<'chapter' | 'selection'>('chapter');
+  const [polishRange, setPolishRange] = useState({ start: 0, end: 0 });
+  const [aiPreview, setAiPreview] = useState<{ mode: AssistMode; label: string; content: string; meta?: any } | null>(null);
+  const [outlinePreview, setOutlinePreview] = useState<{ content: string; meta?: any } | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [diff, setDiff] = useState<{ id: number; label: string; content: string } | null>(null);
+  const [finalOpen, setFinalOpen] = useState(false);
+  const [exceedOpen, setExceedOpen] = useState(false);
+  const [exceedConfirmed, setExceedConfirmed] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [commentQuote, setCommentQuote] = useState('');
+  const [commentAnchor, setCommentAnchor] = useState(0);
+  const [replyDraft, setReplyDraft] = useState<Record<number, string>>({});
+  const [commentBusy, startComment] = useTransition();
+  const [lightOpen, setLightOpen] = useState(false);
+  const [lightIndex, setLightIndex] = useState(0);
+  const [lightText, setLightText] = useState('');
+  const [lightBusy, startLight] = useTransition();
+  const [pending, start] = useTransition();
+  const [aiPending, startAi] = useTransition();
+  const { toast } = useToast();
+  const router = useRouter();
+  const dirtyRef = useRef(false);
+  const contentRef = useRef(content);
+  const streamingRef = useRef(false);
+  const generatingRef = useRef(false);
+
+  // 阅读排版偏好保存在本机，换章/刷新后保持
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('lj_editor_prefs');
+      if (raw) {
+        const prefs = JSON.parse(raw);
+        if (typeof prefs.fontSize === 'number') setFontSize(prefs.fontSize);
+        if (typeof prefs.lineHeight === 'number') setLineHeight(prefs.lineHeight);
+      }
+    } catch {
+      // 忽略损坏的本地偏好
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem('lj_editor_prefs', JSON.stringify({ fontSize, lineHeight }));
+    } catch {
+      // 忽略存储失败
+    }
+  }, [fontSize, lineHeight]);
+
+  useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
+  useEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+  useEffect(() => {
+    streamingRef.current = streaming;
+  }, [streaming]);
+
+  const selectedModel = models.find((m) => m.id === modelId) || models[0];
+  const discount = user.role === 'admin' ? 1 : PLAN_INFO[user.plan as keyof typeof PLAN_INFO]?.discount ?? 1;
+  const estimate = useMemo(() => {
+    if (!tasks.write) return 0;
+    return Math.round((tasks.write.points * discount) * 10) / 10;
+  }, [tasks.write, discount]);
+  const limit = PLAN_INFO[user.plan as keyof typeof PLAN_INFO]?.chapterLimit ?? 150;
+  const words = countWords(content);
+  const selectedWords = countWords(content.slice(selection.start, selection.end));
+  const displayContent = streaming ? streamText : content;
+  const isFinal = chapter.status === 'final';
+  const aiBusy = aiPending || streaming;
+  const contentBlocks = useMemo(() => content.split(/\n{2,}/), [content]);
+  const topComments = comments.filter((c) => !c.parent_id);
+  const openCommentCount = topComments.filter((c) => !c.resolved).length;
+  const repliesFor = (id: number) => comments.filter((c) => c.parent_id === id);
+  const aiPill =
+    'flex shrink-0 items-center gap-1 rounded-full bg-white/70 px-3 py-1.5 text-[10.5px] text-ink-600 hairline transition hover:bg-white hover:text-ink-900 disabled:cursor-not-allowed disabled:opacity-40';
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (dirtyRef.current && !streamingRef.current && !generatingRef.current) {
+        void persist(false, true);
+      }
+    }, 25000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void persist(true);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void generate();
+      }
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
+        e.preventDefault();
+        setFindOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  useEffect(() => {
+    const before = (e: BeforeUnloadEvent) => {
+      if (dirtyRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', before);
+    return () => window.removeEventListener('beforeunload', before);
+  }, []);
+
+  async function persist(manual = false, silent = false) {
+    if (readOnly) {
+      if (manual && !silent) toast('只读成员不能保存修改', 'error');
+      return;
+    }
+    if (streamingRef.current) return;
+    setSaving(true);
+    const res = await saveChapterContentAction(chapter.id, contentRef.current, false);
+    setSaving(false);
+    if (res.ok) {
+      setDirty(false);
+      if (manual && !silent) toast('草稿已保存', 'success');
+    } else if (!silent) {
+      toast(res.error || '保存失败', 'error');
+    }
+  }
+
+  async function copyContent() {
+    const text = contentRef.current;
+    if (!text) {
+      toast('还没有可复制的正文', 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`已复制 ${fmt(countWords(text))} 字正文`, 'success');
+    } catch {
+      toast('剪贴板不可用，请手动选中文本复制', 'error');
+    }
+  }
+
+  function reopen() {
+    start(async () => {
+      const res = await reopenChapterAction(chapter.id);
+      if (!res.ok) {
+        toast(res.error || '重新修订失败', 'error');
+        return;
+      }
+      setDirty(false);
+      toast('定稿文本已存档，当前章节回到草稿状态，可继续修订', 'success');
+      router.refresh();
+    });
+  }
+
+  async function goChapter(id: number) {
+    if (streamingRef.current) return;
+    if (dirtyRef.current) await persist(false, true);
+    router.push(`/app/works/${work.id}/chapters/${id}`);
+  }
+
+  async function generate(force = false) {
+    if (readOnly) {
+      toast('只读成员不能生成正文', 'error');
+      return;
+    }
+    if (generatingRef.current) return;
+    if (!force && estimate > limit && !exceedConfirmed) {
+      setExceedOpen(true);
+      return;
+    }
+    if (dirtyRef.current) await persist(false, true);
+    generatingRef.current = true;
+    setStreaming(true);
+    setStreamText('');
+    setStatusText('正在按需检索记忆库…');
+    setGenMeta(null);
+    setPanel('context');
+    try {
+      const res = await fetch('/api/generate/chapter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapterId: chapter.id, modelId }),
+      });
+      if (!res.ok || !res.body) {
+        const payload = await res.json().catch(() => ({ error: '生成服务不可用' }));
+        throw new Error(payload.error || '生成服务不可用');
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let full = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() || '';
+        for (const part of parts) {
+          const line = part.trim();
+          if (!line.startsWith('data:')) continue;
+          let payload: any;
+          try {
+            payload = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (payload.type === 'status') setStatusText(payload.text);
+          if (payload.type === 'meta') setGenMeta(payload);
+          if (payload.type === 'chunk') {
+            full += payload.text;
+            setStreamText(full);
+            setStatusText('正在生成整章正文…');
+          }
+          if (payload.type === 'error') throw new Error(payload.message);
+        }
+      }
+      setContent(full);
+      setDirty(false);
+      setSummaryConfirmed(false);
+      setChecks(null);
+      setPanel('summary');
+      toast(`初稿已生成，写入草稿与版本历史`, 'success');
+      router.refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '生成失败', 'error');
+    } finally {
+      setStreaming(false);
+      setStreamText('');
+      setStatusText('');
+      generatingRef.current = false;
+    }
+  }
+
+  function finalize() {
+    start(async () => {
+      const res = await saveChapterContentAction(chapter.id, contentRef.current, true);
+      if (!res.ok) {
+        toast(res.error || '定稿失败', 'error');
+        return;
+      }
+      setDirty(false);
+      setFinalOpen(false);
+      toast('本章已定稿。请确认摘要，让记忆库承接下一章', 'success');
+      setPanel('summary');
+      if (!summaryConfirmed) {
+        await generateSummary();
+      }
+      router.refresh();
+    });
+  }
+
+  function generateSummary() {
+    return startAi(async () => {
+      const res = await generateSummaryAction(chapter.id, null);
+      if (!res.ok) {
+        toast(res.error || '摘要生成失败', 'error');
+        return;
+      }
+      const parsed: any = res.parsed || {};
+      setSummaryState({
+        core_event: parsed.core_event || '',
+        time_span: '',
+        changes: parsed.character_changes || [],
+        reveals: parsed.reveals || [],
+        fin: (parsed.foreshadowing_in || []).map((x: any) => (typeof x === 'string' ? x : x.title)).join('\n'),
+        fout: (parsed.foreshadowing_out || []).map((x: any) => (typeof x === 'string' ? x : x.title)).join('\n'),
+      });
+      setSummaryConfirmed(false);
+      toast(`摘要已生成${res.meta ? ` · ${res.meta.cost} 积分` : ''}，请逐项核对`, 'success');
+    });
+  }
+
+  function confirmSummary() {
+    if (!summaryState.core_event.trim()) {
+      toast('核心事件不能为空', 'error');
+      return;
+    }
+    start(async () => {
+      const fin = summaryState.fin
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [title, due] = line.split('|').map((s) => s.trim());
+          return { title, due_chapter: due ? Number(due) : undefined };
+        });
+      const res = await confirmSummaryAction(work.id, chapter.id, {
+        core_event: summaryState.core_event,
+        character_changes: summaryState.changes.filter((c) => c.name.trim()),
+        reveals: summaryState.reveals.filter(Boolean),
+        foreshadowing_in: fin,
+        foreshadowing_out: summaryState.fout.split('\n').map((s) => s.trim()).filter(Boolean),
+        time_span: summaryState.time_span,
+      });
+      if (!res.ok) {
+        toast(res.error || '回写失败', 'error');
+        return;
+      }
+      setSummaryConfirmed(true);
+      toast('摘要已确认，人物状态、时间线与伏笔已回写', 'success');
+      router.refresh();
+    });
+  }
+
+  function runCheck() {
+    start(async () => {
+      const res = await runQuickCheckAction(chapter.id);
+      if (!res.ok) {
+        toast(res.error || '预验失败', 'error');
+        return;
+      }
+      setChecks(res.items || []);
+      setPanel('check');
+    });
+  }
+
+  function runPolish() {
+    const target =
+      polishScope === 'selection'
+        ? contentRef.current.slice(polishRange.start, polishRange.end).trim()
+        : contentRef.current;
+    if (!target) {
+      toast(polishScope === 'selection' ? '选中的内容为空，请重新选中' : '没有可润色的正文', 'error');
+      return;
+    }
+    startAi(async () => {
+      const res = await polishAction(chapter.id, target, null);
+      if (!res.ok) {
+        toast(res.error || '润色失败', 'error');
+        return;
+      }
+      setPolishResult({ original: res.original || '', polished: res.polished || '', meta: res.meta });
+      toast('润色完成，只改表达不改情节', 'success');
+    });
+  }
+
+  function tidyLayout() {
+    if (readOnly || isFinal) return;
+    const before = contentRef.current;
+    const after = before
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u200b|\ufeff/g, '')
+      .split('\n')
+      .map((line) => line.replace(/[ \t\u3000]+$/g, '').replace(/^[ \t\u3000]+/g, ''))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (after === before.trim()) {
+      toast('排版已经很干净，没有需要整理的空白', 'info');
+      return;
+    }
+    setContent(after);
+    setDirty(true);
+    setSelection({ start: 0, end: 0 });
+    toast('已整理首尾空格与连续空行，记得保存', 'success');
+  }
+
+  function runAi(mode: AssistMode, label: string) {
+    if (readOnly) {
+      toast('只读成员不能使用 AI 工具', 'error');
+      return;
+    }
+    if (streaming) {
+      toast('正在生成，请稍候', 'error');
+      return;
+    }
+    startAi(async () => {
+      const res = await assistWriteAction(work.id, chapter.id, mode, contentRef.current, null);
+      if (!res.ok) {
+        toast(res.error || 'AI 处理失败', 'error');
+        return;
+      }
+      const payload = res as { content?: string; meta?: any };
+      setAiPreview({ mode, label, content: payload.content || '', meta: payload.meta });
+      if (payload.meta) {
+        toast(`${label}完成 · ${payload.meta.cost} 积分`, 'success');
+      }
+    });
+  }
+
+  function runOutline() {
+    if (readOnly) {
+      toast('只读成员不能生成章纲', 'error');
+      return;
+    }
+    startAi(async () => {
+      const res = await chapterOutlineAction(chapter.id);
+      if (!res.ok) {
+        toast(res.error || '章纲生成失败', 'error');
+        return;
+      }
+      setOutlinePreview({ content: res.outline || '', meta: res.meta });
+      toast('章纲已生成并写入大纲', 'success');
+    });
+  }
+
+  function applyAiInsert() {
+    if (!aiPreview || isFinal || readOnly) return;
+    setContent(`${contentRef.current.trimEnd()}\n\n${aiPreview.content.trim()}`);
+    setDirty(true);
+    setAiPreview(null);
+    toast('已插入正文末尾，记得保存', 'success');
+  }
+
+  function applyAiReplace() {
+    if (!aiPreview || isFinal || readOnly) return;
+    setContent(aiPreview.content);
+    setDirty(true);
+    setAiPreview(null);
+    toast('已替换正文，记得保存', 'success');
+  }
+
+  const matchCount = findText ? content.split(findText).length - 1 : 0;
+
+  function replaceCurrent() {
+    if (!findText) return;
+    if (isFinal || readOnly) {
+      toast('已定稿或只读，不能替换', 'error');
+      return;
+    }
+    let index = content.indexOf(findText, selection.start);
+    if (index < 0) index = content.indexOf(findText);
+    if (index < 0) {
+      toast('没有匹配内容', 'info');
+      return;
+    }
+    const next = content.slice(0, index) + replaceText + content.slice(index + findText.length);
+    setContent(next);
+    setDirty(true);
+    setSelection({ start: index + replaceText.length, end: index + replaceText.length });
+    toast('已替换 1 处', 'success');
+  }
+
+  function replaceAll() {
+    if (!findText) return;
+    if (isFinal || readOnly) {
+      toast('已定稿或只读，不能替换', 'error');
+      return;
+    }
+    const count = content.split(findText).length - 1;
+    if (!count) {
+      toast('没有匹配内容', 'info');
+      return;
+    }
+    setContent(content.split(findText).join(replaceText));
+    setDirty(true);
+    toast(`已替换 ${count} 处`, 'success');
+  }
+
+  function paragraphIndexAt(text: string, pos: number) {
+    return Math.max(0, text.slice(0, Math.max(0, pos)).split(/\n{2,}/).length - 1);
+  }
+
+  function beginComment() {
+    if (readOnly) {
+      toast('只读成员不能添加批注', 'error');
+      return;
+    }
+    const quote = content.slice(selection.start, selection.end).trim();
+    setCommentQuote(quote);
+    setCommentAnchor(paragraphIndexAt(content, selection.start));
+    setCommentText('');
+    setPanel('comments');
+  }
+
+  function submitComment() {
+    if (readOnly) return;
+    if (!commentText.trim()) {
+      toast('请先写批注内容', 'error');
+      return;
+    }
+    startComment(async () => {
+      const res = await addCommentAction(chapter.id, commentAnchor, commentQuote, commentText);
+      if (!res.ok) return toast(res.error || '批注失败', 'error');
+      setCommentText('');
+      toast(commentQuote ? '已批注选中段落' : '批注已添加', 'success');
+      router.refresh();
+    });
+  }
+
+  function replyTo(id: number) {
+    const text = (replyDraft[id] || '').trim();
+    if (!text) return;
+    startComment(async () => {
+      const res = await replyCommentAction(work.id, id, text);
+      if (!res.ok) return toast(res.error || '回复失败', 'error');
+      setReplyDraft((prev) => ({ ...prev, [id]: '' }));
+      toast('已回复', 'success');
+      router.refresh();
+    });
+  }
+
+  function toggleCommentResolved(id: number, resolved: boolean) {
+    startComment(async () => {
+      const res = await setCommentResolvedAction(work.id, id, resolved);
+      if (!res.ok) return toast(res.error || '更新失败', 'error');
+      toast(resolved ? '批注已解决' : '批注已重新打开', 'success');
+      router.refresh();
+    });
+  }
+
+  function removeComment(id: number) {
+    startComment(async () => {
+      const res = await deleteCommentAction(work.id, id);
+      if (!res.ok) return toast(res.error || '删除失败', 'error');
+      toast('批注已删除', 'success');
+      router.refresh();
+    });
+  }
+
+  function openLightEditor(index = 0) {
+    const blocks = contentRef.current.split(/\n{2,}/);
+    const safe = Math.max(0, Math.min(blocks.length - 1, index));
+    setLightIndex(safe);
+    setLightText(blocks[safe] || '');
+    setLightOpen(true);
+  }
+
+  function selectLightParagraph(index: number) {
+    const safe = Math.max(0, Math.min(contentBlocks.length - 1, index));
+    setLightIndex(safe);
+    setLightText(contentBlocks[safe] || '');
+  }
+
+  function applyLightParagraph(save: boolean) {
+    if (readOnly || isFinal) return;
+    const blocks = contentRef.current.split(/\n{2,}/);
+    if (!blocks.length) return;
+    const nextBlocks = blocks.slice();
+    nextBlocks[lightIndex] = lightText.trim();
+    const next = nextBlocks.join('\n\n');
+    setContent(next);
+    setDirty(true);
+    if (!save) {
+      toast('已应用到正文，记得保存', 'success');
+      setLightOpen(false);
+      return;
+    }
+    startLight(async () => {
+      const res = await saveChapterContentAction(chapter.id, next, false);
+      if (!res.ok) return toast(res.error || '保存失败', 'error');
+      setDirty(false);
+      toast('段落已保存到草稿', 'success');
+      setLightOpen(false);
+      router.refresh();
+    });
+  }
+
+  function mobileReviewPass() {
+    if (readOnly) return;
+    start(async () => {
+      if (dirtyRef.current) await persist(false, true);
+      const res = await reviewChapterAction(chapter.id, 'pass');
+      if (!res.ok) return toast(res.error || '审阅失败', 'error');
+      setDirty(false);
+      toast('审阅通过，本章已定稿', 'success');
+      router.refresh();
+    });
+  }
+
+  function openDiff(versionId: number) {
+    start(async () => {
+      const res = await getVersionContentAction(versionId);
+      if (!res.ok) {
+        toast(res.error || '读取版本失败', 'error');
+        return;
+      }
+      const payload = res as { content: string; label: string };
+      setDiff({ id: versionId, label: payload.label, content: payload.content });
+    });
+  }
+
+  function restoreParagraph(index: number, text: string) {
+    if (isFinal || readOnly) return;
+    const paragraphs = contentRef.current
+      .split(/\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    while (paragraphs.length < index) paragraphs.push('');
+    if (index < paragraphs.length) paragraphs[index] = text;
+    else paragraphs.push(text);
+    setContent(paragraphs.join('\n\n'));
+    setDirty(true);
+    toast('已恢复该段，保存后生效', 'success');
+  }
+
+  async function copyAiPreview() {
+    const text = aiPreview?.content || outlinePreview?.content;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制', 'success');
+    } catch {
+      toast('剪贴板不可用', 'error');
+    }
+  }
+
+  function removeChapter() {
+    start(async () => {
+      const res = await deleteChapter(chapter.id);
+      if (!res.ok) {
+        toast(res.error || '删除失败', 'error');
+        return;
+      }
+      toast('章节已删除', 'success');
+      router.push(`/app/works/${work.id}?tab=write`);
+      router.refresh();
+    });
+  }
+
+  function restore(id: number) {
+    start(async () => {
+      const res = await restoreVersionAction(id);
+      if (!res.ok) {
+        toast(res.error || '恢复失败', 'error');
+        return;
+      }
+      setContent(res.content || '');
+      setDirty(true);
+      setVersionsOpen(false);
+      toast('版本已恢复到编辑器，保存后生效', 'success');
+      router.refresh();
+    });
+  }
+
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Link href={`/app/works/${work.id}?tab=write`} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/60 text-ink-500 hairline transition hover:bg-white hover:text-ink-900" aria-label="返回">
+            <ArrowLeft size={14} />
+          </Link>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] text-ink-400">
+              <Link href={`/app/works/${work.id}`} className="hover:text-ink-700">{work.title}</Link>
+              <ChevronRight size={9} />
+              <span>{volume?.title}</span>
+              <ChevronRight size={9} />
+              <span>第 {chapter.idx} 章</span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2">
+              <h1 className="text-[19px] font-medium tracking-tight text-ink-900">{chapter.title}</h1>
+              <Badge tone={isFinal ? 'green' : content ? 'amber' : 'default'}>
+                {isFinal ? '已定稿' : content ? '草稿待审' : '待写'}
+              </Badge>
+              </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={() => generate()}
+            disabled={streaming || readOnly}
+            className="btn-secondary !px-2.5 !py-2 !text-[11.5px] lg:hidden"
+            title="生成整章初稿"
+          >
+            {streaming ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+            <span className="hidden sm:inline">生成</span>
+          </button>
+          <button onClick={() => persist(true)} disabled={saving || readOnly} className="btn-ghost !py-2 !text-[11.5px]">
+            {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存
+          </button>
+          <button onClick={() => setVersionsOpen(true)} className="btn-ghost !py-2 !text-[11.5px]">
+            <History size={12} /> 版本
+          </button>
+          <button onClick={beginComment} className="hidden btn-ghost !py-2 !text-[11.5px] sm:inline-flex">
+            <MessageSquare size={12} /> 批注
+            {openCommentCount > 0 && <span className="num text-[9px] text-seal-500">{openCommentCount}</span>}
+          </button>
+          <button
+            onClick={() => { setPolishScope('chapter'); setPolishOpen(true); setPolishResult(null); }}
+            disabled={!content || aiPending || isFinal || readOnly}
+            title={readOnly ? '只读成员不能润色' : isFinal ? '已定稿，需先“重新修订”再润色' : undefined}
+            className="btn-secondary !py-2 !text-[11.5px]"
+          >
+            {aiPending ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 润色
+          </button>
+          <button onClick={() => setFinalOpen(true)} disabled={!content || isFinal || readOnly} className="btn-primary !py-2 !text-[11.5px]">
+            <Lock size={12} /> {isFinal ? '已定稿' : '定稿'}
+          </button>
+          {canDelete && (
+            <ConfirmButton
+              onConfirm={removeChapter}
+              confirmText="确认删除本章？"
+              className="btn-ghost !py-2 !text-[11.5px] !text-seal-600 hover:!bg-seal-50"
+            >
+              <Trash2 size={12} /> 删除章节
+            </ConfirmButton>
+          )}
+        </div>
+      </div>
+
+      <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        <button onClick={() => generate()} disabled={streaming || readOnly} className={aiPill} title="生成整章初稿">
+          <Sparkles size={11} /> AI写作
+        </button>
+        <button
+          onClick={() => { setPolishScope('chapter'); setPolishResult(null); setPolishOpen(true); }}
+          disabled={!content || aiBusy || isFinal || readOnly}
+          className={aiPill}
+          title="整章扩写与润色"
+        >
+          <Wand2 size={11} /> AI扩写润色
+        </button>
+        <button onClick={() => runAi('continue', 'AI续写正文')} disabled={readOnly || aiBusy || !content} className={aiPill} title="从正文末尾续写一段">
+          <PenLine size={11} /> AI续写正文
+        </button>
+        <button onClick={runOutline} disabled={readOnly || aiBusy} className={aiPill} title="生成逐场景细纲并写入大纲">
+          <Layers size={11} /> 章纲
+        </button>
+        <Link href={`/app/works/${work.id}?tab=continuation`} className={aiPill} title="导入旧稿并逆向拆解">
+          <BookOpen size={11} /> AI拆书
+        </Link>
+        <button onClick={runCheck} disabled={!content || pending || streaming} className={aiPill} title="五标准一致性初筛">
+          <ShieldCheck size={11} /> AI审稿
+        </button>
+        <button onClick={() => runAi('proofread', 'AI纠错')} disabled={readOnly || aiBusy || !content} className={aiPill} title="校对错别字与标点">
+          <SpellCheck size={11} /> AI纠错
+        </button>
+        <button onClick={() => runAi('deslop', 'AI去痕')} disabled={readOnly || aiBusy || !content} className={aiPill} title="去除空泛套话与 AI 腔">
+          <Eraser size={11} /> AI去痕
+        </button>
+        <Link href={`/app/works/${work.id}?tab=toolbox`} className={aiPill} title="打开创作工具箱">
+          <Wrench size={11} /> 更多AI工具
+        </Link>
+        <button onClick={() => runAi('screenplay', '剧本改编')} disabled={readOnly || aiBusy || !content} className={aiPill} title="把本章改编为剧本片段">
+          <Clapperboard size={11} /> 剧本改编
+        </button>
+      </div>
+
+      <div className={cn('grid gap-4', !focusMode && 'lg:grid-cols-[1fr_360px]')}>
+        <Card className="!p-0 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.06] px-4 py-2.5">
+            <div className="flex items-center gap-1 rounded-full bg-ink-900/[0.04] p-0.5">
+              {[
+                ['edit', '编辑'],
+                ['read', '阅读'],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setMode(key as any)}
+                  className={cn('rounded-full px-2.5 py-1 text-[10.5px] transition', mode === key ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-500')}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-3 text-[9.5px] text-ink-400">
+              <span>{chapter.rhythm} · {chapter.task_type} · {chapter.hook_type || '无'}钩</span>
+              <span className="num">{fmt(words)} / {work.chapter_words} 字</span>
+              <span className={cn(dirty ? 'text-[#a07a20]' : 'text-ink-400')}>{saving ? '保存中…' : dirty ? '未保存' : '已同步'}</span>
+            </div>
+          </div>
+
+          {mode === 'edit' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.05] bg-white/30 px-4 py-1.5 text-[9px] text-ink-400">
+              <div className="flex flex-wrap items-center gap-3">
+                {selectedWords > 0 ? (
+                  <>
+                    <span className="num text-ink-600">已选中 {fmt(selectedWords)} 字</span>
+                    <button
+                      onClick={() => {
+                        setPolishScope('selection');
+                        setPolishRange(selection);
+                        setPolishResult(null);
+                        setPolishOpen(true);
+                      }}
+                      disabled={isFinal || readOnly || aiPending}
+                      className="flex items-center gap-1 text-jade-600 transition hover:text-jade-700 disabled:opacity-40"
+                    >
+                      <Sparkles size={9} /> 润色选中
+                    </button>
+                    <button
+                      onClick={beginComment}
+                      disabled={readOnly}
+                      className="flex items-center gap-1 text-jade-600 transition hover:text-jade-700 disabled:opacity-40"
+                    >
+                      <MessageSquare size={9} /> 批注选中
+                    </button>
+                  </>
+                ) : (
+                  <span>选中段落可局部润色</span>
+                )}
+                <button onClick={tidyLayout} disabled={isFinal || readOnly} className="flex items-center gap-1 transition hover:text-ink-700 disabled:opacity-40">
+                  <Eraser size={9} /> 整理排版
+                </button>
+                <button onClick={() => setFindOpen(true)} className="flex items-center gap-1 transition hover:text-ink-700">
+                  <Search size={9} /> 查找替换
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span>目标</span>
+                <Progress value={words} max={work.chapter_words} className="!h-1 w-16" />
+                <span className="num">{Math.round((words / Math.max(1, work.chapter_words)) * 100)}%</span>
+                <span className="flex items-center gap-1">
+                  <Type size={9} />
+                  <select
+                    value={String(fontSize)}
+                    onChange={(e) => setFontSize(Number(e.target.value))}
+                    className="cursor-pointer rounded bg-transparent text-[9px] text-ink-500 outline-none"
+                    aria-label="正文字号"
+                  >
+                    <option value="15">小</option>
+                    <option value="16.5">标准</option>
+                    <option value="18">大</option>
+                    <option value="20">特大</option>
+                  </select>
+                </span>
+                <select
+                  value={String(lineHeight)}
+                  onChange={(e) => setLineHeight(Number(e.target.value))}
+                  className="cursor-pointer rounded bg-transparent text-[9px] text-ink-500 outline-none"
+                  aria-label="行距"
+                >
+                  <option value="1.8">紧凑</option>
+                  <option value="2.05">标准</option>
+                  <option value="2.3">宽松</option>
+                </select>
+                <button onClick={() => setFocusMode((v) => !v)} className="flex items-center gap-1 transition hover:text-ink-800">
+                  {focusMode ? <Minimize2 size={9} /> : <Maximize2 size={9} />} {focusMode ? '退出专注' : '专注'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="px-6 py-7 sm:px-10 sm:py-9">
+            {readOnly && (
+              <div className="mb-5 flex items-center gap-1.5 rounded-xl bg-[#fbf3e4]/80 px-3.5 py-2.5 text-[10.5px] leading-relaxed text-[#8a6417]">
+                <ShieldCheck size={11} className="shrink-0" /> 只读成员：正文不可编辑，可复制、阅读或导出。
+              </div>
+            )}
+            {isFinal && (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-jade-50/70 px-3.5 py-2.5 text-[10.5px] leading-relaxed text-jade-700">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Lock size={11} className="shrink-0" /> 本章已定稿，正文锁定。重新修订会先把定稿存档到版本历史。
+                </span>
+                <button
+                  onClick={reopen}
+                  disabled={pending}
+                  className="flex shrink-0 items-center gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-ink-700 hairline transition hover:bg-white"
+                >
+                  {pending ? <Loader2 size={10} className="animate-spin" /> : <PenLine size={10} />} 重新修订
+                </button>
+              </div>
+            )}
+            {mode === 'edit' ? (
+              <textarea
+                value={displayContent}
+                onChange={(e) => {
+                  if (streaming || isFinal || readOnly) return;
+                  setContent(e.target.value);
+                  setDirty(true);
+                }}
+                onSelect={(e) => setSelection({ start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })}
+                readOnly={streaming || isFinal || readOnly}
+                placeholder="从一个具体的场景开始。写不下去时，先用一句话写清“这一场结束时，谁的状态变了”。"
+                className="min-h-[60vh] w-full resize-none bg-transparent font-sans text-ink-800 outline-none placeholder:text-ink-300"
+                style={{ minHeight: 'calc(100vh - 330px)', fontSize: `${fontSize}px`, lineHeight }}
+              />
+            ) : (
+              <div className="prose-doc min-h-[50vh]" style={{ fontSize: `${fontSize}px`, lineHeight }}>
+                {(displayContent || '还没有正文。').split(/\n+/).filter(Boolean).map((p, i) => (
+                  <p key={i} className="doc-p">{p}</p>
+                ))}
+              </div>
+            )}
+            {streaming && (
+              <div className="mt-4 flex items-center gap-2 text-[11px] text-ink-500">
+                <Loader2 size={12} className="animate-spin" />
+                {statusText || '正在生成…'}
+                <span className="inline-block h-3.5 w-[1px] animate-blink bg-ink-900/40" />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-900/[0.06] bg-white/40 px-4 py-2.5 text-[9.5px] text-ink-400">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex items-center gap-1"><Database size={10} /> {stats.files} 个记忆文件 · {fmt(stats.tokens)} tokens</span>
+              <span className="flex items-center gap-1"><FileText size={10} /> 模板 v{templateVersion}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button onClick={copyContent} className="flex items-center gap-1 hover:text-ink-700">
+                <Copy size={10} /> 复制
+              </button>
+              {prev && (
+                <button onClick={() => goChapter(prev.id)} className="flex items-center gap-1 hover:text-ink-700" title={prev.title}>
+                  <ArrowLeft size={10} /> 上一章
+                </button>
+              )}
+              {next && (
+                <button onClick={() => goChapter(next.id)} className="flex items-center gap-1 hover:text-ink-700" title={next.title}>
+                  下一章 <ArrowRight size={10} />
+                </button>
+              )}
+            </div>
+          </div>
+        </Card>
+
+        {!focusMode && (
+        <aside className="space-y-3 lg:sticky lg:top-3 lg:self-start lg:max-h-[calc(100vh-24px)] lg:overflow-y-auto lg:pr-1">
+          <Card>
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-[13px] font-semibold text-ink-900">生成初稿</h3>
+                <p className="mt-0.5 text-[9.5px] text-ink-400">一次生成整章，按当前上下文组装提示词</p>
+              </div>
+              <span className="pill bg-ink-900 text-white !px-2 !py-0.5 !text-[8.5px]">按次一口价</span>
+            </div>
+            <div className="mt-3 space-y-2">
+              <div>
+                <label className="label !text-[10px]">生成模型</label>
+                <select className="field !py-2 !text-[11px]" value={modelId ?? ''} onChange={(e) => setModelId(Number(e.target.value))} disabled={streaming}>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}{m.whitelist_only ? ' · VIP' : ''}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[9.5px]">
+                <div className="rounded-lg bg-white/55 px-2.5 py-2 hairline">
+                  <p className="text-ink-400">上下文</p>
+                  <p className="num mt-0.5 text-[11px] text-ink-800">{fmt(stats.tokens)} tokens</p>
+                </div>
+                <div className="rounded-lg bg-white/55 px-2.5 py-2 hairline">
+                  <p className="text-ink-400">目标输出</p>
+                  <p className="num mt-0.5 text-[11px] text-ink-800">约 {work.chapter_words} 字</p>
+                </div>
+              </div>
+              <div className="rounded-xl bg-ink-900/[0.03] px-3 py-2.5">
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="text-ink-500">本次预估</span>
+                  <span className="num font-medium text-ink-900">{estimate} 积分</span>
+                </div>
+                <p className="mt-0.5 text-[8.5px] text-ink-400">
+                  {user.plan.toUpperCase()} 折扣后 · 余额 {fmt(Math.round(user.points + user.quota))}
+                  {estimate > limit && <span className="text-seal-500"> · 超过单章上限 {limit}</span>}
+                </p>
+              </div>
+              {genMeta && (
+                <div className="rounded-lg bg-jade-50/70 px-3 py-2 text-[9px] text-jade-700">
+                  上次：{genMeta.model} · {genMeta.cost} 积分
+                  {genMeta.files != null && ` · 带入 ${genMeta.files} 个文件`}
+                </div>
+              )}
+              <button onClick={() => generate()} disabled={streaming} className="btn-primary w-full !py-2.5 !text-[12px]">
+                {streaming ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                {streaming ? statusText || '生成中…' : content ? '重新生成整章' : '生成整章初稿'}
+              </button>
+              <p className="text-center text-[8.5px] text-ink-400">⌘/Ctrl + Enter · 生成写入草稿；已定稿章节会先存档定稿版本</p>
+            </div>
+          </Card>
+
+          <div className="flex items-center gap-0.5 overflow-x-auto rounded-full p-1 glass no-scrollbar">
+            {[
+              { key: 'context', label: '上下文', icon: Database },
+              { key: 'prompt', label: '提示词', icon: Layers },
+              { key: 'summary', label: '摘要', icon: ClipboardCheck },
+              { key: 'check', label: '预验', icon: ShieldCheck },
+              { key: 'versions', label: '版本', icon: History },
+              { key: 'comments', label: '批注', icon: MessageSquare },
+            ].map((item) => (
+              <button
+                key={item.key}
+                onClick={() => setPanel(item.key as PanelTab)}
+                className={cn(
+                  'flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[10px] transition',
+                  panel === item.key ? 'bg-ink-900 text-white' : 'text-ink-500 hover:bg-white/60'
+                )}
+              >
+                <item.icon size={10} /> {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="min-h-[300px]">
+            {panel === 'context' && <ContextPanel stats={stats} blocks={blocks} />}
+            {panel === 'prompt' && <PromptPanel prompt={prompt} />}
+            {panel === 'summary' && (
+              <SummaryPanel
+                state={summaryState}
+                setState={setSummaryState}
+                confirmed={summaryConfirmed}
+                onGenerate={generateSummary}
+                onConfirm={confirmSummary}
+                pending={aiPending}
+                generating={pending}
+              />
+            )}
+            {panel === 'check' && <CheckPanel checks={checks} onRun={runCheck} pending={pending} />}
+            {panel === 'versions' && <VersionsPanel versions={versions} onRestore={restore} pending={pending} />}
+            {panel === 'comments' && (
+              <Card>
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h3 className="text-[13px] font-semibold text-ink-900">行内批注</h3>
+                    <p className="mt-0.5 text-[9.5px] leading-relaxed text-ink-400">按段落锚定，支持回复与解决；批注不会进入正文或导出文件。</p>
+                  </div>
+                  <Badge tone={openCommentCount ? 'amber' : 'green'}>{openCommentCount ? `${openCommentCount} 条待处理` : '全部已解决'}</Badge>
+                </div>
+
+                {!readOnly && (
+                  <div className="mt-3 rounded-xl bg-white/60 p-3 hairline">
+                    {commentQuote && (
+                      <div className="mb-2 flex items-start gap-2 rounded-lg bg-ink-900/[0.03] px-2.5 py-2">
+                        <span className="mt-0.5 h-1 w-1 shrink-0 rounded-full bg-seal-400" />
+                        <p className="line-clamp-2 min-w-0 flex-1 text-[9.5px] leading-relaxed text-ink-500">{commentQuote}</p>
+                        <button onClick={() => setCommentQuote('')} className="shrink-0 text-ink-300 hover:text-ink-600" aria-label="取消引用">
+                          <X size={9} />
+                        </button>
+                      </div>
+                    )}
+                    <textarea
+                      className="field-area min-h-[64px] !text-[10.5px]"
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      placeholder={commentQuote ? '针对选中的这一段写批注…' : '先用光标选中段落，或直接写一条本章批注'}
+                    />
+                    <div className="mt-2 flex items-center justify-between">
+                      <p className="text-[8.5px] text-ink-400">第 {commentAnchor + 1} 段 · {commentQuote ? '已锚定选中段落' : '未锚定段落'}</p>
+                      <button onClick={submitComment} disabled={commentBusy || !commentText.trim()} className="btn-primary !px-2.5 !py-1.5 !text-[10px]">
+                        {commentBusy ? <Loader2 size={10} className="animate-spin" /> : <Send size={10} />} 添加批注
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 max-h-[46vh] space-y-2 overflow-y-auto pr-1">
+                  {topComments.map((comment) => {
+                    const replies = repliesFor(comment.id);
+                    return (
+                      <div key={comment.id} className={cn('rounded-xl p-3 hairline', comment.resolved ? 'bg-white/35 opacity-70' : 'bg-white/65')}>
+                        <div className="flex items-center gap-2">
+                          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink-900/[0.06] text-[8px] text-ink-600">
+                            {comment.user_name?.slice(0, 1) || '?'}
+                          </span>
+                          <span className="text-[9.5px] font-medium text-ink-700">{comment.user_name || '成员'}</span>
+                          <span className="text-[8.5px] text-ink-400">第 {comment.paragraph_index + 1} 段 · {timeAgo(comment.created_at)}</span>
+                          {comment.resolved === 1 && <Badge tone="green" className="!px-1.5 !py-0 !text-[8px]">已解决</Badge>}
+                          <div className="ml-auto flex items-center gap-1.5">
+                            {!readOnly && (
+                              <>
+                                <button onClick={() => toggleCommentResolved(comment.id, comment.resolved === 0)} className="text-ink-300 transition hover:text-jade-600" title={comment.resolved ? '重新打开' : '标记解决'}>
+                                  <CheckCheck size={11} />
+                                </button>
+                                <button onClick={() => removeComment(comment.id)} className="text-ink-300 transition hover:text-seal-500" title="删除批注">
+                                  <Trash2 size={10} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {comment.quote && <p className="mt-2 border-l-2 border-seal-200 pl-2 text-[9px] leading-relaxed text-ink-400">{comment.quote}</p>}
+                        <p className="mt-1.5 whitespace-pre-wrap text-[10.5px] leading-relaxed text-ink-700">{comment.content}</p>
+
+                        {replies.length > 0 && (
+                          <div className="mt-2 space-y-1.5 border-t border-ink-900/[0.06] pt-2">
+                            {replies.map((reply) => (
+                              <div key={reply.id} className="rounded-lg bg-ink-900/[0.02] px-2.5 py-2">
+                                <p className="text-[8.5px] text-ink-400">
+                                  {reply.user_name || '成员'} · {timeAgo(reply.created_at)}
+                                </p>
+                                <p className="mt-0.5 whitespace-pre-wrap text-[9.5px] leading-relaxed text-ink-600">{reply.content}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {!readOnly && (
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <Reply size={9} className="shrink-0 text-ink-300" />
+                            <input
+                              className="field !py-1 !text-[9.5px]"
+                              value={replyDraft[comment.id] || ''}
+                              onChange={(e) => setReplyDraft((prev) => ({ ...prev, [comment.id]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') replyTo(comment.id);
+                              }}
+                              placeholder="回复这条批注…"
+                            />
+                            <button onClick={() => replyTo(comment.id)} className="shrink-0 text-[9px] text-ink-500 hover:text-ink-900">发送</button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {!topComments.length && (
+                    <p className="rounded-xl border border-dashed border-ink-900/10 px-3 py-8 text-center text-[10px] text-ink-400">
+                      还没有批注。选中一段正文后点“批注选中”，或直接在上方写一条本章批注。
+                    </p>
+                  )}
+                </div>
+              </Card>
+            )}
+          </div>
+        </aside>
+        )}
+      </div>
+
+      <Modal
+        open={findOpen}
+        onClose={() => setFindOpen(false)}
+        title="查找与替换"
+        desc={findText ? `整章匹配 ${matchCount} 处。快捷键 ⌘/Ctrl + F 或 H 可随时打开。` : '在整章正文中查找并替换，替换只写入草稿。'}
+        width="max-w-xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={replaceCurrent} disabled={!matchCount || isFinal || readOnly}>
+              <Replace size={12} /> 替换当前
+            </button>
+            <button className="btn-primary" onClick={replaceAll} disabled={!matchCount || isFinal || readOnly}>
+              <Replace size={12} /> 全部替换
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="label">查找</label>
+            <div className="relative">
+              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-300" />
+              <input
+                autoFocus
+                className="field !pl-8 !text-[12px]"
+                value={findText}
+                onChange={(e) => setFindText(e.target.value)}
+                placeholder="输入要查找的文字"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="label">替换为</label>
+            <input className="field !text-[12px]" value={replaceText} onChange={(e) => setReplaceText(e.target.value)} placeholder="留空表示删除" />
+          </div>
+          <p className="text-[9.5px] leading-relaxed text-ink-400">定稿章节与只读成员只能查找，不能替换；替换后仍需保存。</p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={!!diff}
+        onClose={() => setDiff(null)}
+        title={`版本对比 · ${diff?.label || ''}`}
+        desc="左侧为当前正文，右侧为该版本。可按段只恢复需要的内容，或整版恢复为新草稿。"
+        width="max-w-4xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setDiff(null)}>关闭</button>
+            <button
+              className="btn-primary"
+              disabled={!diff || isFinal || readOnly}
+              onClick={() => {
+                if (!diff) return;
+                restore(diff.id);
+                setDiff(null);
+              }}
+            >
+              <RotateCcw size={12} /> 整版恢复
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          {(() => {
+            const currentParas = content.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+            const versionParas = (diff?.content || '').split(/\n+/).map((p) => p.trim()).filter(Boolean);
+            const total = Math.max(currentParas.length, versionParas.length);
+            if (!total) return <p className="py-8 text-center text-[11px] text-ink-400">两个版本都没有正文。</p>;
+            return Array.from({ length: total }).map((_, index) => {
+              const cur = currentParas[index] || '';
+              const ver = versionParas[index] || '';
+              if (cur === ver) {
+                return <p key={index} className="truncate text-[8.5px] text-ink-300">第 {index + 1} 段相同</p>;
+              }
+              return (
+                <div key={index} className="grid gap-2 rounded-lg bg-white/55 p-2 hairline sm:grid-cols-2">
+                  <div>
+                    <p className="text-[8.5px] text-ink-400">当前 · 第 {index + 1} 段</p>
+                    <p className="mt-0.5 text-[10px] leading-relaxed text-ink-600">{cur || '（当前无此段）'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[8.5px] text-ink-400">版本 · 第 {index + 1} 段</p>
+                    <p className="mt-0.5 text-[10px] leading-relaxed text-ink-700">{ver || '（该版无此段）'}</p>
+                    {ver && !isFinal && !readOnly && (
+                      <button onClick={() => restoreParagraph(index, ver)} className="mt-1 text-[9px] text-jade-600 transition hover:text-jade-700">
+                        用这段恢复 →
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            });
+          })()}
+        </div>
+      </Modal>
+
+      <Modal
+        open={!!aiPreview}
+        onClose={() => setAiPreview(null)}
+        title={aiPreview?.label || 'AI 结果'}
+        desc={
+          aiPreview?.meta
+            ? `本次 ${aiPreview.meta.cost} 积分 · ${aiPreview.meta.model}。结果需手动应用。`
+            : '结果需手动应用。'
+        }
+        width="max-w-3xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={copyAiPreview}>
+              <Copy size={12} /> 复制
+            </button>
+            {aiPreview?.mode === 'continue' && (
+              <button className="btn-primary" onClick={applyAiInsert} disabled={isFinal || readOnly}>
+                <Sparkles size={12} /> 插入正文末尾
+              </button>
+            )}
+            {(aiPreview?.mode === 'proofread' || aiPreview?.mode === 'deslop') && (
+              <button className="btn-primary" onClick={applyAiReplace} disabled={isFinal || readOnly}>
+                <RotateCcw size={12} /> 替换正文
+              </button>
+            )}
+            <button className="btn-ghost" onClick={() => setAiPreview(null)}>关闭</button>
+          </>
+        }
+      >
+        <pre className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-4 text-[11.5px] leading-[1.9] text-ink-700">
+          {aiPreview?.content}
+        </pre>
+      </Modal>
+
+      <Modal
+        open={!!outlinePreview}
+        onClose={() => setOutlinePreview(null)}
+        title="章纲"
+        desc="逐场景细纲已写入本章大纲，可在「大纲规划」中继续修改。"
+        width="max-w-3xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={copyAiPreview}>
+              <Copy size={12} /> 复制
+            </button>
+            <Link href={`/app/works/${work.id}?tab=outline`} className="btn-primary">
+              去大纲查看
+            </Link>
+          </>
+        }
+      >
+        <pre className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-4 text-[11.5px] leading-[1.9] text-ink-700">
+          {outlinePreview?.content}
+        </pre>
+      </Modal>
+
+      <Modal
+        open={finalOpen}
+        onClose={() => setFinalOpen(false)}
+        title="定稿本章"
+        desc="定稿后会生成摘要并等待确认。摘要确认前，记忆库不会进入下一章。"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setFinalOpen(false)}>再改改</button>
+            <button className="btn-primary" onClick={finalize} disabled={pending}>
+              {pending ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />} 定稿并生成摘要
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-[11.5px] leading-relaxed text-ink-600">
+          <p>当前 {fmt(words)} 字。定稿会保存一份不可修改的版本快照，草稿仍可继续生成。</p>
+          <div className="rounded-xl bg-ink-900/[0.03] p-3 text-[10.5px] text-ink-500">
+            定稿前自检：任务卡是否完成、人物是否违背行为准则、钩子是否落在结尾、与上一章是否接得上。可以先用右栏“预验”跑一次初筛。
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={exceedOpen}
+        onClose={() => setExceedOpen(false)}
+        title="超过单章消耗上限"
+        desc={`本次预估 ${estimate} 积分，你的单章上限为 ${limit}。确认后才会调用模型。`}
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setExceedOpen(false)}>取消</button>
+            <button
+              className="btn-primary"
+              onClick={() => {
+                setExceedConfirmed(true);
+                setExceedOpen(false);
+                void generate(true);
+              }}
+            >
+              确认生成
+            </button>
+          </>
+        }
+      >
+        <p className="text-[11.5px] leading-relaxed text-ink-500">
+          消耗上限用于防止单次误操作。升级 VIP / SVIP 可提高上限；也可以在设置里锁定性价比更高的模型。
+        </p>
+      </Modal>
+
+      <Modal
+        open={polishOpen}
+        onClose={() => setPolishOpen(false)}
+        title={polishScope === 'selection' ? '润色选中段落' : '润色改写'}
+        desc={
+          polishScope === 'selection'
+            ? `将替换你选中的 ${selectedWords} 字；只改表达，不改情节与信息。`
+            : '只改表达，不改情节与信息。对照风格样本与出场人物说话习惯。'
+        }
+        width="max-w-4xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={runPolish} disabled={aiPending}>
+              {aiPending ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />} {polishResult ? '重新润色' : '开始润色'}
+            </button>
+            <button
+              className="btn-primary"
+              disabled={!polishResult || pending}
+              onClick={() => {
+                if (!polishResult) return;
+                if (polishScope === 'selection') {
+                  const before = content.slice(0, polishRange.start);
+                  const after = content.slice(polishRange.end);
+                  const next = before + polishResult.polished + after;
+                  setContent(next);
+                  setSelection({ start: before.length, end: before.length + polishResult.polished.length });
+                  toast('已替换选中段落，保存后生效', 'success');
+                } else {
+                  setContent(polishResult.polished);
+                  toast('润色结果已写入编辑器，保存后生效', 'success');
+                }
+                setDirty(true);
+                setPolishOpen(false);
+              }}
+            >
+              应用到编辑器
+            </button>
+          </>
+        }
+      >
+        {!polishResult ? (
+          <div className="rounded-xl border border-dashed border-ink-900/10 py-12 text-center text-[11.5px] text-ink-400">
+            点击“开始润色”。产出会与原文逐段对照，接受后才会覆盖草稿。
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <p className="mb-2 text-[10px] uppercase tracking-wide text-ink-400">{polishScope === 'selection' ? '选中原文' : '原文'}</p>
+              <div className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-4 text-[11.5px] leading-[1.9] text-ink-600">{polishResult.original}</div>
+            </div>
+            <div>
+              <p className="mb-2 text-[10px] uppercase tracking-wide text-ink-400">润色后 · {polishResult.meta?.model}</p>
+              <div className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-jade-50/50 p-4 text-[11.5px] leading-[1.9] text-ink-700">{polishResult.polished}</div>
+            </div>
+            <div className="md:col-span-2">
+              <p className="mb-2 text-[10px] uppercase tracking-wide text-ink-400">段落级差异</p>
+              <div className="max-h-[26vh] overflow-y-auto rounded-xl border border-ink-900/[0.07] p-2 text-[10.5px] leading-relaxed">
+                {wordDiff(polishResult.original, polishResult.polished).map((row, i) => (
+                  <div key={i} className={cn('rounded px-2 py-1', row.type === 'add' && 'diff-add', row.type === 'del' && 'diff-del')}>
+                    {row.text || ' '}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={versionsOpen}
+        onClose={() => setVersionsOpen(false)}
+        title="版本历史"
+        desc="每次 AI 初稿与定稿都会留快照。恢复后仍是草稿，保存后才写入当前版本。"
+        width="max-w-2xl"
+      >
+        <div className="space-y-2">
+          {versions.map((v) => (
+            <div key={v.id} className="flex items-start justify-between gap-3 rounded-xl bg-white/55 p-3 hairline">
+              <div className="min-w-0">
+                <p className="text-[11.5px] font-medium text-ink-800">{v.label}</p>
+                <p className="mt-0.5 text-[9px] text-ink-400">{timeAgo(v.created_at)}</p>
+                <p className="mt-1 line-clamp-2 text-[10px] leading-relaxed text-ink-400">{v.preview}…</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button onClick={() => openDiff(v.id)} className="btn-ghost !px-2.5 !py-1.5 !text-[10px]" title="与当前正文对比">
+                  <Search size={10} /> 对比
+                </button>
+                <button onClick={() => restore(v.id)} disabled={pending || readOnly} className="btn-secondary shrink-0 !px-3 !py-1.5 !text-[10.5px]">
+                  <RotateCcw size={11} /> 恢复
+                </button>
+              </div>
+            </div>
+          ))}
+          {!versions.length && <p className="py-8 text-center text-[11.5px] text-ink-400">还没有版本快照。生成初稿或定稿后会自动留档。</p>}
+        </div>
+      </Modal>
+
+      <Modal
+        open={lightOpen}
+        onClose={() => setLightOpen(false)}
+        title="段落轻编辑"
+        desc="适合手机端逐段修改：只替换当前段落，不动其他内容。保存后仍可回到完整编辑器。"
+        width="max-w-3xl"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setLightOpen(false)}>取消</button>
+            <button className="btn-secondary" onClick={() => applyLightParagraph(false)} disabled={lightBusy}>仅应用到正文</button>
+            <button className="btn-primary" onClick={() => applyLightParagraph(true)} disabled={lightBusy || readOnly || isFinal}>
+              {lightBusy ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 应用并保存
+            </button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-[180px_1fr]">
+          <div className="max-h-[46vh] space-y-1 overflow-y-auto pr-1">
+            {contentBlocks.map((block, index) => (
+              <button
+                key={index}
+                onClick={() => selectLightParagraph(index)}
+                className={cn(
+                  'w-full rounded-lg px-2.5 py-2 text-left transition hairline',
+                  lightIndex === index ? 'bg-ink-900 text-white' : 'bg-white/55 text-ink-600 hover:bg-white'
+                )}
+              >
+                <p className={cn('text-[8.5px]', lightIndex === index ? 'text-white/50' : 'text-ink-400')}>第 {index + 1} 段 · {countWords(block)} 字</p>
+                <p className="mt-0.5 line-clamp-2 text-[9.5px] leading-relaxed">{block.trim() || '空段落'}</p>
+              </button>
+            ))}
+          </div>
+          <div>
+            <textarea
+              className="field-area min-h-[36vh] !text-[12px] leading-relaxed"
+              value={lightText}
+              onChange={(e) => setLightText(e.target.value)}
+              placeholder="这一段要改成什么？"
+            />
+            <div className="mt-2 flex items-center justify-between text-[9.5px] text-ink-400">
+              <span>正在编辑第 {lightIndex + 1} 段</span>
+              <span className="num">{fmt(countWords(lightText))} 字</span>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {!readOnly && !focusMode && (
+        <div className="fixed inset-x-3 bottom-[72px] z-40 flex items-center gap-1 rounded-full p-1.5 glass-strong lg:hidden">
+          <button onClick={() => persist(true)} disabled={saving} className="flex flex-1 flex-col items-center rounded-full py-1.5 text-[9.5px] text-ink-600 disabled:opacity-40">
+            {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+            保存
+          </button>
+          <button onClick={() => openLightEditor()} disabled={isFinal} className="flex flex-1 flex-col items-center rounded-full py-1.5 text-[9.5px] text-ink-600 disabled:opacity-40">
+            <Smartphone size={15} />
+            轻编辑
+          </button>
+          <button onClick={beginComment} className="flex flex-1 flex-col items-center rounded-full py-1.5 text-[9.5px] text-ink-600">
+            <MessageSquare size={15} />
+            批注{openCommentCount ? ` ${openCommentCount}` : ''}
+          </button>
+          <button
+            onClick={isFinal ? undefined : mobileReviewPass}
+            disabled={!content || isFinal || pending}
+            className="flex flex-1 flex-col items-center rounded-full bg-ink-900 py-1.5 text-[9.5px] text-white disabled:bg-ink-900/[0.08] disabled:text-ink-400"
+          >
+            {pending ? <Loader2 size={15} className="animate-spin" /> : <CheckCheck size={15} />}
+            {isFinal ? '已定稿' : '审阅通过'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: Record<string, string> }) {
+  const [open, setOpen] = useState<string | null>('characters');
+  const sections = [
+    { key: 'characters', label: '角色与记忆', icon: Database },
+    { key: 'rules', label: '世界观规则', icon: ShieldCheck },
+    { key: 'foreshadowings', label: '临近伏笔', icon: ChevronRight },
+    { key: 'recap', label: '前情提要', icon: History },
+    { key: 'chapter', label: '本章任务', icon: PenLine },
+    { key: 'style', label: '风格与格式', icon: FileText },
+  ];
+  return (
+    <Card className="!p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-[11.5px] font-semibold text-ink-900">按需检索结果</h3>
+        <span className="num text-[9.5px] text-ink-400">{fmt(stats.tokens)} tokens</span>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[9px]">
+        {[
+          ['人物', `${stats.characters} 张卡`],
+          ['规则', `${stats.rules} 条`],
+          ['伏笔', `${stats.foreshadowings} 条`],
+          ['摘要', `${stats.summaries} 章`],
+        ].map(([k, v]) => (
+          <div key={k} className="flex justify-between rounded-lg bg-white/55 px-2 py-1.5 hairline">
+            <span className="text-ink-400">{k}</span>
+            <span className="text-ink-700">{v}</span>
+          </div>
+        ))}
+      </div>
+      {stats.omitted.length > 0 && (
+        <p className="mt-2 text-[8.5px] leading-relaxed text-ink-400">已省略：{stats.omitted.join('；')}。</p>
+      )}
+      <div className="mt-3 space-y-1.5">
+        {sections.map((s) => (
+          <div key={s.key} className="overflow-hidden rounded-lg border border-ink-900/[0.06]">
+            <button onClick={() => setOpen(open === s.key ? null : s.key)} className="flex w-full items-center gap-2 bg-white/55 px-2.5 py-2 text-left">
+              <s.icon size={11} className="text-ink-400" />
+              <span className="flex-1 text-[10px] font-medium text-ink-600">{s.label}</span>
+              <ChevronDown size={10} className={cn('text-ink-300 transition', open === s.key && 'rotate-180')} />
+            </button>
+            {open === s.key && (
+              <pre className="max-h-[240px] overflow-y-auto whitespace-pre-wrap bg-ink-900/[0.02] px-3 py-2.5 text-[9px] leading-[1.8] text-ink-500">
+                {blocks[s.key] || '（无）'}
+              </pre>
+            )}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function PromptPanel({ prompt }: { prompt: string }) {
+  const { toast } = useToast();
+  return (
+    <Card className="!p-4">
+      <div className="mb-2 flex items-center justify-between">
+        <h3 className="text-[11.5px] font-semibold text-ink-900">四块自动组装</h3>
+        <button onClick={() => { navigator.clipboard?.writeText(prompt); toast('提示词已复制', 'success'); }} className="text-[9px] text-ink-400 hover:text-ink-700">
+          <Copy size={9} className="mr-1 inline" />复制全文
+        </button>
+      </div>
+      <p className="text-[8.5px] leading-relaxed text-ink-400">角色与记忆 → 前情提要 → 本章任务 → 风格与格式要求。生成前可预览，确认后一次生成整章。</p>
+      <pre className="mt-2 max-h-[60vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-3 text-[8.5px] leading-[1.8] text-ink-500">{prompt}</pre>
+    </Card>
+  );
+}
+
+function SummaryPanel({
+  state,
+  setState,
+  confirmed,
+  onGenerate,
+  onConfirm,
+  generating,
+  pending,
+}: {
+  state: SummaryState;
+  setState: (s: SummaryState) => void;
+  confirmed: boolean;
+  onGenerate: () => void;
+  onConfirm: () => void;
+  generating: boolean;
+  pending: boolean;
+}) {
+  return (
+    <Card className="!p-4">
+      <div className="flex items-start justify-between">
+        <div>
+          <h3 className="text-[11.5px] font-semibold text-ink-900">章节摘要与回写</h3>
+          <p className="mt-0.5 text-[8.5px] leading-relaxed text-ink-400">定稿后自动生成，确认后分发到人物档案、时间线与伏笔清单。</p>
+        </div>
+        <Badge tone={confirmed ? 'green' : 'amber'} className="!px-2 !py-0.5 !text-[8.5px]">{confirmed ? '已回写' : '待确认'}</Badge>
+      </div>
+      <div className="mt-2 space-y-2.5">
+        <button onClick={onGenerate} disabled={generating} className="btn-secondary w-full !py-1.5 !text-[10px]">
+          {generating ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />} 生成 / 重新生成摘要
+        </button>
+        <div>
+          <label className="label !text-[9px]">核心事件</label>
+          <textarea className="field-area min-h-[54px] !text-[10.5px]" value={state.core_event} onChange={(e) => setState({ ...state, core_event: e.target.value })} placeholder="一两句：谁做了什么，局势变成了什么" />
+        </div>
+        <div>
+          <label className="label !text-[9px]">时间跨度</label>
+          <input className="field !py-1.5 !text-[10.5px]" value={state.time_span} onChange={(e) => setState({ ...state, time_span: e.target.value })} placeholder="例如：同日·夜·二更" />
+        </div>
+        <div>
+          <div className="mb-1 flex items-center justify-between">
+            <label className="label !mb-0 !text-[9px]">人物状态变化</label>
+            <button onClick={() => setState({ ...state, changes: [...state.changes, { name: '', state: '' }] })} className="text-[8.5px] text-ink-400 hover:text-ink-700">+ 添加</button>
+          </div>
+          <div className="space-y-1.5">
+            {state.changes.map((c, i) => (
+              <div key={i} className="flex gap-1">
+                <input className="field !w-[70px] !px-2 !py-1 !text-[9.5px]" value={c.name} onChange={(e) => setState({ ...state, changes: state.changes.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} placeholder="角色" />
+                <input className="field !flex-1 !px-2 !py-1 !text-[9.5px]" value={c.state} onChange={(e) => setState({ ...state, changes: state.changes.map((x, j) => (j === i ? { ...x, state: e.target.value } : x)) })} placeholder="本章结束时的位置与状态" />
+              </div>
+            ))}
+            {!state.changes.length && <p className="text-[8.5px] text-ink-400">还没有状态变化。</p>}
+          </div>
+        </div>
+        <div>
+          <label className="label !text-[9px]">信息揭示（一行一条）</label>
+          <textarea className="field-area min-h-[50px] !text-[9.5px]" value={state.reveals.join('\n')} onChange={(e) => setState({ ...state, reveals: e.target.value.split('\n') })} />
+        </div>
+        <div>
+          <label className="label !text-[9px]">新埋伏笔（一行一条，可写“标题 | 计划章号”）</label>
+          <textarea className="field-area min-h-[44px] !text-[9.5px]" value={state.fin} onChange={(e) => setState({ ...state, fin: e.target.value })} />
+        </div>
+        <div>
+          <label className="label !text-[9px]">回收伏笔（一行一条，需与清单标题一致）</label>
+          <textarea className="field-area min-h-[44px] !text-[9.5px]" value={state.fout} onChange={(e) => setState({ ...state, fout: e.target.value })} />
+        </div>
+        <button onClick={onConfirm} disabled={pending} className="btn-primary w-full !py-2 !text-[10.5px]">
+          {pending ? <Loader2 size={11} className="animate-spin" /> : <CheckCircle2 size={11} />} 确认并回写记忆库
+        </button>
+      </div>
+    </Card>
+  );
+}
+
+function CheckPanel({ checks, onRun, pending }: { checks: any[] | null; onRun: () => void; pending: boolean }) {
+  return (
+    <Card className="!p-4">
+      <div className="flex items-start justify-between">
+        <div>
+          <h3 className="text-[11.5px] font-semibold text-ink-900">五标准预验</h3>
+          <p className="mt-0.5 text-[8.5px] leading-relaxed text-ink-400">任务完成、人物符合、不矛盾、钩子到位、文风一致。只做规则初筛。</p>
+        </div>
+        <Gauge size={14} className="text-ink-300" />
+      </div>
+      <button onClick={onRun} disabled={pending} className="btn-secondary mt-2 w-full !py-1.5 !text-[10px]">
+        {pending ? <Loader2 size={11} className="animate-spin" /> : <ShieldCheck size={11} />} 运行初筛
+      </button>
+      {checks && (
+        <div className="mt-2.5 space-y-1.5">
+          {checks.map((c) => (
+            <div key={c.key} className="rounded-lg bg-white/55 p-2 hairline">
+              <div className="flex items-center gap-1.5">
+                {c.pass ? <CheckCircle2 size={11} className="text-jade-500" /> : <XCircle size={11} className="text-seal-500" />}
+                <span className="text-[9.5px] font-medium text-ink-700">{c.title}</span>
+              </div>
+              <p className="mt-0.5 pl-[17px] text-[8.5px] leading-relaxed text-ink-400">{c.detail}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {!checks && <p className="mt-2 text-[8.5px] leading-relaxed text-ink-400">生成初稿后运行一次。不达标项会定位到具体问题，而不是笼统“重写”。</p>}
+    </Card>
+  );
+}
+
+function VersionsPanel({ versions, onRestore, pending }: { versions: EditorProps['versions']; onRestore: (id: number) => void; pending: boolean }) {
+  return (
+    <Card className="!p-4">
+      <h3 className="text-[11.5px] font-semibold text-ink-900">最近版本</h3>
+      <div className="mt-2 space-y-1.5">
+        {versions.slice(0, 6).map((v) => (
+          <div key={v.id} className="rounded-lg bg-white/55 p-2 hairline">
+            <div className="flex items-center justify-between">
+              <span className="text-[9.5px] font-medium text-ink-700">{v.label}</span>
+              <button onClick={() => onRestore(v.id)} disabled={pending} className="text-[8.5px] text-ink-400 hover:text-ink-700">恢复</button>
+            </div>
+            <p className="mt-0.5 text-[8px] text-ink-400">{timeAgo(v.created_at)} · {v.preview.slice(0, 40)}…</p>
+          </div>
+        ))}
+        {!versions.length && <p className="py-4 text-center text-[9px] text-ink-400">还没有版本快照。</p>}
+      </div>
+    </Card>
+  );
+}

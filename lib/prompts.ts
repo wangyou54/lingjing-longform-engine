@@ -1,0 +1,86 @@
+import { getDb } from './db';
+import { buildMemoryBundle, formatCharacters, formatForeshadowings, formatRecap, formatRules, getPromptTemplate, renderTemplate } from './memory';
+import { resolveBookPlan, wordLabel } from './plan';
+import type { Chapter, Work } from './types';
+import { parseJSON } from './utils';
+
+export function summaryPrompt(chapter: Chapter, content: string) {
+  const tpl = getPromptTemplate('chapter_summary');
+  return renderTemplate(tpl.content, { title: `第 ${chapter.idx} 章《${chapter.title}》`, content: content.slice(0, 12000) });
+}
+
+export function polishPrompt(workId: number, characters: { name: string; profile: string }[], content: string) {
+  const bundle = buildMemoryBundle(workId);
+  const tpl = getPromptTemplate('polish');
+  const voices = characters
+    .map((c) => {
+      const p = parseJSON<Record<string, string>>(c.profile, {});
+      return `${c.name}：${p.voice || '（未设置说话习惯）'}`;
+    })
+    .join('\n');
+  return renderTemplate(tpl.content, {
+    voice: voices || '（未指定）',
+    style: bundle.style?.content?.slice(0, 800) || '（暂无风格样本）',
+    content: content.slice(0, 10000),
+  });
+}
+
+export function consistencyPrompt(workId: number, volumeId: number, volumeTitle: string, chapters: Chapter[]) {
+  const bundle = buildMemoryBundle(workId);
+  const tpl = getPromptTemplate('consistency_check');
+  const timeline = getDb()
+    .prepare(`SELECT chapter_idx, event, time_span FROM timeline WHERE work_id = ? ORDER BY chapter_idx`)
+    .all(workId) as { chapter_idx: number; event: string; time_span: string }[];
+  const volume = getDb().prepare(`SELECT * FROM volumes WHERE id = ?`).get(volumeId) as any;
+  return renderTemplate(tpl.content, {
+    rules: formatRules(bundle.allRules, bundle.power),
+    characters: formatCharacters(bundle.allCharacters),
+    timeline: timeline.map((t) => `第 ${t.chapter_idx} 章｜${t.time_span}｜${t.event}`).join('\n') || '（暂无）',
+    foreshadowings: formatForeshadowings(bundle.allForeshadowings),
+    volume: volume ? `${volume.title}｜${volume.start_state}｜${volume.core_conflict}｜${volume.end_state}` : volumeTitle,
+    chapters: chapters
+      .map((c) => `【第 ${c.idx} 章 ${c.title}】\n${(c.final || c.draft).slice(0, 1400)}`)
+      .join('\n\n')
+      .slice(0, 20000),
+  });
+}
+
+export function continuationPrompt(raw: string) {
+  const tpl = getPromptTemplate('continuation_extract');
+  return renderTemplate(tpl.content, { content: raw.slice(0, 18000) });
+}
+
+export function chatPrompt(message: string, context: string) {
+  const tpl = getPromptTemplate('chat_command');
+  return renderTemplate(tpl.content, { context, message });
+}
+
+export function brainstormPrompt(topic: string) {
+  const tpl = getPromptTemplate('brainstorm');
+  return renderTemplate(tpl.content, { topic });
+}
+
+export function toolPrompt(kind: string, work: Work, extra: Record<string, string> = {}) {
+  const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
+  const common = `作品：${work.title}｜题材：${work.genre}｜文风：${work.tone}｜视角：${work.pov}\n篇幅：全书目标 ${wordLabel(plan.totalWords)}字，每章约 ${plan.chapterWords} 字，预计 ${plan.totalChapters} 章 / ${plan.volumes} 卷\n梗概：${work.synopsis}`;
+  const requirement = extra.requirement ? `\n作者要求（必须遵守）：${extra.requirement}` : '';
+  const prompts: Record<string, string> = {
+    characters: `你是长篇小说的人设总监。${common}\n关键词/要求：${extra.keyword || '无'}${requirement}\n请生成 4 个角色初稿（严格 JSON 数组，每项包含 name、tier(lead/support/extra)、archetype、profile{basic,outer,inner,situation,motive,fear,abilities,voice,relations,arc,rules,appearances}、locked_fields）。四项骨架（outer/inner/motive/fear/rules）必须锁死且不落俗套，禁止写成完美模板化人物；长篇必须为主角与重要反派预留成长空间。`,
+    rules: `你是世界观架构师。${common}\n关键词/要求：${extra.keyword || '无'}${requirement}\n请生成 6 条可判断对错的世界规则（严格 JSON 数组，每项 category、content、rule_type(fixed/blank)）。每条一句话，具体到可被程序校验，避免“越强越厉害”这类空话；至少一条与长篇主线的代价机制直接相关。`,
+    titles: `为下面这本小说生成 5 个书名候选，输出 JSON 数组 [{title,note,score}]。${common}\n卖点：${extra.keyword || work.synopsis.slice(0, 100)}${requirement}`,
+    names: `按题材批量生成名字。${common}\n类别：${extra.kind || '人名'}\n生成 12 个，每个附一句短释义，用中文列表输出。${requirement}`,
+    synopsis: `按平台简介写法为这本小说写一段简介，300 字以内，先抛冲突，再给追读理由，不剧透结局。${common}\n黄金三章信息：${extra.keyword || ''}${requirement}`,
+    opening: `为这本小说写三版黄金开篇（冲突切入、悬念切入、反差切入），每版 300—500 字，场景具体，不要旁白式设定倾倒。${common}${requirement}`,
+    volume_outline: `按三幕结构扩写卷级大纲，给出本卷起点状态、核心冲突、终点状态，并推荐 8—20 章的章节拆分。${common}\n已有主线：${extra.mainline || ''}\n本卷标题：${extra.title || ''}\n本卷计划章数：${extra.chapter_count || '未定'}${requirement}`,
+    chapter_outline: `把本章任务卡扩成逐场景细纲，保留任务类型、节奏标签与钩子。${common}\n章节：第 ${extra.idx} 章《${extra.title}》\n任务卡：${extra.task}\n类型：${extra.task_type}｜节奏：${extra.rhythm}｜钩子：${extra.hook}${requirement}\n硬约束：细纲只展开本章任务卡，不得提前完成后续章节任务。`,
+    quick_check: `对照五标准检查下面章节初稿：任务完成、人物符合设定、与前文不矛盾、钩子到位、文风一致。指出具体段落与修改建议。${common}\n人物规则：${extra.characters || ''}\n正文：${extra.content || ''}${requirement}`,
+  };
+  return prompts[kind] || prompts.characters;
+}
+
+export function memoryContextForChat(workId: number) {
+  const bundle = buildMemoryBundle(workId);
+  return `作品《${bundle.work.title}》，当前章节：${
+    bundle.chapter ? `第${bundle.chapter.idx}章《${bundle.chapter.title}》，任务：${bundle.chapter.task_card}` : '无'
+  }；角色：${bundle.allCharacters.map((c) => c.name).join('、')}；规则 ${bundle.allRules.length} 条；伏笔 ${bundle.allForeshadowings.length} 条；已确认摘要 ${bundle.summaries.length} 条。`;
+}
