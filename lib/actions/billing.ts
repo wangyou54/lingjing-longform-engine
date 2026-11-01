@@ -1,8 +1,10 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { cookies } from 'next/headers';
 import { getDb } from '../db';
-import { getCurrentUser } from '../auth';
+import { COOKIE, getCurrentUser } from '../auth';
+import { hashPassword, verifyPassword } from '../crypto';
 import { PLAN_INFO, RECHARGE_PACKAGES } from '../pricing';
 import { localDate } from '../utils';
 import type { User } from '../types';
@@ -100,5 +102,33 @@ export async function saveProfile(name: string) {
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+/**
+ * 修改密码：必须先验证当前密码，防止会话被劫持后直接改密。
+ * 成功后吊销该用户的**其他**全部会话——旧设备即使持有有效 token 也会被踢下线，
+ * 当前会话保留，用户不会被自己改密码改到退出。
+ */
+export async function changePasswordAction(current: string, next: string) {
+  try {
+    const u = await user();
+    if (!current || !next) return { ok: false, error: '请填写当前密码与新密码' };
+    if (next.length < 6) return { ok: false, error: '新密码至少 6 位' };
+    if (next === current) return { ok: false, error: '新密码不能与当前密码相同' };
+    const db = getDb();
+    const row = db.prepare(`SELECT password_hash FROM users WHERE id = ?`).get(u.id) as { password_hash: string };
+    if (!row?.password_hash) return { ok: false, error: '账号数据异常，请重新登录后再试' };
+    if (!verifyPassword(current, row.password_hash)) return { ok: false, error: '当前密码不正确' };
+    db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(next), u.id);
+    const token = (await cookies()).get(COOKIE)?.value;
+    if (token) {
+      db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token <> ?`).run(u.id, token);
+    } else {
+      db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(u.id);
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '修改失败' };
   }
 }

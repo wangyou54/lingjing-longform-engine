@@ -4,9 +4,11 @@ import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Save, LockKeyhole } from 'lucide-react';
-import { saveProfile } from '@/lib/actions/billing';
+import { saveProfile, changePasswordAction } from '@/lib/actions/billing';
+import { logoutAction } from '@/lib/actions/auth';
 import { updateWork } from '@/lib/actions/work';
 import { useToast } from '@/components/ui/Toast';
+import { Eye, EyeOff, LogOut } from 'lucide-react';
 
 export function ProfileForm({ name, email }: { name: string; email: string }) {
   const [value, setValue] = useState(name);
@@ -40,6 +42,108 @@ export function ProfileForm({ name, email }: { name: string; email: string }) {
         保存
       </button>
     </div>
+  );
+}
+
+function PasswordField({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <div>
+      <label className="label">{label}</label>
+      <div className="relative">
+        <input
+          className="field pr-10"
+          type={show ? 'text' : 'password'}
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+          autoComplete="new-password"
+        />
+        <button
+          type="button"
+          onClick={() => setShow((s) => !s)}
+          aria-label={show ? '隐藏密码' : '显示密码'}
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-300 transition hover:text-ink-600"
+        >
+          {show ? <EyeOff size={14} /> : <Eye size={14} />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function PasswordForm() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [pending, start] = useTransition();
+  const { toast } = useToast();
+  const router = useRouter();
+
+  const submit = () => {
+    if (!current || !next || !confirm) return toast('请填写完整三项密码', 'error');
+    if (next !== confirm) return toast('两次输入的新密码不一致', 'error');
+    start(async () => {
+      const res = await changePasswordAction(current, next);
+      if (res.ok) {
+        setCurrent('');
+        setNext('');
+        setConfirm('');
+        toast('密码已修改，其他设备的登录已全部退出', 'success');
+        router.refresh();
+      } else {
+        toast(res.error || '修改失败', 'error');
+      }
+    });
+  };
+
+  return (
+    <div className="space-y-4">
+      <PasswordField label="当前密码" value={current} onChange={setCurrent} placeholder="输入正在使用的密码" />
+      <div className="grid gap-4 sm:grid-cols-2">
+        <PasswordField label="新密码" value={next} onChange={setNext} placeholder="至少 6 位" />
+        <PasswordField label="确认新密码" value={confirm} onChange={setConfirm} placeholder="再输入一次" />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn-primary !py-2 !text-[12px]" disabled={pending} onClick={submit}>
+          {pending ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
+          修改密码
+        </button>
+        <span className="text-[10.5px] text-ink-400">修改成功后，其他设备与浏览器的登录会被踢下线，当前设备保持登录。</span>
+      </div>
+    </div>
+  );
+}
+
+export function LogoutButton() {
+  const [pending, start] = useTransition();
+  return (
+    <form
+      action={logoutAction}
+      onSubmit={(e) => {
+        if (!window.confirm('确定要退出登录吗？')) e.preventDefault();
+      }}
+      className="contents"
+    >
+      <button
+        className="btn-ghost !py-1.5 !text-[11.5px] !text-ink-500 hover:!text-ink-800"
+        disabled={pending}
+        type="submit"
+      >
+        {pending ? <Loader2 size={13} className="animate-spin" /> : <LogOut size={13} />}
+        退出登录
+      </button>
+    </form>
   );
 }
 

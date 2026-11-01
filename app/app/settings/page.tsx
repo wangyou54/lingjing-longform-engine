@@ -4,7 +4,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { timeAgo } from '@/lib/utils';
 import { PLAN_INFO } from '@/lib/pricing';
-import { ProfileForm, ModelLockList } from '@/components/settings/SettingsForms';
+import { ProfileForm, ModelLockList, PasswordForm, LogoutButton } from '@/components/settings/SettingsForms';
 import { Badge, Card, PageHeader, SectionHeading } from '@/components/ui/primitives';
 import type { Work } from '@/lib/types';
 
@@ -37,7 +37,11 @@ export default async function SettingsPage() {
 
       <div className="grid gap-4">
         <Card>
-          <SectionHeading title="账号" desc={`${plan.name} 会员 · 注册于 ${user.created_at?.slice(0, 10)}`} />
+          <SectionHeading
+            title="账号"
+            desc={`${plan.name} 会员 · 注册于 ${user.created_at?.slice(0, 10)}`}
+            action={<LogoutButton />}
+          />
           <ProfileForm name={user.name} email={user.email} />
           <div className="mt-5 flex flex-wrap gap-2 border-t border-ink-900/[0.06] pt-4">
             <Badge tone="green">{plan.name}</Badge>
@@ -45,6 +49,14 @@ export default async function SettingsPage() {
             <Badge>可用积分 {Math.round(user.points + user.quota_points).toLocaleString('zh-CN')}</Badge>
             {user.plan_expires_at && <Badge>有效期至 {user.plan_expires_at}</Badge>}
           </div>
+        </Card>
+
+        <Card>
+          <SectionHeading
+            title="登录安全"
+            desc="修改密码需要验证当前密码。改密成功后，其他设备与浏览器的会话会被全部吊销，只保留当前这台。"
+          />
+          <PasswordForm />
         </Card>
       </div>
 

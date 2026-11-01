@@ -4,7 +4,7 @@ import { getDb } from './db';
 import type { User } from './types';
 import { randomToken } from './crypto';
 
-const COOKIE = 'lj_session';
+export const COOKIE = 'lj_session';
 
 function localToday() {
   const d = new Date();
