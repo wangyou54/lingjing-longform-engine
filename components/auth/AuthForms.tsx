@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { ArrowRight, ArrowLeft, Loader2, Eye, EyeOff } from 'lucide-react';
-import { loginAction, registerAction, loginDemoAction } from '@/lib/actions/auth';
+import { loginAction, registerAction } from '@/lib/actions/auth';
 import { LogoMark } from '@/components/Logo';
 
 export function LoginForm() {
@@ -66,24 +66,6 @@ export function LoginForm() {
         </Link>
       </div>
 
-      <div className="mt-8 rounded-2xl bg-white/55 p-4 hairline">
-        <p className="text-[10.5px] font-medium uppercase tracking-[0.14em] text-ink-400">Demo account</p>
-        <p className="mt-2 text-[11.5px] leading-relaxed text-ink-500">
-          演示账号 <span className="text-ink-800">demo@lingjing.ai</span> · 密码 <span className="text-ink-800">demo1234</span>
-          <br />
-          内含一本已写到第 4 章的《雾隐长安》，记忆库完整。
-        </p>
-        <button
-          type="button"
-          onClick={() => {
-            setEmail('demo@lingjing.ai');
-            setPassword('demo1234');
-          }}
-          className="mt-3 text-[11px] font-medium text-ink-700 underline decoration-ink-300 underline-offset-4 hover:text-ink-900"
-        >
-          填入演示账号
-        </button>
-      </div>
     </div>
   );
 }
@@ -142,16 +124,3 @@ export function RegisterForm() {
   );
 }
 
-export function DemoEnterButton() {
-  const [pending, startTransition] = useTransition();
-  return (
-    <button
-      onClick={() => startTransition(async () => { await loginDemoAction(); })}
-      className="btn-secondary w-full !py-2.5"
-      disabled={pending}
-    >
-      {pending ? <Loader2 size={14} className="animate-spin" /> : <LogoMark className="!h-4 !w-4" />}
-      直接进入演示工作台
-    </button>
-  );
-}

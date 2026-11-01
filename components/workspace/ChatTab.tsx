@@ -213,7 +213,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                 }
               }}
               rows={2}
-              placeholder="说一句指令，例如：给沈砚加一个怕水的设定。"
+              placeholder="说一句指令，例如：给主角加一个怕水的设定。"
               className="min-h-[46px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[12px] leading-relaxed text-ink-800 outline-none placeholder:text-ink-400"
             />
             <button onClick={() => send()} disabled={pending || !input.trim()} className="btn-primary !h-9 !w-9 !rounded-full !p-0" aria-label="发送">
@@ -275,7 +275,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
           <h3 className="section-title">示例指令</h3>
           <div className="mt-2 space-y-1.5">
             {[
-              '把苏晚的口头禅改成“死人不会说谎”',
+              '把主角的口头禅改成“死人不会说谎”',
               '给第五章加一个雨夜的场景',
               '写第八章的初稿，用标准模型',
               '检查第 1—3 章有没有漏掉的伏笔',

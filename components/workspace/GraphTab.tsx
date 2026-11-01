@@ -801,7 +801,7 @@ export default function GraphTab({ data }: { data: WorkspaceData }) {
             <p>
               {charInfos.length < 2
                 ? '人物卡不足两张，先在「前期准备」里建人物。'
-                : '还没有识别到关系连线。在人物卡的「关系网络」里写一句“与沈砚亦敌亦友”，图谱就会自动连边并标注语气。'}
+                : '还没有识别到关系连线。在人物卡的「关系网络」里写一句“与主角亦敌亦友”，图谱就会自动连边并标注语气。'}
               <Link href={`/app/works/${work.id}?tab=prep`} className="ml-1 underline decoration-[#8a6417]/40 underline-offset-2 hover:text-[#6b4d10]">
                 去补关系
               </Link>

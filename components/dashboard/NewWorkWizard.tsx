@@ -253,7 +253,7 @@ export function NewWorkWizard({
                   <label className="label !mb-0">书名</label>
                   <AiBtn field="title" label="AI 取名" />
                 </div>
-                <input className="field" value={form.title} onChange={(e) => update({ title: e.target.value })} placeholder="例如：雾隐长安" maxLength={30} />
+                <input className="field" value={form.title} onChange={(e) => update({ title: e.target.value })} placeholder="例如：夜巡人" maxLength={30} />
               </div>
               <div>
                 <div className="mb-1.5 flex items-center justify-between">

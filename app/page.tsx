@@ -16,7 +16,6 @@ import {
   Repeat2,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
-import { loginDemoAction } from '@/lib/actions/auth';
 import { PLAN_INFO } from '@/lib/pricing';
 
 export default function LandingPage() {
@@ -38,9 +37,6 @@ export default function LandingPage() {
           <Link href="/login" className="hidden rounded-full px-3 py-1.5 text-[12.5px] text-ink-500 transition hover:text-ink-900 sm:block">
             登录
           </Link>
-          <form action={loginDemoAction}>
-            <button className="btn-primary !px-4 !py-1.5 !text-[12.5px]">体验演示</button>
-          </form>
         </div>
       </header>
 
@@ -66,9 +62,6 @@ export default function LandingPage() {
               <Link href="/register" className="btn-primary !px-6 !py-3 !text-[14px]">
                 免费开始写书 <ArrowRight size={15} />
               </Link>
-              <form action={loginDemoAction}>
-                <button className="btn-secondary !px-6 !py-3 !text-[14px]">打开演示作品《雾隐长安》</button>
-              </form>
             </div>
             <div className="animate-fadeIn mt-5 text-[11px] text-ink-400" style={{ animationDelay: '320ms' }}>
               注册即赠 8000 积分 · 无需配置模型 Key 即可体验完整流程
@@ -305,9 +298,6 @@ export default function LandingPage() {
                 <Link href="/register" className="btn-primary !px-7 !py-3">
                   免费开始写书 <ArrowRight size={15} />
                 </Link>
-                <form action={loginDemoAction}>
-                  <button className="btn-secondary !px-7 !py-3">先看看演示作品</button>
-                </form>
               </div>
             </div>
           </div>
@@ -345,9 +335,9 @@ function HeroWorkbench() {
               <span className="h-2.5 w-2.5 rounded-full bg-[#e3e2e0]" />
             </div>
             <div className="hidden items-center gap-2 text-[10.5px] text-ink-400 sm:flex">
-              <span className="rounded-full bg-ink-900/[0.04] px-2.5 py-1">雾隐长安</span>
+              <span className="rounded-full bg-ink-900/[0.04] px-2.5 py-1">夜巡人</span>
               <span>/</span>
-              <span>第 12 章 · 朱雀门开</span>
+              <span>第 4 章 · 一包灯油</span>
             </div>
             <div className="flex items-center gap-1.5 text-[10px] text-ink-400">
               <Clock3 size={11} />
@@ -357,12 +347,12 @@ function HeroWorkbench() {
           <div className="grid grid-cols-1 md:grid-cols-[170px_1fr_230px]">
             <div className="hidden border-r border-ink-900/[0.06] p-3.5 md:block">
               {[
-                ['1', '雾里有客', '定稿'],
-                ['2', '仵作不说谎', '定稿'],
-                ['3', '国师府的灯', '定稿'],
-                ['4', '一枚星砂', '初稿'],
-                ['5', '雾中第二具尸体', '待写'],
-                ['6', '铜镜背面', '待写'],
+                ['1', '更鼓失声', '定稿'],
+                ['2', '灯下无人', '定稿'],
+                ['3', '第七盏灯', '定稿'],
+                ['4', '一包灯油', '初稿'],
+                ['5', '城门旧契', '待写'],
+                ['6', '灯芯背面', '待写'],
               ].map(([n, title, state], i) => (
                 <div
                   key={n}
@@ -385,18 +375,18 @@ function HeroWorkbench() {
                 <span className="h-1 w-1 rounded-full bg-seal-400" />
                 草稿 · AI 初稿待审
               </div>
-              <p className="text-[19px] font-light tracking-tight text-ink-900">第 4 章 · 一枚星砂</p>
+              <p className="text-[19px] font-light tracking-tight text-ink-900">第 4 章 · 一包灯油</p>
               <div className="mt-5 max-w-[560px] text-[12.5px] leading-[2.05] text-ink-600">
-                <p className="mb-3.5">西市西头的星砂铺，已经关了三个月。</p>
-                <p className="mb-3.5">顾长风把一包用油纸裹着的星砂放在桌上，纸角还沾着泥：“从井口捞出来的。整整一斗，全是星砂。守井的人跑了，只留下一副锁，锁上刻着国师府的火漆。”</p>
-                <p className="mb-3.5">沈砚没有碰那包星砂。他伸手按在铜镜上，指节一寸寸收紧。</p>
-                <p className="mb-3.5">“要现在用？”顾长风明白他要做什么，“照心术折寿，一次三个月。”</p>
+                <p className="mb-3.5">西市西头的灯油铺，已经关了整整三个月。</p>
+                <p className="mb-3.5">老周把一包用油纸裹着的灯芯放在桌上，纸角还沾着泥：“从井口捞出来的。整整一包，全是掺了星灰的灯芯。守井的人跑了，只留下一副锁，锁上刻着巡夜司的火漆。”</p>
+                <p className="mb-3.5">陈灯没有碰那包灯芯。他伸手按在铜灯上，指节一寸寸收紧。</p>
+                <p className="mb-3.5">“要现在点？”老周明白他要做什么，“照影术折寿，一次三个月。”</p>
                 <p>
-                  “三个月换兄长最后一句真话，值。”<span className="ml-0.5 inline-block h-3.5 w-[1px] animate-blink bg-ink-900/50 align-middle" />
+                  “三个月换师父最后一句真话，值。”<span className="ml-0.5 inline-block h-3.5 w-[1px] animate-blink bg-ink-900/50 align-middle" />
                 </p>
               </div>
               <div className="mt-7 flex flex-wrap gap-1.5">
-                {['沈砚 · 主角', '苏晚 · 配角', '顾长风 · 配角', '铜镜星纹'].map((tag) => (
+                {['陈灯 · 主角', '老周 · 配角', '巡夜司 · 势力', '掺灰灯芯'].map((tag) => (
                   <span key={tag} className="chip !text-[9.5px]">
                     {tag}
                   </span>
@@ -410,9 +400,9 @@ function HeroWorkbench() {
                 <span className="h-1.5 w-1.5 rounded-full bg-jade-400" />
               </div>
               {[
-                ['出场人物', '4 张卡', '沈砚 · 苏晚 · 顾长风 · 阿蛮'],
-                ['关联规则', '6 条', '力量体系 · 宵禁 · 术案管辖'],
-                ['临近伏笔', '2 条', '铜镜星纹 · 裴玄袖口的灰'],
+                ['出场人物', '3 张卡', '陈灯 · 老周 · 阿绣'],
+                ['关联规则', '5 条', '照影术 · 宵禁 · 巡夜司管辖'],
+                ['临近伏笔', '2 条', '掺灰灯芯 · 失声的更鼓'],
                 ['前情摘要', '3 章', '已确认并回写'],
               ].map(([title, count, names]) => (
                 <div key={title} className="mb-2 rounded-xl bg-white/70 p-2.5 hairline">

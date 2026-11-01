@@ -913,7 +913,7 @@ function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: C
                 </button>
               </div>
             </div>
-            <textarea className="field-area min-h-[70px]" value={local.task_card} onChange={(e) => setLocal({ ...local, task_card: e.target.value })} placeholder="例如：苏晚验尸指出死者并非溺亡；沈砚决定私下查术案。" />
+            <textarea className="field-area min-h-[70px]" value={local.task_card} onChange={(e) => setLocal({ ...local, task_card: e.target.value })} placeholder="例如：主角验尸指出死者并非溺亡，决定私下查案。" />
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <div>

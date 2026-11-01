@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>手机访问 · 灵境长文引擎</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: #f7f7f8;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #17171c; padding: 32px 20px;
+  }
+  .card {
+    width: 100%; max-width: 460px; background: #fff; border-radius: 20px; padding: 32px 28px;
+    box-shadow: 0 1px 2px rgba(17,17,24,.04), 0 24px 60px -20px rgba(17,17,24,.18);
+    text-align: center; border: 0.5px solid rgba(23,23,28,.08);
+  }
+  h1 { font-size: 19px; font-weight: 500; margin: 0 0 6px; letter-spacing: -.02em; }
+  .sub { font-size: 12.5px; color: #74737d; margin: 0 0 24px; line-height: 1.7; }
+  .qr-wrap {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 232px; height: 232px; background: #fff; border: 1px solid rgba(23,23,28,.09);
+    border-radius: 14px; padding: 12px; margin-bottom: 18px;
+  }
+  #qr { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  #qr img, #qr canvas { width: 100% !important; height: 100% !important; display: block; }
+  .url {
+    display: block; font-size: 17px; font-weight: 500; letter-spacing: -.01em;
+    color: #17171c; text-decoration: none; padding: 12px 14px;
+    background: #f4f4f2; border-radius: 12px; margin-bottom: 20px;
+    font-variant-numeric: tabular-nums; word-break: break-all;
+  }
+  .url:hover { background: #eeedef; }
+  ol { text-align: left; margin: 0; padding-left: 18px; font-size: 12.5px; color: #565560; line-height: 2; }
+  ol b { color: #17171c; font-weight: 500; }
+  .note {
+    margin-top: 20px; padding: 12px 14px; background: #fdf8ec; border-radius: 12px;
+    font-size: 11.5px; line-height: 1.85; color: #8a6417; text-align: left;
+  }
+  .warn { background: #fdf4f1; color: #8c3522; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>手机访问</h1>
+    <p class="sub">用手机相机或微信扫下面的二维码<br />手机需要和电脑连同一个路由器（同一个 WiFi）</p>
+
+    <div class="qr-wrap"><div id="qr"><span style="font-size:12px;color:#9897a0">二维码生成中…</span></div></div>
+
+    <a class="url" href="http://192.168.10.49:3000" id="urlLink">http://192.168.10.49:3000</a>
+
+    <ol>
+      <li>手机连上<b>同一个 WiFi</b>（电脑是网线连接，同一个路由器即可）</li>
+      <li>扫码或手动输入上面的地址</li>
+      <li>用你的<b>账号密码登录</b>（手机上是独立登录，不会同步电脑的登录态）</li>
+    </ol>
+
+    <div class="note">
+      <b>如果打不开：</b><br />
+      · 确认电脑上的网站窗口<b>没有关</b>（关掉窗口服务就停了）<br />
+      · 确认手机连的是同一路由器的 WiFi，不是流量<br />
+      · 部分路由器开了「访客网络」或「AP 隔离」，访客 WiFi 之间互不相通，换主 WiFi 试试
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script>
+    (function () {
+      var url = 'http://192.168.10.49:3000';
+      var host = document.getElementById('qr');
+      function fallback() {
+        host.innerHTML = '<div style="font-size:12px;line-height:1.9;color:#74737d;text-align:center">二维码组件没加载出来<br />直接在上面输入地址即可</div>';
+      }
+      if (typeof QRCode === 'undefined') { fallback(); return; }
+      try {
+        host.innerHTML = '';
+        new QRCode(host, { text: url, width: 208, height: 208, correctLevel: QRCode.CorrectLevel.M });
+        setTimeout(function () {
+          if (!host.querySelector('img, canvas')) fallback();
+        }, 1200);
+      } catch (e) { fallback(); }
+    })();
+  </script>
+</body>
+</html>

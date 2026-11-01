@@ -36,14 +36,6 @@ export async function registerAction(name: string, email: string, password: stri
   redirect('/app');
 }
 
-export async function loginDemoAction(): Promise<void> {
-  const db = getDb();
-  const user = db.prepare(`SELECT * FROM users WHERE email = 'demo@lingjing.ai'`).get() as any;
-  if (!user) redirect('/login');
-  await createSession(user.id);
-  redirect('/app');
-}
-
 export async function logoutAction() {
   await destroySession();
   redirect('/');
