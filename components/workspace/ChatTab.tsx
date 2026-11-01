@@ -17,8 +17,9 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import { sendChatAction, acceptChatAction, rejectChatAction } from '@/lib/actions/chat';
+import { sendChatAction, acceptChatAction, rejectChatAction, clearChatAction } from '@/lib/actions/chat';
 import { Badge, Card } from '@/components/ui/primitives';
+import { ConfirmButton } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { cn, parseJSON, timeAgo, wordDiff } from '@/lib/utils';
 
@@ -29,53 +30,101 @@ const ACTION_LABEL: Record<string, string> = {
   chapter_generate: '生成章节初稿',
 };
 
+/** 服务端真正实现的动作类型；不在列表里的（例如旧模板残留的 outline_update）要显式提示，不能等用户点了才报错 */
+const SUPPORTED_ACTIONS = Object.keys(ACTION_LABEL);
+
 export default function ChatTab({ data }: { data: WorkspaceData }) {
   const { work, chat, characters, rules, chapters } = data;
   const [input, setInput] = useState('');
   const [pending, start] = useTransition();
+  // 动作级忙碌标记：只禁用正在执行的那一张卡，不要因为一个动作把整页按钮都锁住
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [optimistic, setOptimistic] = useState<any[]>([]);
   const { toast } = useToast();
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [chat.length, pending]);
+  }, [chat.length, pending, optimistic.length]);
+
+  // 服务端消息 + 本地乐观消息
+  const messages = optimistic.length ? [...chat, ...optimistic] : chat;
 
   const send = (text?: string) => {
     const message = (text ?? input).trim();
     if (!message || pending) return;
+    // 乐观插入：AI 解析要等十几秒，不能让用户打完字看不到自己说的话
+    const temp = {
+      id: -Date.now(),
+      role: 'user',
+      content: message,
+      actions: '[]',
+      created_at: new Date().toISOString(),
+    };
+    setOptimistic([temp]);
     start(async () => {
-      const res = await sendChatAction(work.id, message);
-      if (!res.ok) {
-        toast(res.error || '指令解析失败', 'error');
-        return;
+      try {
+        const res = await sendChatAction(work.id, message);
+        if (!res.ok) {
+          toast(res.error || '指令解析失败', 'error');
+          return;
+        }
+        setInput('');
+        toast(res.meta ? `指令已解析 · ${res.meta.cost} 积分` : '指令已解析', 'success');
+        router.refresh();
+      } finally {
+        setOptimistic([]);
       }
-      setInput('');
-      toast(res.meta ? `指令已解析 · ${res.meta.cost} 积分` : '指令已解析', 'success');
-      router.refresh();
     });
   };
 
   const accept = (messageId: number, index: number, actionType?: string) =>
     start(async () => {
-      // 整章生成要跑一到两分钟，且对话走的是非流式通道，必须先把预期说清楚
-      if (actionType === 'chapter_generate') {
-        toast('正在生成整章正文，约需 1—2 分钟，期间请勿关闭页面', 'success');
-      }
-      const res = await acceptChatAction(work.id, messageId, index);
-      if (res.ok) {
+      setBusyKey(`${messageId}-${index}`);
+      try {
+        if (actionType === 'chapter_generate') {
+          toast('正在转交写作台，整章会在那边流式生成，可随时停止', 'success');
+        }
+        const res = await acceptChatAction(work.id, messageId, index);
+        if (!res.ok) {
+          toast(res.error || '执行失败', 'error');
+          return;
+        }
+        // 整章生成不在这里跑完，而是跳到编辑器用流式通道写
+        if ('redirect' in res && res.redirect) {
+          toast(res.detail || '已转交写作台', 'success');
+          router.push(res.redirect);
+          return;
+        }
         toast(res.detail || '改动已落盘', 'success');
         router.refresh();
-      } else toast(res.error || '执行失败', 'error');
+      } finally {
+        setBusyKey(null);
+      }
     });
 
   const reject = (messageId: number, index: number) =>
     start(async () => {
-      const res = await rejectChatAction(work.id, messageId, index);
+      setBusyKey(`${messageId}-${index}`);
+      try {
+        const res = await rejectChatAction(work.id, messageId, index);
+        if (res.ok) {
+          toast('已放弃这条改动', 'success');
+          router.refresh();
+        } else toast(res.error || '操作失败', 'error');
+      } finally {
+        setBusyKey(null);
+      }
+    });
+
+  const clearAll = () =>
+    start(async () => {
+      const res = await clearChatAction(work.id);
       if (res.ok) {
-        toast('已放弃这条改动', 'success');
+        toast('对话已清空', 'success');
         router.refresh();
-      } else toast(res.error || '操作失败', 'error');
+      } else toast(res.error || '清空失败', 'error');
     });
 
   const suggestions = [
@@ -93,11 +142,22 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
             <h2 className="text-[14px] font-semibold text-ink-900">对话即创作</h2>
             <p className="mt-0.5 text-[10px] text-ink-400">每次指令都会解析成具体的文件操作，先提方案，再落盘。</p>
           </div>
-          <Badge tone="green">文件操作可视化</Badge>
+          <div className="flex items-center gap-2">
+            <Badge tone="green">文件操作可视化</Badge>
+            {chat.length > 0 && (
+              <ConfirmButton
+                onConfirm={clearAll}
+                confirmText="确认清空？"
+                className="rounded-full px-2 py-1 text-[9px] text-ink-400 transition hover:bg-ink-900/[0.04] hover:text-seal-500"
+              >
+                清空对话
+              </ConfirmButton>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-5">
-          {chat.map((m: any) => {
+          {messages.map((m: any) => {
             const actions = parseJSON<any[]>(m.actions, []);
             return (
               <div key={m.id} className={cn('flex gap-2.5', m.role === 'user' && 'flex-row-reverse')}>
@@ -105,7 +165,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                   {m.role === 'user' ? '你' : <Sparkles size={12} />}
                 </span>
                 <div className={cn('max-w-[86%] space-y-2', m.role === 'user' && 'text-right')}>
-                  <div className={cn('inline-block rounded-2xl px-3.5 py-2.5 text-left text-[11.5px] leading-[1.8]', m.role === 'user' ? 'bg-ink-900 text-white' : 'bg-white/70 text-ink-700 hairline')}>
+                  <div className={cn('inline-block rounded-2xl px-3.5 py-2.5 text-left text-[11.5px] leading-[1.8]', m.role === 'user' ? 'bg-ink-900 text-white' : 'bg-white/70 text-ink-700 hairline', m.id < 0 && 'opacity-60')}>
                     <p className="whitespace-pre-wrap">{m.content}</p>
                   </div>
                   {actions.length > 0 && (
@@ -114,7 +174,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                         <ActionCard
                           key={i}
                           action={action}
-                          pending={pending}
+                          pending={busyKey === `${m.id}-${i}`}
                           onAccept={() => accept(m.id, i, action.type)}
                           onReject={() => reject(m.id, i)}
                         />
@@ -244,17 +304,28 @@ function ActionCard({
 }) {
   const applied = action.status === 'applied';
   const rejected = action.status === 'rejected';
+  const unsupported = !SUPPORTED_ACTIONS.includes(action.type);
   const diff = action.before && action.after ? wordDiff(String(action.before), String(action.after)) : null;
   return (
-    <div className={cn('rounded-xl border p-3 text-left', applied ? 'border-jade-200 bg-jade-50/40' : rejected ? 'border-ink-900/10 bg-ink-900/[0.03] opacity-60' : 'border-ink-900/10 bg-white/80')}>
+    <div className={cn('rounded-xl border p-3 text-left', applied ? 'border-jade-200 bg-jade-50/40' : rejected ? 'border-ink-900/10 bg-ink-900/[0.03] opacity-60' : unsupported ? 'border-[#e8d5a8] bg-[#fdf8ec]' : 'border-ink-900/10 bg-white/80')}>
       <div className="flex flex-wrap items-center gap-2">
         <FileEdit size={12} className="text-ink-400" />
         <span className="text-[10px] font-medium text-ink-800">{ACTION_LABEL[action.type] || action.type}</span>
         {action.target && <Badge className="!px-1.5 !py-0 !text-[8px]">{action.target}</Badge>}
-        {applied && <span className="ml-auto text-[8.5px] text-jade-600">已落盘</span>}
+        {applied && (
+          <span className="ml-auto text-[8.5px] text-jade-600">{action.delegated ? '已转交写作台' : '已落盘'}</span>
+        )}
         {rejected && <span className="ml-auto text-[8.5px] text-ink-400">已放弃</span>}
+        {unsupported && !applied && !rejected && (
+          <span className="ml-auto text-[8.5px] text-[#8a6417]">该动作暂不支持</span>
+        )}
       </div>
       <p className="mt-1.5 text-[10px] leading-relaxed text-ink-500">{action.summary}</p>
+      {unsupported && !applied && !rejected && (
+        <p className="mt-2 rounded-lg bg-white/70 px-2 py-1.5 text-[9px] leading-relaxed text-[#8a6417]">
+          这条指令被解析成了系统还没实现的操作，没有可执行的内容。可以换个说法，或直接去对应面板手动改。
+        </p>
+      )}
       {diff && (
         <div className="mt-2 max-h-[140px] overflow-y-auto rounded-lg border border-ink-900/[0.06] p-1.5 text-[9.5px] leading-relaxed">
           {diff.slice(0, 8).map((row, i) => (
@@ -266,11 +337,13 @@ function ActionCard({
       )}
       {!applied && !rejected && (
         <div className="mt-2.5 flex gap-1.5">
-          <button onClick={onAccept} disabled={pending} className="btn-primary !px-2.5 !py-1 !text-[9.5px]">
-            <Check size={10} /> 接受并落盘
-          </button>
+          {!unsupported && (
+            <button onClick={onAccept} disabled={pending} className="btn-primary !px-2.5 !py-1 !text-[9.5px]">
+              <Check size={10} /> 接受并落盘
+            </button>
+          )}
           <button onClick={onReject} disabled={pending} className="btn-ghost !px-2.5 !py-1 !text-[9.5px]">
-            <X size={10} /> 放弃
+            <X size={10} /> {unsupported ? '知道了' : '放弃'}
           </button>
         </div>
       )}

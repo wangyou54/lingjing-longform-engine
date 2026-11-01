@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   ArrowLeft,
@@ -177,6 +177,7 @@ export default function ChapterEditor(props: EditorProps) {
   const [aiPending, startAi] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const dirtyRef = useRef(false);
   const contentRef = useRef(content);
   const streamingRef = useRef(false);
@@ -420,6 +421,18 @@ export default function ChapterEditor(props: EditorProps) {
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
+
+  // 从「对话即创作」转交过来时带 generate=1：落地即开工，用户能看着逐字写出来
+  const autoGenRef = useRef(false);
+  useEffect(() => {
+    if (searchParams.get('generate') !== '1' || autoGenRef.current) return;
+    autoGenRef.current = true;
+    // 先把参数抹掉，避免刷新页面又触发一次生成、再扣一次积分
+    router.replace(`/app/works/${work.id}/chapters/${chapter.id}`);
+    void generate();
+    // generate 每次渲染都是新引用，靠 autoGenRef 保证只跑一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   function finalize() {
     start(async () => {

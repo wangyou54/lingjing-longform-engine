@@ -5,7 +5,6 @@ import { getDb } from '../db';
 import { assertWorkOwner, getCurrentUser } from '../auth';
 import { generate } from '../ai/gateway';
 import { chatPrompt, memoryContextForChat } from '../prompts';
-import { generateChapterContent } from '../ai/chapter';
 import { extractJSON, parseJSON } from '../utils';
 import type { Chapter, Character } from '../types';
 
@@ -36,16 +35,17 @@ export async function sendChatAction(workId: number, message: string) {
     const u = await user();
     assertWorkOwner(workId, u);
     const db = getDb();
-    if (!message.trim()) return { ok: false, error: '请输入指令' };
+    const text = message.trim().slice(0, 500);
+    if (!text) return { ok: false, error: '请输入指令' };
     db.prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'user', ?, '[]')`).run(
       workId,
       u.id,
-      message.trim()
+      text
     );
     const context = memoryContextForChat(workId);
     const result = await generate({
       taskKey: 'chat_command',
-      prompt: chatPrompt(message.trim(), context),
+      prompt: chatPrompt(text, context),
       user: u,
       module: '对话即创作',
       workId,
@@ -56,17 +56,19 @@ export async function sendChatAction(workId: number, message: string) {
       reply: result.content,
       actions: [],
     });
+    // prompt 要求最多 3 个动作，但模型不一定听话：这里兜底截断，避免一次刷出十几条
+    const actions = (Array.isArray(parsed.actions) ? parsed.actions : []).slice(0, 3);
     const assistantId = Number(
       db
         .prepare(`INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'assistant', ?, ?)`)
-        .run(workId, u.id, parsed.reply || '我收到了。', JSON.stringify(parsed.actions || [])).lastInsertRowid
+        .run(workId, u.id, parsed.reply || '我收到了。', JSON.stringify(actions)).lastInsertRowid
     );
     revalidatePath(`/app/works/${workId}`);
     return {
       ok: true,
       messageId: assistantId,
       reply: parsed.reply,
-      actions: parsed.actions || [],
+      actions,
       meta: { cost: result.cost, model: result.modelLabel, via: result.via },
     };
   } catch (e) {
@@ -129,8 +131,20 @@ export async function acceptChatAction(workId: number, messageId: number, action
         ? (db.prepare(`SELECT * FROM chapters WHERE work_id = ? AND idx = ?`).get(workId, idx) as Chapter)
         : (db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx ASC LIMIT 1`).get(workId) as Chapter);
       if (!ch) return { ok: false, error: '未找到目标章节' };
-      const result = await generateChapterContent(u, ch.id, null);
-      detail = `已为第 ${ch.idx} 章生成初稿（${result.modelLabel}），保存在草稿，未覆盖定稿`;
+      // 整章生成要跑一到两分钟：放在对话里会让整个面板 pending 卡死，还可能被网关超时打断。
+      // 改为标记完成并把用户送到编辑器——那里是流式通道，能看到逐字产出、能随时停止。
+      actions[actionIndex] = { ...action, status: 'applied', delegated: true, chapterId: ch.id, chapterIdx: ch.idx };
+      db.prepare(`UPDATE chat_messages SET actions = ? WHERE id = ?`).run(JSON.stringify(actions), messageId);
+      db.prepare(
+        `INSERT INTO chat_messages (work_id, user_id, role, content, actions) VALUES (?, ?, 'assistant', ?, '[]')`
+      ).run(workId, u.id, `已把「生成第 ${ch.idx} 章初稿」转交写作台，正在跳转，那里可以看到逐字产出并随时停止。`);
+      revalidatePath(`/app/works/${workId}`);
+      return {
+        ok: true,
+        detail: `已转交写作台生成第 ${ch.idx} 章`,
+        redirect: `/app/works/${workId}/chapters/${ch.id}?generate=1`,
+        actions,
+      };
     } else {
       return { ok: false, error: '暂不支持该动作' };
     }
@@ -144,6 +158,19 @@ export async function acceptChatAction(workId: number, messageId: number, action
     return { ok: true, detail, actions };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '执行失败' };
+  }
+}
+
+/** 清空本作品的对话记录：聊天表只保留最近 80 条给界面用，历史越长越该清理 */
+export async function clearChatAction(workId: number) {
+  try {
+    const u = await user();
+    assertWorkOwner(workId, u);
+    getDb().prepare(`DELETE FROM chat_messages WHERE work_id = ?`).run(workId);
+    revalidatePath(`/app/works/${workId}`);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '清空失败' };
   }
 }
 

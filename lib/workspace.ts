@@ -289,7 +289,13 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     ? (db.prepare(`SELECT * FROM usage_logs WHERE work_id = ? ORDER BY id DESC LIMIT 10`).all(workId) as any[])
     : [];
   const chat = needs.has('chat')
-    ? (db.prepare(`SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id ASC LIMIT 80`).all(workId) as any[])
+    ? // 必须取「最近」80 条再正序排：直接 ORDER BY id ASC LIMIT 80 取的是最早 80 条，
+      // 聊过 80 条之后新消息就再也显示不出来了。
+      (db
+        .prepare(
+          `SELECT * FROM (SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id DESC LIMIT 80) ORDER BY id ASC`
+        )
+        .all(workId) as any[])
     : [];
 
   const nextChapter =

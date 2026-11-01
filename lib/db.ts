@@ -498,6 +498,17 @@ function migrate(db: Database.Database) {
            WHERE task_key = 'write_chapter_seg' AND pricing_mode <> 'task';`);
   // 双模型对比实际按「write_chapter × 2」计费，这条占位价目会造成困惑，清掉
   db.exec(`DELETE FROM task_prices WHERE task_key = 'compare_generate';`);
+  // 对话指令模板 v2：补全 payload 结构、去掉服务端并不支持的 outline_update。
+  // 只在「仍是旧版且长度对得上」时升级，避免覆盖运营在后台手动改过的内容。
+  const chatTpl = db
+    .prepare(`SELECT id, version, length(content) AS len FROM prompt_templates WHERE key = 'chat_command'`)
+    .get() as { id: number; version: number; len: number } | undefined;
+  if (chatTpl && chatTpl.version < 2 && chatTpl.len < 400) {
+    db.prepare(`UPDATE prompt_templates SET content = ?, version = 2 WHERE id = ?`).run(
+      TEMPLATES.chat_command.content,
+      chatTpl.id
+    );
+  }
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
 }
@@ -628,9 +639,35 @@ const TEMPLATES: Record<string, { name: string; content: string }> = {
   },
   chat_command: {
     name: '对话指令解析',
-    content: `你是小说工作台的操作智能体。作者会用自然语言下达对小说文件的修改指令。请输出严格 JSON：
-{"reply":"对作者说的话","actions":[{"type":"rule_add|character_update|chapter_update|outline_update|chapter_generate","target":"对象名或章节号","summary":"改动摘要","payload":{...},"before":"","after":""}]}
-如果没有可执行动作，actions 返回空数组。
+    content: `你是小说工作台的操作智能体。作者会用自然语言下达对小说文件的修改指令，你把它翻译成可执行的文件操作。
+
+只输出严格 JSON，不要代码块、不要任何解释：
+{"reply":"一句话回应作者","actions":[{"type":"动作类型","target":"对象","summary":"改动摘要","payload":{}}]}
+
+支持的动作类型只有下面四种，其他愿望一律 actions 返回空数组：
+
+1. rule_add —— 新增一条世界观规则（进入留白区，不覆盖已定死的规则）
+   payload: {"category":"分类，如 地理/势力/规则/物品","content":"规则原文，写清可判定的内容"}
+
+2. character_update —— 修改已有角色的档案
+   target: 角色名，必须与「作品现状」里出现的名字完全一致
+   payload: {"profilePatch":{"字段":"新内容"}}
+   可用字段：outer 外在 / inner 内在 / situation 处境 / motive 动机 / fear 恐惧 / abilities 能力 / voice 说话习惯 / arc 成长弧线 / rules 行为铁律
+
+3. chapter_update —— 给某章追加写作要求（写进该章任务卡）
+   target: "第N章"
+   payload: {"instruction":"一句话写清追加要求"}
+
+4. chapter_generate —— 生成某章正文初稿（系统会转交写作台执行，不在这里写正文）
+   target: "第N章"
+   payload: {}
+
+硬性规则：
+- target 必须来自「作品现状」中真实存在的人物名或章节，不许虚构。
+- 不要输出 before / after，由系统自己计算。
+- 一次最多 3 个动作，且必须都与作者这句话直接相关。
+- 无法翻译成上述动作时，actions 返回 []，reply 里给一句可执行的改写建议（说明要改谁、改什么）。
+
 作品现状：{{context}}
 作者指令：{{message}}`,
   },
