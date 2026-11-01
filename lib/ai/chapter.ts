@@ -1,7 +1,7 @@
 import { getDb } from '../db';
-import { assertWorkOwner } from '../auth';
+import { assertWorkOwner, workRoleFor } from '../auth';
 import { buildMemoryBundle, buildChapterPrompt, formatCharacters, formatForeshadowings, memoryStats } from '../memory';
-import { generate, type GenerateResult } from './gateway';
+import { generate, generateStream, type GenerateResult } from './gateway';
 import type { Chapter, User, Work } from '../types';
 import { countWords, extractJSON, parseJSON } from '../utils';
 import { consistencyPrompt, polishPrompt, summaryPrompt, toolPrompt } from '../prompts';
@@ -52,6 +52,217 @@ export async function generateChapterContent(user: User, chapterId: number, mode
     for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
   }
   return { ...result, chapter, prompt, blocks, stats };
+}
+
+/**
+ * 只生成不落库：给多模型对比用。
+ * generateChapterContent 会直接覆盖 draft 并写版本，两次调用会互相覆盖，
+ * 所以对比场景需要这个只读版本，由用户选定后再显式写入。
+ */
+export async function previewChapterContent(user: User, chapterId: number, modelId: number) {
+  const db = getDb();
+  const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+  if (!chapter) throw new Error('章节不存在');
+  if (!workRoleFor(chapter.work_id, user)) throw new Error('无权访问该作品');
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const { prompt } = buildChapterPrompt(bundle);
+  const result = await generate({
+    taskKey: 'write_chapter',
+    prompt,
+    user,
+    module: '多模型对比',
+    workId: chapter.work_id,
+    chapterId,
+    modelId,
+    expectedOutputTokens: bundle.work.chapter_words,
+    maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
+    useCache: false,
+  });
+  return {
+    content: result.content.trim(),
+    model: result.modelLabel,
+    cost: result.cost,
+    words: countWords(result.content),
+  };
+}
+
+/**
+ * 流式生成整章：边生成边回传，落库逻辑与 generateChapterContent 保持一致。
+ * 中断（用户点停止 / 连接断开）时已扣积分按失败全额退还。
+ */
+export async function generateChapterStream(
+  user: User,
+  chapterId: number,
+  modelId: number | null | undefined,
+  onDelta: (delta: string) => void,
+  onModel?: (info: { model: string; modelId: number }) => void
+) {
+  const db = getDb();
+  const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+  if (!chapter) throw new Error('章节不存在');
+  assertWorkOwner(chapter.work_id, user);
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const { prompt, blocks } = buildChapterPrompt(bundle);
+  const stats = memoryStats(bundle);
+
+  const result = await generateStream(
+    {
+      taskKey: 'write_chapter',
+      prompt,
+      user,
+      module: '写作台',
+      workId: chapter.work_id,
+      chapterId,
+      modelId: modelId ?? null,
+      expectedOutputTokens: bundle.work.chapter_words,
+      maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
+      note: '流式生成整章',
+    },
+    onDelta,
+    onModel
+  );
+
+  const content = result.content.trim();
+  const words = countWords(content);
+  if (chapter.final) {
+    db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, '定稿快照 · 重新生成前', ?)`).run(
+      chapterId,
+      chapter.final
+    );
+  }
+  db.prepare(
+    `UPDATE chapters SET draft = ?, word_count = ?, final = '', status = 'generated', updated_at = datetime('now','localtime') WHERE id = ?`
+  ).run(content, words, chapterId);
+  db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, ?, ?)`).run(
+    chapterId,
+    `AI 初稿 · ${result.modelLabel}（流式）`,
+    content
+  );
+  for (const rule of bundle.rules) {
+    if (rule.rule_type === 'fixed') db.prepare(`UPDATE world_rules SET referenced = 1 WHERE id = ?`).run(rule.id);
+  }
+  if (bundle.skills.length) {
+    const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
+    for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
+  }
+  return { ...result, chapter, stats, words };
+}
+
+/**
+ * 分段生成长章：超过单次输出上限时长章容易被截断或后段走样，
+ * 这里按约 900 字一段接力生成，每段都带着「已写部分的末尾片段」，保证衔接。
+ * 计费用按 token 计费的任务键，多段累加与一次性生成成本相当，不会重复收整章固定价。
+ */
+export async function generateChapterSegments(
+  user: User,
+  chapterId: number,
+  modelId: number | null | undefined,
+  onDelta: (delta: string) => void,
+  onStatus?: (text: string) => void
+) {
+  const db = getDb();
+  const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+  if (!chapter) throw new Error('章节不存在');
+  assertWorkOwner(chapter.work_id, user);
+
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const { prompt: basePrompt } = buildChapterPrompt(bundle);
+  const stats = memoryStats(bundle);
+
+  const target = Math.max(1200, bundle.work.chapter_words || 3000);
+  const segmentWords = 900;
+  const total = Math.max(2, Math.min(6, Math.ceil(target / segmentWords)));
+
+  let full = '';
+  let totalCost = 0;
+  let lastIn = 0;
+  let lastOut = 0;
+  let modelLabel = '';
+
+  for (let i = 1; i <= total; i++) {
+    onStatus?.(`正在生成第 ${i} / ${total} 段…`);
+    const tail = full.slice(-500);
+    const segPrompt = `${basePrompt}
+
+【分段写作说明】
+本章共分 ${total} 段生成，你正在写第 ${i} 段，本段约 ${segmentWords} 字。
+
+【已写部分（末尾片段）】
+${tail || '（这是本章开头，还没有任何内容）'}
+
+【本段要求】
+1. ${i === 1 ? '从本章开头写起' : '严格承接上面的结尾继续写，不要复述、不要总结上文' }；
+2. 只写本段，约 ${segmentWords} 字，在自然停顿处收束；
+3. ${i === total ? '这是最后一段，把本章该落的钩子落下，收在本章该停的地方。' : '不要提前把本章写完，给后续段留出空间。'}
+4. 只输出本段正文，不要段号、不要“第 X 段”之类的提示。`;
+
+    const result = await generateStream(
+      {
+        taskKey: 'write_chapter_seg',
+        prompt: segPrompt,
+        user,
+        module: '写作台',
+        workId: chapter.work_id,
+        chapterId,
+        modelId: modelId ?? null,
+        expectedOutputTokens: segmentWords,
+        maxTokens: Math.min(4096, segmentWords * 3),
+        note: `分段生成 第 ${i}/${total} 段`,
+      },
+      (delta) => {
+        full += delta;
+        onDelta(delta);
+      }
+    );
+
+    totalCost += result.cost;
+    lastIn += result.inputTokens;
+    lastOut += result.outputTokens;
+    modelLabel = result.modelLabel;
+
+    if (i < total) {
+      full += '\n\n';
+      onDelta('\n\n');
+    }
+  }
+
+  const content = full.trim();
+  if (!content) throw new Error('分段生成返回为空，请重试');
+  const words = countWords(content);
+
+  if (chapter.final) {
+    db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, '定稿快照 · 重新生成前', ?)`).run(
+      chapterId,
+      chapter.final
+    );
+  }
+  db.prepare(
+    `UPDATE chapters SET draft = ?, word_count = ?, final = '', status = 'generated', updated_at = datetime('now','localtime') WHERE id = ?`
+  ).run(content, words, chapterId);
+  db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, ?, ?)`).run(
+    chapterId,
+    `AI 初稿 · ${modelLabel}（分段 ${total} 段）`,
+    content
+  );
+  for (const rule of bundle.rules) {
+    if (rule.rule_type === 'fixed') db.prepare(`UPDATE world_rules SET referenced = 1 WHERE id = ?`).run(rule.id);
+  }
+  if (bundle.skills.length) {
+    const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
+    for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
+  }
+
+  return {
+    chapter,
+    content,
+    words,
+    segments: total,
+    stats,
+    cost: Math.round(totalCost * 10) / 10,
+    inputTokens: lastIn,
+    outputTokens: lastOut,
+    modelLabel,
+  };
 }
 
 export async function summarizeChapter(user: User, chapterId: number, modelId?: number | null) {
@@ -298,4 +509,96 @@ export function characterBlockForQuickCheck(workId: number) {
 export function foreshadowBlock(workId: number) {
   const bundle = buildMemoryBundle(workId);
   return formatForeshadowings(bundle.allForeshadowings);
+}
+
+/**
+ * 前情提要：只读已确认的章节摘要，不重读正文，边际成本极低。
+ * voice=author 面向作者自己（我写到哪了）；voice=reader 可直接发平台当简介。
+ */
+export async function generateRecap(
+  user: User,
+  workId: number,
+  opts: { scope?: 'recent' | 'all'; voice?: 'author' | 'reader'; modelId?: number | null } = {}
+) {
+  const db = getDb();
+  const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
+  if (!work) throw new Error('作品不存在');
+  if (!workRoleFor(workId, user)) throw new Error('无权访问该作品');
+
+  const scope = opts.scope ?? 'recent';
+  const voice = opts.voice ?? 'author';
+  const rows = db
+    .prepare(
+      `SELECT c.idx, c.title, s.core_event, s.character_changes, s.reveals, s.foreshadowing_in, s.foreshadowing_out
+       FROM summaries s JOIN chapters c ON c.id = s.chapter_id
+       WHERE s.work_id = ? AND s.confirmed = 1
+       ORDER BY c.idx`
+    )
+    .all(workId) as {
+    idx: number;
+    title: string;
+    core_event: string;
+    character_changes: string;
+    reveals: string;
+    foreshadowing_in: string;
+    foreshadowing_out: string;
+  }[];
+
+  if (!rows.length) throw new Error('还没有已确认的章节摘要。先在写作台生成并确认摘要，再生成前情提要。');
+
+  const picked = scope === 'all' ? rows : rows.slice(-12);
+  const lines = picked.map((r) => {
+    const parts = [`第 ${r.idx} 章《${r.title}》：${r.core_event}`];
+    const changes = parseJSON<string[]>(r.character_changes, []);
+    const reveals = parseJSON<string[]>(r.reveals, []);
+    const fin = parseJSON<string[]>(r.foreshadowing_in, []);
+    if (changes.length) parts.push(`人物变化：${changes.join('；')}`);
+    if (reveals.length) parts.push(`揭示：${reveals.join('；')}`);
+    if (fin.length) parts.push(`埋下：${fin.join('；')}`);
+    return parts.join('｜');
+  });
+
+  const prompt =
+    voice === 'author'
+      ? `你是作者的写作助理。根据下面的章节摘要，写一份给作者自己看的「写到哪了」回顾，帮助他快速接上状态。
+
+【作品】${work.title}｜${work.genre}｜${work.pov}｜${work.tone}
+【已确认摘要】
+${lines.join('\n')}
+
+【要求】
+1. 500 字以内，用 3—5 个自然段，不要分条罗列，不要编号；
+2. 说清三件事：主线推进到哪一步、主角当前处境与代价、还有哪些伏笔悬着未收；
+3. 只输出回顾正文，不要标题、不要“以下是”之类的提示。`
+      : `你是小说运营。根据下面的章节摘要，为读者写一段可直接放在作品简介或章节开头的「前情提要」。
+
+【作品】${work.title}｜${work.genre}
+【已确认摘要】
+${lines.join('\n')}
+
+【要求】
+1. 300—400 字，一段或两段，语气克制不剧透结局；
+2. 只交代读者此刻需要知道的前情，不评价、不用“本书讲述了”这类套话；
+3. 只输出提要正文，不要标题。`;
+
+  const result = await generate({
+    taskKey: 'recap_generate',
+    prompt,
+    user,
+    module: '前情提要',
+    workId,
+    modelId: opts.modelId ?? null,
+    expectedOutputTokens: 600,
+    maxTokens: 1200,
+    useCache: true,
+  });
+
+  return {
+    content: result.content.trim(),
+    chapters: picked.length,
+    voice,
+    cost: result.cost,
+    model: result.modelLabel,
+    cacheHit: result.cacheHit,
+  };
 }

@@ -485,7 +485,14 @@ function migrate(db: Database.Database) {
     ('generate_power', '生成力量体系', 40, 'task', 1),
     ('generate_style', '生成风格样本', 30, 'task', 1),
     ('prep_bundle', '一键生成开书材料', 80, 'task', 1),
-    ('chapter_task', 'AI 生成章节任务卡', 15, 'task', 1);`);
+    ('chapter_task', 'AI 生成章节任务卡', 15, 'task', 1),
+    ('assist_expand', '段落扩写', 20, 'task', 1),
+    ('assist_condense', '段落缩写', 15, 'task', 1),
+    ('assist_rewrite', '段落改写', 15, 'task', 1),
+    ('assist_from', '按意图续写', 25, 'task', 1),
+    ('recap_generate', '生成前情提要', 30, 'task', 1),
+    ('compare_generate', '双模型对比生成', 200, 'task', 1),
+    ('write_chapter_seg', '分段生成长章（按量计费）', 0, 'token', 1);`);
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
 }
@@ -1241,7 +1248,31 @@ export function getDb(): Database.Database {
     db.pragma('wal_autocheckpoint = 512');
     migrate(db);
     seed(db);
+    maybePruneCache(db);
     globalForDb.__ljDb = db;
   }
   return globalForDb.__ljDb;
+}
+
+/**
+ * AI 结果缓存清理：只增不减会让 ai_cache 无限膨胀（长 prompt 单条可达数十 KB）。
+ * 用 meta 记录上次清理时间，24 小时内最多执行一次，避免每次启动都扫表。
+ */
+function maybePruneCache(db: Database.Database) {
+  const MAX_ENTRIES = 5000;
+  const KEEP_DAYS = 30;
+  const DAY_MS = 86400000;
+  try {
+    const last = db.prepare(`SELECT v FROM meta WHERE k = 'cache_pruned_at'`).get() as { v: string } | undefined;
+    const lastAt = last ? Number(last.v) : 0;
+    const now = Date.now();
+    if (Number.isFinite(lastAt) && lastAt > 0 && now - lastAt < DAY_MS) return;
+    db.prepare(`DELETE FROM ai_cache WHERE created_at < datetime('now','localtime', ?)`).run(`-${KEEP_DAYS} days`);
+    db.prepare(`DELETE FROM ai_cache WHERE hash NOT IN (SELECT hash FROM ai_cache ORDER BY created_at DESC LIMIT ?)`).run(
+      MAX_ENTRIES
+    );
+    db.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('cache_pruned_at', ?)`).run(String(now));
+  } catch {
+    // 清理属维护动作，失败不影响主流程
+  }
 }

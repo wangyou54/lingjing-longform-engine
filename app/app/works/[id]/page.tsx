@@ -21,6 +21,7 @@ import TeamTab from '@/components/workspace/TeamTab';
 import CoWriteTab from '@/components/workspace/CoWriteTab';
 import PublishTab from '@/components/workspace/PublishTab';
 import WorkModelSelect from '@/components/workspace/WorkModelSelect';
+import SearchPanel from '@/components/workspace/SearchPanel';
 
 const TABS = [
   { key: 'overview', label: '总览' },
@@ -52,7 +53,8 @@ export default async function WorkPage({
   const sp = await searchParams;
   let data;
   try {
-    data = loadWorkspace(Number(id));
+    // 传入当前 Tab：只计算该 Tab 用到的派生数据，未识别的 tab 会自动回退为全量计算
+    data = loadWorkspace(Number(id), sp.tab);
   } catch {
     notFound();
   }
@@ -74,6 +76,7 @@ export default async function WorkPage({
           <ArrowLeft size={12} /> 工作台
         </Link>
         <div className="flex flex-wrap items-center gap-2">
+          <SearchPanel workId={work.id} />
           <WorkModelSelect
             workId={work.id}
             lockedModel={work.locked_model}

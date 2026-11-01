@@ -4,7 +4,18 @@ import { fiveStandardCheck } from '../checks';
 import { generate } from './gateway';
 import type { Chapter, User, Work } from '../types';
 
-export type AssistMode = 'continue' | 'polish' | 'options' | 'check' | 'proofread' | 'deslop' | 'screenplay';
+export type AssistMode =
+  | 'continue'
+  | 'polish'
+  | 'options'
+  | 'check'
+  | 'proofread'
+  | 'deslop'
+  | 'screenplay'
+  | 'expand'
+  | 'condense'
+  | 'rewrite'
+  | 'from';
 
 export interface AssistResult {
   content?: string;
@@ -31,7 +42,8 @@ export async function runAssist(
   chapterId: number,
   mode: AssistMode,
   content: string,
-  selection?: { start: number; end: number } | null
+  selection?: { start: number; end: number } | null,
+  instruction?: string
 ): Promise<AssistResult> {
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -107,6 +119,84 @@ ${target}
       chapterId,
       expectedOutputTokens: Math.max(200, Math.min(700, target.length)),
       maxTokens: Math.max(600, Math.min(1600, target.length * 2)),
+      useCache: false,
+    });
+    return {
+      content: result.content.trim(),
+      meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },
+    };
+  }
+
+  // 段落级四件套：扩写 / 缩写 / 改写 / 按续
+  if (mode === 'expand' || mode === 'condense' || mode === 'rewrite' || mode === 'from') {
+    const target = selected || (mode === 'from' ? text : tail);
+    if (!target) throw new Error('先选中要处理的段落，或先写一段');
+    const extra = (instruction || '').trim().slice(0, 200);
+
+    const specs: Record<
+      string,
+      { taskKey: string; intro: string; rules: string; outMul: number; maxMul: number }
+    > = {
+      expand: {
+        taskKey: 'assist_expand',
+        intro: '你是小说扩写助手。把下面这段写得更饱满，情节点、人物动作顺序与信息出现的先后都不能变。',
+        rules: `1. 补感官细节、动作分解与环境反馈，不新增未登记的设定与人物；
+2. 篇幅扩到原文的 1.5—2 倍，不注水、不写同义句重复凑数；
+3. 情绪落到动作与身体反应，不用“非常、十分、极其”这类空泛程度词；
+4. 只输出扩写后的正文，不要标题、解释或原文对照。`,
+        outMul: 2,
+        maxMul: 4,
+      },
+      condense: {
+        taskKey: 'assist_condense',
+        intro: '你是小说精简助手。压缩下面这段，保留全部情节点与关键对白。',
+        rules: `1. 压到原文的 50%—70%；
+2. 删重复修饰、说明性句子与可推断的动作，不删信息点与伏笔；
+3. 不改人物说话习惯；
+4. 只输出精简后的正文。`,
+        outMul: 0.7,
+        maxMul: 2,
+      },
+      rewrite: {
+        taskKey: 'assist_rewrite',
+        intro: '你是小说改写助手。换一种叙述角度与句式重写下面这段，情节、人物、信息完全不变。',
+        rules: `1. 换掉原句骨架与开头方式，不要同义词替换式的假改写；
+2. 保持本章的人称、时态与文风；
+3. 篇幅与原文相当；
+4. 只输出改写后的正文。`,
+        outMul: 1,
+        maxMul: 2.5,
+      },
+      from: {
+        taskKey: 'assist_from',
+        intro: '你是协助作者续写的助手。从下面这段之后的停顿处继续写，不要重写已有内容。',
+        rules: `1. 严格按作者意图推进：${extra || '顺着当前情绪与冲突往下走'}；
+2. 250—400 字，人物言行符合人物卡与说话习惯；
+3. 只输出续写正文，不要标题、解释或“以下是”之类的提示。`,
+        outMul: 0.5,
+        maxMul: 1.5,
+      },
+    };
+    const spec = specs[mode];
+    const prompt = `${spec.intro}
+
+${context}
+
+【待处理段落】
+${target}
+
+【要求】
+${spec.rules}`;
+    const base = Math.max(200, target.length);
+    const result = await generate({
+      taskKey: spec.taskKey,
+      prompt,
+      user,
+      module: '辅助写作',
+      workId,
+      chapterId,
+      expectedOutputTokens: Math.round(Math.min(1200, base * spec.outMul)),
+      maxTokens: Math.round(Math.min(2400, base * spec.maxMul)),
       useCache: false,
     });
     return {

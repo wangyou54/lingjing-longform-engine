@@ -427,3 +427,214 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
     pointsUsed: charged.pointsUsed,
   };
 }
+
+const STREAM_TIMEOUT_MS = 240000;
+
+/**
+ * 流式生成：整章正文这类长任务原本要等 60—150 秒才有任何反馈，
+ * 流式让首字节在 1—3 秒内到达，前端边收边渲染。
+ *
+ * 计费与非流式完全一致：开流前预扣 → 结束后按实际 token 结算 → 失败/中断全额退款。
+ * 目前仅 OpenAI 兼容协议走流式；Anthropic 回退到一次性返回。
+ */
+export async function generateStream(
+  opts: GenerateOptions,
+  onDelta: (delta: string) => void,
+  onModel?: (info: { model: string; modelId: number }) => void
+): Promise<GenerateResult> {
+  const db = getDb();
+  const task = getTaskPrice(opts.taskKey);
+  const lockedModel = opts.workId
+    ? ((db.prepare(`SELECT locked_model FROM works WHERE id = ?`).get(opts.workId) as { locked_model: string | null } | undefined)
+        ?.locked_model ?? null)
+    : null;
+  const model = opts.modelId ? (getModels().find((m) => m.id === opts.modelId) ?? pickModel(lockedModel)) : pickModel(lockedModel);
+  if (!model) throw new AIError('没有可用的模型配置，请先在运营后台接入并启用模型', 'NO_MODEL');
+  if (model.whitelist_only && opts.user.plan === 'free' && opts.user.role !== 'admin') {
+    throw new AIError('该模型仅对会员开放，请升级会员或在作品设置中切换模型', 'PLAN_REQUIRED');
+  }
+  const creds = resolveCredentials(model);
+  if (!creds.keys.length) {
+    throw new AIError(`模型「${model.label}」还没有配置 API Key，请联系管理员在运营后台配置后再使用`, 'NO_KEY');
+  }
+  if (!creds.base) {
+    throw new AIError('该模型没有配置服务地址（API Base），请到运营后台补充后再生成', 'NO_BASE');
+  }
+
+  onModel?.({ model: model.label, modelId: model.id });
+
+  const inputTokens = estimateTokens(opts.prompt);
+  const expectedOut = opts.expectedOutputTokens ?? 2000;
+  const estimate = estimateCost(task, model, opts.user.plan, inputTokens, expectedOut);
+
+  if (task && estimate > 0 && opts.user.role !== 'admin') {
+    const balance = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(opts.user.id) as
+      | { points: number; quota_points: number }
+      | undefined;
+    if (!balance || balance.points + balance.quota_points < estimate) {
+      throw new AIError(
+        `积分不足。本任务预计消耗 ${estimate} 积分，当前余额 ${Math.round((balance?.points ?? 0) + (balance?.quota_points ?? 0))}。`,
+        'INSUFFICIENT'
+      );
+    }
+  }
+
+  let charged = { quotaUsed: 0, pointsUsed: 0 };
+  if (task && estimate > 0 && opts.user.role !== 'admin') {
+    charged = debitUser(opts.user, estimate, `${task.name} · ${model.label}`);
+  }
+
+  const fail = (err: unknown, note: string) => {
+    if (charged.quotaUsed || charged.pointsUsed) {
+      refundUser(opts.user.id, charged.quotaUsed, charged.pointsUsed, '生成中断 · 自动退还');
+    }
+    db.prepare(
+      `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, tier, input_tokens, output_tokens, points, status, cache_hit, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'failed', 0, ?)`
+    ).run(
+      opts.user.id,
+      opts.workId ?? null,
+      opts.chapterId ?? null,
+      opts.module,
+      opts.taskKey,
+      model.label,
+      model.tier,
+      inputTokens,
+      note.slice(0, 200)
+    );
+    return err instanceof AIError ? err : new AIError(err instanceof Error ? err.message : '生成失败', 'PROVIDER_ERROR');
+  };
+
+  let content = '';
+  let finalIn = inputTokens;
+  let finalOut = expectedOut;
+
+  try {
+    if (model.provider === 'anthropic') {
+      // Anthropic 走一次性返回，行为与非流式一致
+      const r = await callAnthropic(creds.base, creds.keys[0], model, opts.prompt, opts.maxTokens ?? 4096, opts.temperature ?? 0.7);
+      content = r.content;
+      finalIn = r.inputTokens;
+      finalOut = r.outputTokens;
+      onDelta(content);
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STREAM_TIMEOUT_MS);
+      let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
+      try {
+        const res = await fetch(`${creds.base}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: model.model_id,
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: opts.prompt },
+            ],
+            max_tokens: opts.maxTokens ?? 4096,
+            temperature: opts.temperature ?? 0.7,
+            stream: true,
+            stream_options: { include_usage: true },
+          }),
+        });
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          throw httpError(res.status, text);
+        }
+        if (!res.body) throw new AIError('模型没有返回数据流', 'BAD_RESPONSE');
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payload = trimmed.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const json = JSON.parse(payload);
+              const delta = json?.choices?.[0]?.delta?.content;
+              if (typeof delta === 'string' && delta) {
+                content += delta;
+                onDelta(delta);
+              }
+              if (json?.usage) usage = json.usage;
+            } catch {
+              // 单行解析失败不影响整体流
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!content.trim()) {
+        throw new AIError('模型返回为空，可能触发了内容审核，请调整提示词后重试', 'EMPTY_RESPONSE');
+      }
+      finalIn = usage?.prompt_tokens ?? inputTokens;
+      finalOut = usage?.completion_tokens ?? estimateTokens(content);
+    }
+  } catch (err) {
+    throw fail(err, err instanceof Error ? err.message : '生成失败');
+  }
+
+  const actualCost = task ? estimateCost(task, model, opts.user.plan, finalIn, finalOut) : 0;
+  if (opts.user.role !== 'admin' && task) {
+    const diff = round1(actualCost - estimate);
+    if (diff > 0.05) {
+      try {
+        const extra = debitUser(opts.user, diff, `${task.name} · 用量补扣`);
+        charged = { quotaUsed: charged.quotaUsed + extra.quotaUsed, pointsUsed: charged.pointsUsed + extra.pointsUsed };
+      } catch {
+        // 补扣失败不阻断产出，按预扣结算
+      }
+    } else if (diff < -0.05) {
+      const refundTotal = Math.min(round1(-diff), charged.quotaUsed + charged.pointsUsed);
+      const refundPoints = Math.min(refundTotal, charged.pointsUsed);
+      const refundQuota = Math.min(round1(refundTotal - refundPoints), charged.quotaUsed);
+      if (refundPoints + refundQuota > 0) {
+        refundUser(opts.user.id, refundQuota, refundPoints, '用量结算 · 退还差额');
+        charged.quotaUsed = round1(charged.quotaUsed - refundQuota);
+        charged.pointsUsed = round1(charged.pointsUsed - refundPoints);
+      }
+    }
+  }
+
+  db.prepare(
+    `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, tier, input_tokens, output_tokens, points, status, cache_hit, note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', 0, ?)`
+  ).run(
+    opts.user.id,
+    opts.workId ?? null,
+    opts.chapterId ?? null,
+    opts.module,
+    opts.taskKey,
+    model.label,
+    model.tier,
+    finalIn,
+    finalOut,
+    actualCost,
+    opts.note ?? '流式生成'
+  );
+
+  return {
+    content,
+    modelLabel: model.label,
+    tier: model.tier,
+    inputTokens: finalIn,
+    outputTokens: finalOut,
+    cost: actualCost,
+    cacheHit: false,
+    via: 'api',
+    taskKey: opts.taskKey,
+    quotaUsed: charged.quotaUsed,
+    pointsUsed: charged.pointsUsed,
+  };
+}

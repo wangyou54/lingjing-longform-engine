@@ -95,8 +95,83 @@ export interface WorkspaceData {
   };
 }
 
-export function loadWorkspace(workId: number): WorkspaceData {
+/**
+ * 各 Tab 真正需要的派生数据。
+ * 这些计算（冲突检测 / 写作统计 / 质量四件套 / 记忆包）原先无论切到哪个 Tab 都全量执行，
+ * 而它们各自只被 1—2 个 Tab 消费，按 Tab 跳过可显著减少单次渲染的查询与计算量。
+ */
+type WorkspaceSection = 'conflicts' | 'stats' | 'issues' | 'rhythm' | 'pitfalls' | 'golden' | 'preview';
+
+const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
+  overview: ['issues', 'pitfalls', 'preview'],
+  stats: ['stats'],
+  outline: ['rhythm'],
+  memory: ['conflicts', 'preview'],
+  quality: ['issues', 'rhythm', 'pitfalls', 'golden'],
+  publish: ['golden'],
+  write: ['preview'],
+  chat: ['preview'],
+  team: ['preview'],
+};
+
+const ALL_SECTIONS: WorkspaceSection[] = ['conflicts', 'stats', 'issues', 'rhythm', 'pitfalls', 'golden', 'preview'];
+
+function sectionsFor(tab?: string): Set<WorkspaceSection> {
+  // 未指定 tab、或 tab 不在映射表里（例如只读成员被回退到 overview），一律按全量计算，
+  // 保证任何异常路由都不会因为缺少派生数据而渲染崩溃。
+  if (!tab) return new Set(ALL_SECTIONS);
+  const list = TAB_SECTIONS[tab];
+  if (!list) return new Set(ALL_SECTIONS);
+  return new Set(list);
+}
+
+/** 未计算时的安全空值：结构完整，避免消费方读到 undefined 而崩溃 */
+const EMPTY_WRITING_STATS: ReturnType<typeof writingStats> = {
+  totalWords: 0,
+  finalWords: 0,
+  draftWords: 0,
+  totalChapters: 0,
+  finalChapters: 0,
+  avgWords: 0,
+  versions: 0,
+  todayWords: 0,
+  weekWords: 0,
+  bestDay: 0,
+  streak: 0,
+  activeDays: 0,
+  days: [],
+};
+
+const EMPTY_RHYTHM: ReturnType<typeof rhythmHealth> = {
+  dailyStreak: 0,
+  climaxGap: 0,
+  missingHooks: [],
+  overdueHooks: [],
+  volumeClimax: false,
+  issues: [],
+};
+
+const EMPTY_PITFALLS: ReturnType<typeof pitfallState> = {
+  writePre: [],
+  writePost: [],
+  weekly: [],
+  volume: [],
+  priority: { red: [], yellow: [], green: [] },
+};
+
+const EMPTY_MEMORY_STATS: ReturnType<typeof memoryStats> = {
+  files: 0,
+  tokens: 0,
+  characters: 0,
+  rules: 0,
+  foreshadowings: 0,
+  summaries: 0,
+  omitted: [],
+};
+
+export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
   const db = getDb();
+  const needs = sectionsFor(tab);
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work;
   if (!work) throw new Error('作品不存在');
   const mainline = (db.prepare(`SELECT * FROM mainlines WHERE work_id = ?`).get(workId) as Mainline) ?? null;
@@ -162,8 +237,8 @@ export function loadWorkspace(workId: number): WorkspaceData {
        WHERE m.work_id = ? AND m.status = 'pending' ORDER BY m.id DESC`
     )
     .all(workId) as MemoryCandidate[];
-  const conflicts = detectMemoryConflicts(workId);
-  const writeStats = writingStats(workId);
+  const conflicts = needs.has('conflicts') ? detectMemoryConflicts(workId) : [];
+  const writeStats = needs.has('stats') ? writingStats(workId) : EMPTY_WRITING_STATS;
   const agentTasks = db.prepare(`SELECT * FROM agent_tasks WHERE work_id = ? ORDER BY updated_at DESC`).all(workId) as AgentTask[];
   const continuation = (db.prepare(`SELECT * FROM continuations WHERE work_id = ?`).get(workId) as Continuation) ?? null;
   const assets = db.prepare(`SELECT * FROM assets WHERE work_id = ? ORDER BY id DESC`).all(workId) as Asset[];
@@ -194,12 +269,14 @@ export function loadWorkspace(workId: number): WorkspaceData {
 
   const nextChapter =
     chapters.find((c) => c.status !== 'final') ?? chapters[chapters.length - 1] ?? null;
-  const memoryBundle = buildMemoryBundle(workId, nextChapter?.id ?? null);
-  const stats = memoryStats(memoryBundle);
-  const issues = structuralIssues(workId);
-  const rhythm = rhythmHealth(workId);
-  const pitfalls = pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null);
-  const golden = goldenThree(workId);
+  const memoryBundle = needs.has('preview') ? buildMemoryBundle(workId, nextChapter?.id ?? null) : null;
+  const stats = memoryBundle ? memoryStats(memoryBundle) : EMPTY_MEMORY_STATS;
+  const issues = needs.has('issues') ? structuralIssues(workId) : [];
+  const rhythm = needs.has('rhythm') ? rhythmHealth(workId) : EMPTY_RHYTHM;
+  const pitfalls = needs.has('pitfalls')
+    ? pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null)
+    : EMPTY_PITFALLS;
+  const golden = needs.has('golden') ? goldenThree(workId) : [];
 
   const totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
@@ -224,7 +301,7 @@ export function loadWorkspace(workId: number): WorkspaceData {
     characterStates,
     summaries,
     departments,
-    skills: memoryBundle.skills,
+    skills: memoryBundle?.skills ?? [],
     skillUsage,
     agentTasks,
     assignments,
@@ -247,10 +324,10 @@ export function loadWorkspace(workId: number): WorkspaceData {
     memoryPreview: {
       chapter: nextChapter,
       stats,
-      characters: memoryBundle.characters.map((c) => c.name),
-      rules: memoryBundle.rules.length,
-      foreshadowings: memoryBundle.foreshadowings,
-      summaries: memoryBundle.summaries.length,
+      characters: memoryBundle?.characters.map((c) => c.name) ?? [],
+      rules: memoryBundle?.rules.length ?? 0,
+      foreshadowings: memoryBundle?.foreshadowings ?? [],
+      summaries: memoryBundle?.summaries.length ?? 0,
     },
     stats: {
       totalWords,

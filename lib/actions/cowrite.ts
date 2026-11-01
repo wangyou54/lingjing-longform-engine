@@ -3,15 +3,28 @@
 import { getCurrentUser, workRoleFor } from '../auth';
 import { runAssist, type AssistMode } from '../ai/cowrite';
 
-const MODES: AssistMode[] = ['continue', 'polish', 'options', 'check', 'proofread', 'deslop', 'screenplay'];
+const MODES: AssistMode[] = [
+  'continue',
+  'polish',
+  'options',
+  'check',
+  'proofread',
+  'deslop',
+  'screenplay',
+  'expand',
+  'condense',
+  'rewrite',
+  'from',
+];
 
-/** 辅助写作：用户自己写，AI 只补一段/润一段/给方向/做检查 */
+/** 辅助写作：用户自己写，AI 只补一段/润一段/改一段/给方向/做检查 */
 export async function assistWriteAction(
   workId: number,
   chapterId: number,
   mode: AssistMode,
   content: string,
-  selection?: { start: number; end: number } | null
+  selection?: { start: number; end: number } | null,
+  instruction?: string
 ) {
   try {
     const u = await getCurrentUser();
@@ -20,7 +33,7 @@ export async function assistWriteAction(
     const role = workRoleFor(workId, u);
     if (!role) throw new Error('无权访问该作品');
     if (role === 'viewer') throw new Error('只读成员不能使用辅助写作');
-    const res = await runAssist(u, workId, chapterId, mode, content, selection);
+    const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction);
     return { ok: true, ...res };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '辅助失败' };

@@ -507,6 +507,7 @@ function ForeshadowArchive({ data }: { data: WorkspaceData }) {
   const { toast } = useToast();
   const router = useRouter();
   const latestIdx = Math.max(0, ...data.chapters.map((c) => c.idx));
+  const idxToChapterId = new Map(data.chapters.map((c) => [c.idx, c.id]));
 
   const isOverdue = (f: Foreshadowing) => f.status === 'pending' && f.due_chapter <= latestIdx;
   const isNear = (f: Foreshadowing) => f.status === 'pending' && !isOverdue(f) && f.due_chapter - latestIdx <= 2;
@@ -602,6 +603,25 @@ function ForeshadowArchive({ data }: { data: WorkspaceData }) {
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[9px] text-ink-400">
                 <span>埋于第 {f.planted_chapter} 章</span>
                 <span>计划第 {f.due_chapter} 章回收</span>
+                {f.status === 'pending' && (
+                  <span className={overdue ? 'text-seal-500' : near ? 'text-[#a07a20]' : ''}>
+                    {overdue ? `已超期 ${latestIdx - f.due_chapter + 1} 章` : `还有 ${Math.max(0, f.due_chapter - latestIdx)} 章到期`}
+                  </span>
+                )}
+                {(() => {
+                  // 计划回收章优先，其次回到埋设章，方便直接跳去补写
+                  const jumpIdx = idxToChapterId.has(f.due_chapter) ? f.due_chapter : f.planted_chapter;
+                  const target = idxToChapterId.get(jumpIdx);
+                  if (!target) return null;
+                  return (
+                    <Link
+                      href={`/app/works/${data.work.id}/chapters/${target}`}
+                      className="text-ink-500 underline decoration-dotted underline-offset-2 hover:text-ink-900"
+                    >
+                      去第 {jumpIdx} 章
+                    </Link>
+                  );
+                })()}
                 {f.resolve_plan && <span className="line-clamp-1">方式：{f.resolve_plan}</span>}
               </div>
               {f.status === 'pending' && (

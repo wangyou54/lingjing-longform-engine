@@ -321,7 +321,7 @@ export default function ChapterEditor(props: EditorProps) {
     router.push(`/app/works/${work.id}/chapters/${id}`);
   }
 
-  async function generate(force = false) {
+  async function generate(force = false, mode: 'single' | 'segments' = 'single') {
     if (readOnly) {
       toast('只读成员不能生成正文', 'error');
       return;
@@ -342,7 +342,7 @@ export default function ChapterEditor(props: EditorProps) {
       const res = await fetch('/api/generate/chapter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chapterId: chapter.id, modelId }),
+        body: JSON.stringify({ chapterId: chapter.id, modelId, mode }),
       });
       if (!res.ok || !res.body) {
         const payload = await res.json().catch(() => ({ error: '生成服务不可用' }));
@@ -1106,6 +1106,14 @@ export default function ChapterEditor(props: EditorProps) {
               <button onClick={() => generate()} disabled={streaming} className="btn-primary w-full !py-2.5 !text-[12px]">
                 {streaming ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                 {streaming ? statusText || '生成中…' : content ? '重新生成整章' : '生成整章初稿'}
+              </button>
+              <button
+                onClick={() => generate(false, 'segments')}
+                disabled={streaming || readOnly}
+                className="btn-secondary w-full !py-2 !text-[11px]"
+                title="按约 900 字一段接力生成，适合容易写长跑偏或后段走样的章节"
+              >
+                <Layers size={12} /> 分段生成（防截断）
               </button>
               <p className="text-center text-[8.5px] text-ink-400">⌘/Ctrl + Enter · 生成写入草稿；已定稿章节会先存档定稿版本</p>
             </div>

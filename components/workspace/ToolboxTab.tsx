@@ -23,12 +23,20 @@ import {
   Palette,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import { generateCoverCandidates, runToolAction, deleteAsset, saveAsset } from '@/lib/actions/tools';
+import {
+  compareChapterAction,
+  generateCoverCandidates,
+  generateRecapAction,
+  runToolAction,
+  deleteAsset,
+  saveAsset,
+} from '@/lib/actions/tools';
+import { saveChapterContentAction } from '@/lib/actions/write';
 import { updateWork } from '@/lib/actions/work';
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
-import { cn, coverStyle, parseJSON, timeAgo } from '@/lib/utils';
+import { cn, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
 interface ToolDef {
   key: string;
@@ -81,6 +89,15 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
     })
   );
   const [pending, start] = useTransition();
+  const [recapScope, setRecapScope] = useState<'recent' | 'all'>('recent');
+  const [recapVoice, setRecapVoice] = useState<'author' | 'reader'>('author');
+  const [recapContent, setRecapContent] = useState('');
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareChapter, setCompareChapter] = useState<number>(0);
+  const [modelA, setModelA] = useState<number>(0);
+  const [modelB, setModelB] = useState<number>(0);
+  const [compareResult, setCompareResult] = useState<any>(null);
+  const [compareBusy, setCompareBusy] = useState(false);
   const { toast } = useToast();
   const router = useRouter();
 
@@ -134,8 +151,179 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
       } else toast(res.error || '保存失败', 'error');
     });
 
+  const makeRecap = () =>
+    start(async () => {
+      const res = await generateRecapAction(work.id, recapScope, recapVoice);
+      if (!res.ok) return toast(res.error || '生成失败', 'error');
+      setRecapContent(res.content || '');
+      toast(`已用 ${res.chapters} 章摘要生成 · ${res.cost} 积分`, 'success');
+    });
+
+  const openCompare = () => {
+    const editable = data.chapters.find((c) => c.status !== 'final') ?? data.chapters[0];
+    setCompareChapter(editable?.id ?? 0);
+    const ms = data.models ?? [];
+    setModelA(ms[0]?.id ?? 0);
+    setModelB(ms[1]?.id ?? ms[0]?.id ?? 0);
+    setCompareResult(null);
+    setCompareOpen(true);
+  };
+
+  const runCompare = async () => {
+    if (!compareChapter || !modelA || !modelB) return toast('先选章节和两个模型', 'error');
+    setCompareBusy(true);
+    const res = await compareChapterAction(compareChapter, modelA, modelB);
+    setCompareBusy(false);
+    if (!res.ok) return toast(res.error || '对比生成失败', 'error');
+    setCompareResult(res);
+    toast('两版都已生成，挑一版写入草稿', 'success');
+  };
+
+  const adoptVersion = (content: string) =>
+    start(async () => {
+      const res = await saveChapterContentAction(compareChapter, content, false);
+      if (res.ok) {
+        toast('已写入草稿', 'success');
+        setCompareOpen(false);
+        router.refresh();
+      } else toast(res.error || '保存失败', 'error');
+    });
+
   return (
     <div>
+      <Card className="mb-6">
+        <SectionHeading
+          title="前情提要"
+          desc="只用已确认的章节摘要，不重读正文，成本极低。隔几天回来写时先看这个。"
+          action={<Badge tone="default">复用记忆库</Badge>}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={recapScope}
+            onChange={(e) => setRecapScope(e.target.value as 'recent' | 'all')}
+            className="field !w-auto !text-[11px]"
+          >
+            <option value="recent">最近 12 章</option>
+            <option value="all">全书</option>
+          </select>
+          <select
+            value={recapVoice}
+            onChange={(e) => setRecapVoice(e.target.value as 'author' | 'reader')}
+            className="field !w-auto !text-[11px]"
+          >
+            <option value="author">作者视角（我写到哪了）</option>
+            <option value="reader">读者视角（可直接发平台）</option>
+          </select>
+          <button onClick={makeRecap} disabled={pending} className="btn-primary !py-2 !text-[11.5px]">
+            {pending ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 生成提要
+          </button>
+          {recapContent && (
+            <button
+              onClick={() => {
+                navigator.clipboard?.writeText(recapContent);
+                toast('已复制提要', 'success');
+              }}
+              className="btn-secondary !py-2 !text-[11.5px]"
+            >
+              <Copy size={12} /> 复制
+            </button>
+          )}
+        </div>
+        {recapContent && (
+          <pre className="mt-3 max-h-[38vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-3.5 text-[11.5px] leading-[1.95] text-ink-700">
+            {recapContent}
+          </pre>
+        )}
+      </Card>
+
+      <Card className="mb-6">
+        <SectionHeading
+          title="双模型对比生成"
+          desc="同一章、同一套记忆，两个模型各出一版，挑更好的那版写入草稿。两版都不会自动覆盖正文。"
+          action={
+            <button onClick={openCompare} className="btn-secondary !py-2 !text-[11.5px]">
+              <Sparkles size={12} /> 开始对比
+            </button>
+          }
+        />
+        <p className="text-[10px] leading-relaxed text-ink-400">
+          各按一章正文计费，两版并排展示。适合不确定哪个模型更贴合本书文风时做一次横向比较。
+        </p>
+      </Card>
+
+      <Modal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        title="双模型对比生成"
+        desc="两版并排看，选定一版再写入草稿。生成过程约需一到两分钟。"
+        width="max-w-5xl"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={compareChapter}
+            onChange={(e) => setCompareChapter(Number(e.target.value))}
+            className="field !w-auto !text-[11px]"
+          >
+            {data.chapters.map((c) => (
+              <option key={c.id} value={c.id}>
+                第 {c.idx} 章 · {c.title}
+              </option>
+            ))}
+          </select>
+          <select value={modelA} onChange={(e) => setModelA(Number(e.target.value))} className="field !w-auto !text-[11px]">
+            {data.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-[10px] text-ink-400">VS</span>
+          <select value={modelB} onChange={(e) => setModelB(Number(e.target.value))} className="field !w-auto !text-[11px]">
+            {data.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <button onClick={runCompare} disabled={compareBusy} className="btn-primary !py-2 !text-[11.5px]">
+            {compareBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 生成两版
+          </button>
+        </div>
+
+        {!data.chapters.length && <p className="mt-3 text-[10.5px] text-ink-400">还没有章节，先在大纲里拆章。</p>}
+
+        {compareResult && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {[compareResult.a, compareResult.b].map((v: any, i: number) => (
+              <div key={i} className="rounded-xl bg-white/60 p-3 hairline">
+                {v?.error ? (
+                  <p className="text-[10.5px] leading-relaxed text-seal-600">{v.error}</p>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-medium text-ink-800">{v.model}</p>
+                      <span className="text-[9px] text-ink-400">
+                        {fmt(v.words)} 字 · {v.cost} 积分
+                      </span>
+                    </div>
+                    <pre className="mt-2 max-h-[46vh] overflow-y-auto whitespace-pre-wrap text-[10.5px] leading-[1.9] text-ink-600">
+                      {v.content}
+                    </pre>
+                    <button
+                      onClick={() => adoptVersion(v.content)}
+                      disabled={pending}
+                      className="btn-primary mt-2 w-full !py-1.5 !text-[10.5px]"
+                    >
+                      用这一版
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+
       {GROUPS.map((group) => (
         <section key={group} className="mb-6">
           <div className="mb-2.5 flex items-end justify-between">

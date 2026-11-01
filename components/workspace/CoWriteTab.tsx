@@ -4,8 +4,12 @@ import { useCallback, useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Copy,
+  CornerDownRight,
   Loader2,
+  Maximize2,
+  Minimize2,
   PenLine,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -32,9 +36,24 @@ type AssistResultState = {
 const MODES: { key: AssistMode; label: string; desc: string; cost: string; icon: any; needSelection?: boolean }[] = [
   { key: 'continue', label: '续写一段', desc: '从正文末尾接 250—400 字，不整章代写', cost: '25 积分', icon: Sparkles },
   { key: 'polish', label: '润色选中', desc: '只改表达与节奏，不改情节', cost: '15 积分', icon: PenLine, needSelection: true },
+  { key: 'expand', label: '扩写选中', desc: '补感官与动作细节，不增情节点', cost: '20 积分', icon: Maximize2, needSelection: true },
+  { key: 'condense', label: '缩写选中', desc: '压到七成，保留信息点与伏笔', cost: '15 积分', icon: Minimize2, needSelection: true },
+  { key: 'rewrite', label: '改写选中', desc: '换句式与角度，情节人物不变', cost: '15 积分', icon: RefreshCw, needSelection: true },
+  { key: 'from', label: '按意图续写', desc: '照下方填的意图往下推一段', cost: '25 积分', icon: CornerDownRight },
   { key: 'options', label: '三个走向', desc: '给出三条接下来可走的方向，你来选', cost: '10 积分', icon: Split },
   { key: 'check', label: '一致性检查', desc: '按五标准做本地规则初筛，免费', cost: '免费', icon: ShieldCheck },
 ];
+
+const RESULT_TITLE: Record<string, string> = {
+  continue: '续写结果',
+  polish: '润色结果',
+  expand: '扩写结果',
+  condense: '缩写结果',
+  rewrite: '改写结果',
+  from: '续写结果',
+  options: '三个走向',
+  check: '检查结果',
+};
 
 export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   const { work, chapters } = data;
@@ -46,6 +65,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   const [bodyLoading, setBodyLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [instruction, setInstruction] = useState('');
   const [result, setResult] = useState<AssistResultState>(null);
   const [pending, start] = useTransition();
   const { toast } = useToast();
@@ -106,7 +126,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
         toast('先在正文里选中要润色的段落', 'error');
         return;
       }
-      const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null);
+      const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null, instruction);
       if (!res.ok) {
         toast(res.error || '辅助失败', 'error');
         return;
@@ -213,6 +233,12 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
       <aside className="space-y-3">
         <Card>
           <SectionHeading title="AI 辅助" desc="按需调用，一次只处理一小段。结果不会自动覆盖正文。" />
+          <input
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            placeholder="续写意图（仅「按意图续写」用）：例如让主角第一次主动撒谎"
+            className="field mb-2 !text-[10.5px]"
+          />
           <div className="space-y-2">
             {MODES.map((m) => (
               <button
@@ -241,7 +267,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-[12px] font-semibold text-ink-900">
-                  {result.mode === 'continue' ? '续写结果' : result.mode === 'polish' ? '润色结果' : result.mode === 'options' ? '三个走向' : '检查结果'}
+                  {RESULT_TITLE[result.mode] || '处理结果'}
                 </h3>
                 {result.meta && (
                   <p className="mt-0.5 text-[8.5px] text-ink-400">
@@ -269,12 +295,12 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
                   {result.content}
                 </pre>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {result.mode === 'continue' && (
+                  {(result.mode === 'continue' || result.mode === 'from') && (
                     <button onClick={insertContinue} className="btn-primary flex-1 !py-1.5 !text-[10.5px]">
                       <ClipboardPaste size={11} /> 追加到正文
                     </button>
                   )}
-                  {result.mode === 'polish' && (
+                  {['polish', 'expand', 'condense', 'rewrite'].includes(result.mode) && (
                     <button onClick={replaceSelection} className="btn-primary flex-1 !py-1.5 !text-[10.5px]">
                       <RotateCcw size={11} /> 替换选中
                     </button>

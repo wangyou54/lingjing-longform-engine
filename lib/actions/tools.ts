@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
 import { assertWorkOwner, getCurrentUser } from '../auth';
 import { generate } from '../ai/gateway';
+import { generateRecap, previewChapterContent } from '../ai/chapter';
 import { toolPrompt } from '../prompts';
 import type { Work } from '../types';
 import { extractJSON } from '../utils';
@@ -84,6 +85,41 @@ export async function runToolAction(workId: number, toolKey: string, inputs: Rec
     };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '生成失败' };
+  }
+}
+
+/** 前情提要：读已确认摘要生成回顾，作者视角 / 读者视角两种口吻 */
+export async function generateRecapAction(
+  workId: number,
+  scope: 'recent' | 'all' = 'recent',
+  voice: 'author' | 'reader' = 'author'
+) {
+  try {
+    const u = await user();
+    const res = await generateRecap(u, workId, { scope, voice });
+    return { ok: true as const, ...res };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '生成前情提要失败' };
+  }
+}
+
+/** 同一章用两个模型各出一版，只返回结果不写库，由用户挑一版再落盘 */
+export async function compareChapterAction(chapterId: number, modelA: number, modelB: number) {
+  try {
+    const u = await user();
+    if (!modelA || !modelB) throw new Error('请选择两个模型');
+    if (modelA === modelB) throw new Error('请选择两个不同的模型');
+    const [a, b] = await Promise.allSettled([
+      previewChapterContent(u, chapterId, modelA),
+      previewChapterContent(u, chapterId, modelB),
+    ]);
+    return {
+      ok: true as const,
+      a: a.status === 'fulfilled' ? a.value : { error: a.reason instanceof Error ? a.reason.message : '生成失败' },
+      b: b.status === 'fulfilled' ? b.value : { error: b.reason instanceof Error ? b.reason.message : '生成失败' },
+    };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '对比生成失败' };
   }
 }
 

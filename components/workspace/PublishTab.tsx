@@ -37,7 +37,7 @@ const PLATFORM_REF: Record<string, { words: string; opening: string; rhythm: str
 };
 
 export default function PublishTab({ data }: { data: WorkspaceData }) {
-  const { work, assets, feedback, golden, stats, chapters, summaries } = data;
+  const { work, assets, feedback, golden, stats, chapters, summaries, foreshadowings } = data;
   const canManage = !!data.canManageMembers;
   const [fbText, setFbText] = useState('');
   const [fbSource, setFbSource] = useState('起点评论');
@@ -72,6 +72,47 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
   const pendingSummary = chapters.filter(
     (ch) => ch.has_body && !summaries.some((s) => s.chapter_id === ch.id && s.confirmed === 1)
   );
+
+  // 发布检查单：把散落在黄金三章、记忆库、写作统计里的判断汇总成一页
+  const writtenChapters = chapters.filter((c) => c.word_count > 0);
+  const avgWords = writtenChapters.length
+    ? Math.round(writtenChapters.reduce((s, c) => s + c.word_count, 0) / writtenChapters.length)
+    : 0;
+  const targetWords = work.chapter_words || 3000;
+  const wordsInRange = writtenChapters.length > 0 && Math.abs(avgWords - targetWords) <= targetWords * 0.3;
+  const latestIdx = Math.max(0, ...chapters.map((c) => c.idx));
+  const overdueForeshadow = foreshadowings.filter((f) => f.status === 'pending' && f.due_chapter <= latestIdx);
+
+  const checklist: { title: string; pass: boolean; detail: string; tab?: string }[] = [
+    ...golden.map((g) => ({ title: g.title, pass: g.pass, detail: g.detail, tab: undefined })),
+    {
+      title: '章节摘要已确认回写',
+      pass: pendingSummary.length === 0 && chapters.length > 0,
+      detail: !chapters.length
+        ? '还没有章节'
+        : pendingSummary.length
+          ? `${pendingSummary.length} 章正文还没确认摘要，记忆库会缺这几章`
+          : '全部章节摘要已确认',
+      tab: 'memory',
+    },
+    {
+      title: '单章字数贴合平台节奏',
+      pass: wordsInRange,
+      detail: writtenChapters.length
+        ? `章均 ${fmt(avgWords)} 字 / 目标 ${fmt(targetWords)} 字${wordsInRange ? '' : '，偏离超过 30%'}`
+        : '还没有可统计的正文',
+      tab: 'stats',
+    },
+    {
+      title: '没有超期未收的伏笔',
+      pass: overdueForeshadow.length === 0,
+      detail: overdueForeshadow.length
+        ? `${overdueForeshadow.length} 条伏笔已过计划回收章：${overdueForeshadow.map((f) => f.title).slice(0, 3).join('、')}`
+        : '伏笔状态干净',
+      tab: 'memory',
+    },
+  ];
+  const passedCount = checklist.filter((c) => c.pass).length;
 
   const save = () =>
     start(async () => {
@@ -138,16 +179,33 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
     <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
       <div className="space-y-4">
         <Card>
-          <SectionHeading title="发布前检查" desc="黄金三章逐项打勾。发布仍由作者在平台完成，本系统只做打磨与导出。" />
+          <SectionHeading
+            title="发布前检查单"
+            desc="黄金三章、摘要回写、字数节奏与伏笔状态汇总成一页。未通过项可直接跳去处理。"
+            action={
+              <Badge tone={passedCount === checklist.length ? 'green' : 'amber'}>
+                {passedCount} / {checklist.length} 项通过
+              </Badge>
+            }
+          />
+          <Progress value={passedCount} max={checklist.length} className="mb-3" />
           <div className="space-y-2">
-            {golden.map((g) => (
-              <div key={g.title} className="flex items-center gap-2.5 rounded-xl bg-white/55 px-3 py-2.5 hairline">
-                {g.pass ? <CheckCircle2 size={14} className="shrink-0 text-jade-500" /> : <XCircle size={14} className="shrink-0 text-seal-400" />}
+            {checklist.map((item) => (
+              <div key={item.title} className="flex items-center gap-2.5 rounded-xl bg-white/55 px-3 py-2.5 hairline">
+                {item.pass ? <CheckCircle2 size={14} className="shrink-0 text-jade-500" /> : <XCircle size={14} className="shrink-0 text-seal-400" />}
                 <div className="min-w-0 flex-1">
-                  <p className="text-[11px] text-ink-700">{g.title}</p>
-                  <p className="text-[9px] text-ink-400">{g.detail}</p>
+                  <p className="text-[11px] text-ink-700">{item.title}</p>
+                  <p className="text-[9px] leading-relaxed text-ink-400">{item.detail}</p>
                 </div>
-                <Badge tone={g.pass ? 'green' : 'amber'} className="!px-2 !py-0.5 !text-[8.5px]">{g.pass ? '已通过' : '待打磨'}</Badge>
+                {!item.pass && item.tab && (
+                  <Link
+                    href={`/app/works/${work.id}?tab=${item.tab}`}
+                    className="shrink-0 rounded-full bg-white/85 px-2 py-1 text-[8.5px] text-ink-600 hairline hover:bg-white"
+                  >
+                    去处理
+                  </Link>
+                )}
+                <Badge tone={item.pass ? 'green' : 'amber'} className="!px-2 !py-0.5 !text-[8.5px]">{item.pass ? '已通过' : '待处理'}</Badge>
               </div>
             ))}
           </div>

@@ -30,35 +30,70 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const params = await searchParams;
   const db = getDb();
 
+  // 先取作品，再用 4 条按 work_id 聚合的查询补齐计数，避免每部作品 7 个相关子查询
+  const scope = `(w.user_id = ? OR w.id IN (SELECT work_id FROM work_members WHERE user_id = ?)) AND w.status <> 'archived'`;
   const works = db
     .prepare(
-      `SELECT w.*,
-        (SELECT COUNT(*) FROM chapters WHERE work_id = w.id) AS chapter_count,
-        (SELECT COUNT(*) FROM chapters WHERE work_id = w.id AND status = 'final') AS final_count,
-        (SELECT COUNT(*) FROM chapters WHERE work_id = w.id AND (draft <> '' OR final <> '')) AS content_count,
-        (SELECT COALESCE(SUM(word_count), 0) FROM chapters WHERE work_id = w.id) AS written_words,
-        (SELECT COUNT(*) FROM characters WHERE work_id = w.id) AS character_count,
-        (SELECT COUNT(*) FROM world_rules WHERE work_id = w.id) AS rule_count,
-        (SELECT COUNT(*) FROM foreshadowings WHERE work_id = w.id) AS foreshadow_count,
-        (w.user_id = ?) AS is_owner
+      `SELECT w.*, (w.user_id = ?) AS is_owner
        FROM works w
-       WHERE (w.user_id = ? OR w.id IN (SELECT work_id FROM work_members WHERE user_id = ?))
-         AND w.status <> 'archived'
+       WHERE ${scope}
        ORDER BY w.updated_at DESC`
     )
     .all(user.id, user.id, user.id) as any[];
 
+  const agg = (sql: string) =>
+    new Map<number, any>(db.prepare(sql).all(user.id, user.id).map((r: any) => [r.work_id, r]));
+
+  const chapterAgg = agg(
+    `SELECT c.work_id,
+            COUNT(*) AS chapter_count,
+            SUM(CASE WHEN c.status = 'final' THEN 1 ELSE 0 END) AS final_count,
+            SUM(CASE WHEN TRIM(COALESCE(c.draft,'')) <> '' OR TRIM(COALESCE(c.final,'')) <> '' THEN 1 ELSE 0 END) AS content_count,
+            COALESCE(SUM(c.word_count), 0) AS written_words
+     FROM chapters c JOIN works w ON w.id = c.work_id
+     WHERE ${scope}
+     GROUP BY c.work_id`
+  );
+  const characterAgg = agg(
+    `SELECT x.work_id, COUNT(*) AS character_count FROM characters x JOIN works w ON w.id = x.work_id
+     WHERE ${scope} GROUP BY x.work_id`
+  );
+  const ruleAgg = agg(
+    `SELECT x.work_id, COUNT(*) AS rule_count FROM world_rules x JOIN works w ON w.id = x.work_id
+     WHERE ${scope} GROUP BY x.work_id`
+  );
+  const foreshadowAgg = agg(
+    `SELECT x.work_id, COUNT(*) AS foreshadow_count FROM foreshadowings x JOIN works w ON w.id = x.work_id
+     WHERE ${scope} GROUP BY x.work_id`
+  );
+
+  for (const w of works) {
+    const c = chapterAgg.get(w.id);
+    w.chapter_count = c?.chapter_count ?? 0;
+    w.final_count = c?.final_count ?? 0;
+    w.content_count = c?.content_count ?? 0;
+    w.written_words = c?.written_words ?? 0;
+    w.character_count = characterAgg.get(w.id)?.character_count ?? 0;
+    w.rule_count = ruleAgg.get(w.id)?.rule_count ?? 0;
+    w.foreshadow_count = foreshadowAgg.get(w.id)?.foreshadow_count ?? 0;
+  }
+
   const totalWords = works.reduce((sum, w) => sum + Number(w.written_words || 0), 0);
   const totalMemory = works.reduce((sum, w) => sum + Number(w.character_count + w.rule_count + w.foreshadow_count), 0);
   const latest: any = works[0] || null;
-  // 优先指向还没定稿的章节，全部定稿时才回到最后一章
-  const lastChapter: Chapter | null = latest
+  // 优先指向还没定稿的章节，全部定稿时才回到最后一章；只取元数据，不读正文
+  const lastChapter: { id: number; idx: number; title: string; status: string } | null = latest
     ? ((
         db
-          .prepare(`SELECT * FROM chapters WHERE work_id = ? AND status <> 'final' ORDER BY idx LIMIT 1`)
-          .get(latest.id) as Chapter
+          .prepare(`SELECT id, idx, title, status FROM chapters WHERE work_id = ? AND status <> 'final' ORDER BY idx LIMIT 1`)
+          .get(latest.id) as { id: number; idx: number; title: string; status: string }
       ) ??
-        (db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx DESC LIMIT 1`).get(latest.id) as Chapter) ??
+        (db.prepare(`SELECT id, idx, title, status FROM chapters WHERE work_id = ? ORDER BY idx DESC LIMIT 1`).get(latest.id) as {
+          id: number;
+          idx: number;
+          title: string;
+          status: string;
+        }) ??
         null)
     : null;
   const issues = latest ? structuralIssues(latest.id) : [];

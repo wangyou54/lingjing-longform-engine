@@ -1,9 +1,16 @@
 import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { generateChapterContent } from '@/lib/ai/chapter';
+import { generateChapterSegments, generateChapterStream } from '@/lib/ai/chapter';
 
 export const maxDuration = 300;
 
+/**
+ * 整章流式生成。
+ *
+ * 与旧实现的区别：以前是先等上游把整章写完，再把结果切片「假装」流式播出来，
+ * 用户仍要干等 60—150 秒；现在直接转发上游的增量，首字节通常在 1—3 秒内到达。
+ * 事件协议保持不变（status / meta / chunk / done / error），前端无需改动。
+ */
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) {
@@ -17,39 +24,82 @@ export async function POST(req: NextRequest) {
   }
   const chapterId = Number(body.chapterId);
   const modelId = body.modelId ? Number(body.modelId) : null;
+  const segments = body.mode === 'segments';
   if (!chapterId) return Response.json({ ok: false, error: '缺少章节' }, { status: 400 });
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      let closed = false;
       const send = (payload: unknown) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          closed = true;
+        }
       };
+
       try {
         send({ type: 'status', text: '正在按需检索记忆库…' });
-        const result = await generateChapterContent(user, chapterId, modelId);
-        send({
-          type: 'meta',
-          model: result.modelLabel,
-          via: result.via,
-          cost: result.cost,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-          files: result.stats.files,
-          tokens: result.stats.tokens,
-        });
-        send({ type: 'status', text: '正在生成整章正文…' });
-        const content = result.content;
-        const chunks = content.match(/[\s\S]{1,90}/g) || [content];
-        for (const chunk of chunks) {
-          send({ type: 'chunk', text: chunk });
-          await new Promise((r) => setTimeout(r, 22));
+        let announced = false;
+        const pushDelta = (delta: string) => {
+          if (!announced) {
+            announced = true;
+            send({ type: 'status', text: '正在生成整章正文…' });
+          }
+          send({ type: 'chunk', text: delta });
+        };
+
+        if (segments) {
+          const result = await generateChapterSegments(
+            user,
+            chapterId,
+            modelId,
+            pushDelta,
+            (text) => send({ type: 'status', text })
+          );
+          send({
+            type: 'meta',
+            model: result.modelLabel,
+            cost: result.cost,
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+            files: result.stats.files,
+            tokens: result.stats.tokens,
+            words: result.words,
+            segments: result.segments,
+          });
+        } else {
+          const result = await generateChapterStream(
+            user,
+            chapterId,
+            modelId,
+            pushDelta,
+            (info) => send({ type: 'status', text: `使用模型 ${info.model} 正在生成…` })
+          );
+          send({
+            type: 'meta',
+            model: result.modelLabel,
+            via: result.via,
+            cost: result.cost,
+            inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens,
+            files: result.stats.files,
+            tokens: result.stats.tokens,
+            words: result.words,
+          });
         }
         send({ type: 'done' });
       } catch (e) {
         send({ type: 'error', message: e instanceof Error ? e.message : '生成失败' });
       } finally {
-        controller.close();
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // 客户端已断开时 close 会抛错，忽略
+        }
       }
     },
   });
