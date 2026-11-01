@@ -56,7 +56,7 @@ const RESULT_TITLE: Record<string, string> = {
 };
 
 export default function CoWriteTab({ data }: { data: WorkspaceData }) {
-  const { work, chapters } = data;
+  const { work, chapters, skills: mountedSkillKeys, skillsPool } = data;
   const editable = chapters.filter((c) => c.status !== 'final');
   const [chapterId, setChapterId] = useState<number>(editable[0]?.id ?? chapters[0]?.id ?? 0);
   const chapter = chapters.find((c) => c.id === chapterId);
@@ -66,6 +66,8 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
   const [dirty, setDirty] = useState(false);
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const [instruction, setInstruction] = useState('');
+  // 本次辅助使用的技能包：默认沿用作品挂载的，可临时增减
+  const [selectedSkills, setSelectedSkills] = useState<string[]>(mountedSkillKeys ?? []);
   const [result, setResult] = useState<AssistResultState>(null);
   const [pending, start] = useTransition();
   const { toast } = useToast();
@@ -126,7 +128,7 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
         toast('先在正文里选中要润色的段落', 'error');
         return;
       }
-      const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null, instruction);
+      const res = await assistWriteAction(work.id, chapterId, mode, content, needSelection ? selection : null, instruction, selectedSkills);
       if (!res.ok) {
         toast(res.error || '辅助失败', 'error');
         return;
@@ -239,6 +241,37 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
             placeholder="续写意图（仅「按意图续写」用）：例如让主角第一次主动撒谎"
             className="field mb-2 !text-[10.5px]"
           />
+          {skillsPool.length > 0 && (
+            <div className="mb-2 rounded-lg bg-ink-900/[0.03] px-2 py-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] text-ink-500">本次使用的技能包</span>
+                <span className="num text-[8px] text-ink-400">
+                  {selectedSkills.length}/{skillsPool.length}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {skillsPool.map((s) => {
+                  const on = selectedSkills.includes(s.key);
+                  return (
+                    <button
+                      key={s.key}
+                      onClick={() =>
+                        setSelectedSkills((prev) => (prev.includes(s.key) ? prev.filter((k) => k !== s.key) : [...prev, s.key]))
+                      }
+                      title={s.description}
+                      className={cn(
+                        'rounded-full px-1.5 py-0.5 text-[8px] transition hairline',
+                        on ? 'bg-ink-900 text-white' : 'bg-white/70 text-ink-500 hover:bg-white'
+                      )}
+                    >
+                      {on ? '✓ ' : ''}
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="space-y-2">
             {MODES.map((m) => (
               <button

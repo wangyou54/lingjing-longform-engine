@@ -23,6 +23,22 @@ export function pickModel(lockedModel?: string | null): ModelConfig | undefined 
   return models.find((m) => m.is_default === 1) ?? models[0];
 }
 
+/** 图像模型：封面生成用，与对话模型分开配置（kind = 'image'） */
+export function getImageModels(): ModelConfig[] {
+  return getDb()
+    .prepare(`SELECT * FROM models WHERE enabled = 1 AND kind = 'image' ORDER BY is_default DESC, id ASC`)
+    .all() as ModelConfig[];
+}
+
+export function pickImageModel(modelId?: number | null): ModelConfig | undefined {
+  const list = getImageModels();
+  if (modelId) {
+    const hit = list.find((m) => m.id === modelId);
+    if (hit) return hit;
+  }
+  return list.find((m) => m.is_default === 1) ?? list[0];
+}
+
 export function getPlanDiscount(plan: User['plan']): number {
   return plan === 'svip' ? 0.7 : plan === 'vip' ? 0.9 : 1;
 }

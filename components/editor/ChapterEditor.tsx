@@ -91,6 +91,9 @@ interface EditorProps {
   versions: { id: number; label: string; created_at: string; preview: string }[];
   comments: CommentWithUser[];
   models: any[];
+  /** 可用技能包与作品已挂载的（生成时可临时增减） */
+  skillsPool?: { key: string; name: string; description: string }[];
+  mountedSkills?: string[];
   tasks: { write: any; summarize: any; polish: any };
   defaultModelId: number | null;
   estimate: number;
@@ -130,7 +133,7 @@ function initSummary(summary: EditorProps['summary'], chapter: Chapter): Summary
 }
 
 export default function ChapterEditor(props: EditorProps) {
-  const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, tasks, user, characters, readOnly, canDelete } = props;
+  const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, skillsPool = [], mountedSkills = [], tasks, user, characters, readOnly, canDelete } = props;
   // 已定稿章节展示定稿文本；草稿态展示当前草稿，避免重载后回到旧的定稿
   const initialContent = (chapter.status === 'final' ? chapter.final || chapter.draft : chapter.draft || chapter.final) || '';
   const [content, setContent] = useState(initialContent);
@@ -184,6 +187,10 @@ export default function ChapterEditor(props: EditorProps) {
   const generatingRef = useRef(false);
   // 流式中断：用户点停止或离开页面时中止请求，服务端据此退回本次积分
   const abortRef = useRef<AbortController | null>(null);
+  // 本次生成使用的技能包：默认沿用作品挂载的，页面上可临时增减（不改作品设置）
+  const [selectedSkills, setSelectedSkills] = useState<string[]>(mountedSkills);
+  const toggleSkill = (key: string) =>
+    setSelectedSkills((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
   // 阅读排版偏好保存在本机，换章/刷新后保持
   useEffect(() => {
@@ -349,7 +356,7 @@ export default function ChapterEditor(props: EditorProps) {
       const res = await fetch('/api/generate/chapter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chapterId: chapter.id, modelId, mode }),
+        body: JSON.stringify({ chapterId: chapter.id, modelId, mode, skills: selectedSkills }),
         signal: abortRef.current.signal,
       });
       if (!res.ok || !res.body) {
@@ -1165,6 +1172,38 @@ export default function ChapterEditor(props: EditorProps) {
               >
                 <Layers size={12} /> 分段生成（防截断）
               </button>
+              {skillsPool.length > 0 && (
+                <div className="rounded-xl bg-white/55 px-2.5 py-2 hairline">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] text-ink-500">本次使用的技能包</span>
+                    <span className="num text-[8.5px] text-ink-400">
+                      {selectedSkills.length}/{skillsPool.length}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {skillsPool.map((s) => {
+                      const on = selectedSkills.includes(s.key);
+                      return (
+                        <button
+                          key={s.key}
+                          onClick={() => toggleSkill(s.key)}
+                          title={s.description}
+                          className={cn(
+                            'rounded-full px-2 py-1 text-[8.5px] transition hairline',
+                            on ? 'bg-ink-900 text-white' : 'bg-white/70 text-ink-500 hover:bg-white'
+                          )}
+                        >
+                          {on ? '✓ ' : ''}
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-[8px] leading-relaxed text-ink-400">
+                    默认带入作品已挂载的技能，这里可临时增减，不改动作品设置。
+                  </p>
+                </div>
+              )}
               <p className="text-center text-[8.5px] text-ink-400">⌘/Ctrl + Enter · 生成写入草稿；已定稿章节会先存档定稿版本</p>
             </div>
           </Card>

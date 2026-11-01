@@ -5,6 +5,7 @@ import { buildMemoryBundle, buildChapterPrompt, memoryStats } from '@/lib/memory
 import { getTaskPrice, pickModel } from '@/lib/billing';
 import { estimateCost } from '@/lib/pricing';
 import { parseJSON } from '@/lib/utils';
+import { listSkills } from '@/lib/skills';
 import ChapterEditor from '@/components/editor/ChapterEditor';
 import type { Chapter, Volume, Work } from '@/lib/types';
 
@@ -57,6 +58,11 @@ export default async function ChapterEditorPage({
   const next = chapters.find((c) => c.idx === chapter.idx + 1);
   const characters = bundle.characters.map((c) => ({ name: c.name, profile: c.profile, tier: c.tier, current_state: c.current_state }));
   const readOnly = workRoleFor(work.id, user) === 'viewer';
+  // 生成时可选技能：默认勾选作品已挂载的，可临时增减
+  const skillsPool = listSkills().map((s) => ({ key: s.key, name: s.name, description: s.description }));
+  const mountedSkills = (
+    db.prepare(`SELECT skill_key FROM work_skills WHERE work_id = ? ORDER BY id`).all(work.id) as { skill_key: string }[]
+  ).map((r) => r.skill_key);
 
   return (
     <ChapterEditor
@@ -85,6 +91,8 @@ export default async function ChapterEditorPage({
       versions={versions}
       comments={comments}
       models={models}
+      skillsPool={skillsPool}
+      mountedSkills={mountedSkills}
       tasks={{ write: writeTask, summarize: summarizeTask, polish: polishTask }}
       defaultModelId={defaultModel?.id ?? null}
       estimate={estimate}

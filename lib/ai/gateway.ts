@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { getDb } from '../db';
-import { debitUser, getModels, getPlanDiscount, getTaskPrice, pickModel, refundUser } from '../billing';
+import { debitUser, getModels, getPlanDiscount, getTaskPrice, pickImageModel, pickModel, refundUser } from '../billing';
 import { estimateCost, estimateTokens, round1 } from '../pricing';
 import type { ModelConfig, User } from '../types';
 
@@ -699,4 +699,113 @@ export async function generateStream(
     quotaUsed: charged.quotaUsed,
     pointsUsed: charged.pointsUsed,
   };
+}
+
+export interface ImageResult {
+  buffer: Buffer;
+  mime: string;
+  cost: number;
+  model: string;
+}
+
+const IMAGE_TIMEOUT_MS = 180000;
+
+/**
+ * 图像生成（封面用）。
+ *
+ * 与对话链路分开的原因：
+ * - 走的是 `images/generations` 而不是 `chat/completions`；
+ * - 按「次」计费，不按 token；
+ * - 模型来源是 kind='image' 的那一份配置，跟正文模型互不干扰。
+ *
+ * 计费沿用同一套：先预扣，失败全额退。
+ */
+export async function generateImage(
+  user: User,
+  opts: {
+    prompt: string;
+    size?: string;
+    modelId?: number | null;
+    taskKey?: string;
+    workId?: number | null;
+    module?: string;
+    note?: string;
+  }
+): Promise<ImageResult> {
+  const db = getDb();
+  const taskKey = opts.taskKey ?? 'cover_image';
+  const task = getTaskPrice(taskKey);
+  const model = pickImageModel(opts.modelId);
+  if (!model) {
+    throw new AIError('还没有配置图像模型。请到运营后台新增一个模型，并把类型设为「图像」', 'NO_IMAGE_MODEL');
+  }
+  const creds = resolveCredentials(model);
+  if (!creds.keys.length) throw new AIError(`图像模型「${model.label}」还没有配置 API Key`, 'NO_KEY');
+  if (!creds.base) throw new AIError('图像模型没有配置服务地址（API Base）', 'NO_BASE');
+
+  const estimate = task ? round1(task.points * getPlanDiscount(user.plan)) : 0;
+  let charged = { quotaUsed: 0, pointsUsed: 0 };
+
+  if (estimate > 0 && user.role !== 'admin') {
+    const balance = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(user.id) as
+      | { points: number; quota_points: number }
+      | undefined;
+    if (!balance || balance.points + balance.quota_points < estimate) {
+      throw new AIError(`积分不足。封面生成需要 ${estimate} 积分。`, 'INSUFFICIENT');
+    }
+    charged = debitUser(user, estimate, `${task!.name} · ${model.label}`);
+  }
+
+  const logUsage = (status: string, note: string) =>
+    db
+      .prepare(
+        `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, tier, input_tokens, output_tokens, points, status, cache_hit, note)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?)`
+      )
+      .run(user.id, opts.workId ?? null, opts.module ?? '封面', taskKey, model.label, model.tier, status === 'success' ? estimate : 0, status, note.slice(0, 200));
+
+  let buffer: Buffer | null = null;
+  let mime = 'image/png';
+
+  try {
+    const res = await fetch(`${creds.base}/images/generations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` },
+      signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS),
+      body: JSON.stringify({
+        model: model.model_id,
+        prompt: opts.prompt,
+        n: 1,
+        size: opts.size ?? '1024x1536',
+        response_format: 'b64_json',
+      }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw httpError(res.status, text);
+    }
+    const data: any = await res.json();
+    const item = data?.data?.[0];
+    if (typeof item?.b64_json === 'string' && item.b64_json) {
+      buffer = Buffer.from(item.b64_json, 'base64');
+    } else if (typeof item?.url === 'string' && item.url) {
+      // 部分厂商只回 URL，这里下载下来统一存本地，避免外链过期
+      const img = await fetch(item.url, { signal: AbortSignal.timeout(60000) });
+      if (!img.ok) throw new AIError('图片下载失败，请重试', 'BAD_RESPONSE');
+      buffer = Buffer.from(await img.arrayBuffer());
+      mime = img.headers.get('content-type') || 'image/png';
+    }
+    if (!buffer || buffer.length < 800) {
+      throw new AIError('模型没有返回有效图片，请换一个图像模型或调整描述后重试', 'EMPTY_RESPONSE');
+    }
+
+    logUsage('success', opts.note ?? '封面生成');
+    return { buffer, mime, cost: estimate, model: model.label };
+  } catch (err) {
+    if (charged.quotaUsed || charged.pointsUsed) {
+      refundUser(user.id, charged.quotaUsed, charged.pointsUsed, '封面生成失败 · 自动退还');
+    }
+    logUsage('failed', err instanceof Error ? err.message : '封面生成失败');
+    throw err instanceof AIError ? err : new AIError(err instanceof Error ? err.message : '封面生成失败', 'PROVIDER_ERROR');
+  }
 }

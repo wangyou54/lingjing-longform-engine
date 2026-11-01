@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/lib/utils';
 
-const EMPTY = { provider: 'deepseek', model_id: '', label: '', input_rate: 1, output_rate: 2, per1000: 5, api_base: '', api_key: '', enabled: 1, is_default: 0, whitelist_only: 0, notes: '' };
+const EMPTY = { provider: 'deepseek', model_id: '', label: '', input_rate: 1, output_rate: 2, per1000: 5, api_base: '', api_key: '', enabled: 1, is_default: 0, whitelist_only: 0, notes: '', kind: 'chat' };
 
 const PROVIDERS = ['deepseek', 'openai', 'qwen', 'gemini', 'anthropic'];
 
@@ -65,6 +65,7 @@ export function ModelManager({ models }: { models: any[] }) {
           input_rate: Number(form.input_rate),
           output_rate: Number(form.output_rate),
           per1000: Number(form.per1000),
+          kind: form.kind,
         });
         if (!res.ok) return toast(res.error || '添加失败', 'error');
         toast('模型已添加', 'success');
@@ -81,6 +82,7 @@ export function ModelManager({ models }: { models: any[] }) {
           whitelist_only: form.whitelist_only ? 1 : 0,
           api_base: form.api_base || null,
           api_key: form.api_key || null,
+          kind: form.kind,
         });
         if (!res.ok) return toast(res.error || '保存失败', 'error');
         toast('模型配置已保存', 'success');
@@ -235,6 +237,17 @@ export function ModelManager({ models }: { models: any[] }) {
               <select className="field" value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })}>
                 {PROVIDERS.map((p) => <option key={p}>{p}</option>)}
               </select>
+            </div>
+            <div>
+              <label className="label">模型类型</label>
+              <select className="field" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
+                <option value="chat">对话（写正文、大纲、辅助）</option>
+                <option value="image">图像（生成封面）</option>
+              </select>
+              <p className="mt-1 text-[9px] leading-relaxed text-ink-400">
+                图像模型走 images/generations，按次计费；填 <code className="font-mono">gpt-image-1</code> 或{' '}
+                <code className="font-mono">dall-e-3</code> 这类模型 ID。
+              </p>
             </div>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">

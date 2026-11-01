@@ -7,12 +7,12 @@ import { countWords, extractJSON, parseJSON } from '../utils';
 import { consistencyPrompt, polishPrompt, summaryPrompt, toolPrompt } from '../prompts';
 import type { ConsistencyIssue } from '../checks';
 
-export async function generateChapterContent(user: User, chapterId: number, modelId?: number | null) {
+export async function generateChapterContent(user: User, chapterId: number, modelId?: number | null, skillKeys?: string[]) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
-  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
   const { prompt, blocks } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
   const result: GenerateResult = await generate({
@@ -98,13 +98,14 @@ export async function generateChapterStream(
   modelId: number | null | undefined,
   onDelta: (delta: string) => void,
   onModel?: (info: { model: string; modelId: number }) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  skillKeys?: string[]
 ) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
-  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
   const { prompt, blocks } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
 
@@ -163,14 +164,15 @@ export async function generateChapterSegments(
   modelId: number | null | undefined,
   onDelta: (delta: string) => void,
   onStatus?: (text: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  skillKeys?: string[]
 ) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
 
-  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
+  const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
   const { prompt: basePrompt } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
 

@@ -43,7 +43,8 @@ export async function runAssist(
   mode: AssistMode,
   content: string,
   selection?: { start: number; end: number } | null,
-  instruction?: string
+  instruction?: string,
+  skillKeys?: string[]
 ): Promise<AssistResult> {
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -57,7 +58,7 @@ export async function runAssist(
     return { items: fiveStandardCheck(work, chapter, text) };
   }
 
-  const bundle = buildMemoryBundle(workId, chapterId);
+  const bundle = buildMemoryBundle(workId, chapterId, skillKeys);
   const blocks = assembleChapterBlocks(bundle);
   const context = contextBlock(work, chapter, blocks);
   const text = content.trim();

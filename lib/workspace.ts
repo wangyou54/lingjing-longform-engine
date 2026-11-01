@@ -125,6 +125,7 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   write: ['preview'],
   chat: ['preview', 'chat'],
   team: ['preview', 'skillspool'],
+  cowrite: ['preview', 'skillspool'],
   toolbox: ['usage'],
 };
 

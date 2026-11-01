@@ -25,7 +25,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (!user) redirect('/login');
   const works = getDb()
     .prepare(
-      `SELECT id, title, genre, cover_style FROM works
+      `SELECT id, title, genre, cover_style, cover_url FROM works
        WHERE (user_id = ? OR id IN (SELECT work_id FROM work_members WHERE user_id = ?))
          AND status <> 'archived'
        ORDER BY updated_at DESC`

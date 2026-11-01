@@ -45,15 +45,16 @@ export async function adminCreateModel(data: {
   input_rate: number;
   output_rate: number;
   per1000: number;
+  kind?: string;
 }) {
   try {
     const a = await admin();
     if (!data.label || !data.model_id) return { ok: false, error: '请填写模型名称与模型 ID' };
     const db = getDb();
     db.prepare(
-      `INSERT INTO models (tier, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 0, '运营手动接入')`
-    ).run(UNIFIED_TIER, data.provider, data.model_id, data.label, data.input_rate, data.output_rate, data.per1000);
+      `INSERT INTO models (tier, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes, kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, 0, '运营手动接入', ?)`
+    ).run(UNIFIED_TIER, data.provider, data.model_id, data.label, data.input_rate, data.output_rate, data.per1000, data.kind === 'image' ? 'image' : 'chat');
     db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '新增模型', ?)`).run(
       a.id,
       `${data.provider} · ${data.label} · ${data.model_id}`

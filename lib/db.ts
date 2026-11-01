@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS works (
   pov TEXT NOT NULL DEFAULT '第三人称限知',
   tone TEXT NOT NULL DEFAULT '冷峻克制',
   cover_style TEXT NOT NULL DEFAULT 'mist',
+  cover_url TEXT,
   locked_model TEXT,
   status TEXT NOT NULL DEFAULT 'writing',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
@@ -498,6 +499,10 @@ function migrate(db: Database.Database) {
   // 旧库补列：新手引导完成标记、全书目标字数
   ensureColumn(db, 'users', 'onboarding_done', 'onboarding_done INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'works', 'total_words', 'total_words INTEGER NOT NULL DEFAULT 300000');
+  // 封面图：AI 生成或本地上传后存相对路径，空则由 CSS 主题封面兜底
+  ensureColumn(db, 'works', 'cover_url', 'cover_url TEXT');
+  // 模型区分对话与图像，封面生成要用图像模型
+  ensureColumn(db, 'models', 'kind', "kind TEXT NOT NULL DEFAULT 'chat'");
   // 辅助写作的低价任务：按段计费，不走整章一口价
   db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled) VALUES
     ('assist_continue', '辅助续写一段', 25, 'task', 1),
@@ -518,6 +523,8 @@ function migrate(db: Database.Database) {
     ('assist_rewrite', '段落改写', 15, 'task', 1),
     ('assist_from', '按意图续写', 25, 'task', 1),
     ('recap_generate', '生成前情提要', 30, 'task', 1),
+    ('cover_prompt', '生成封面画面描述', 20, 'task', 1),
+    ('cover_image', '生成封面图', 80, 'task', 1),
     ('write_chapter_seg', '分段生成长章 · 每段', 40, 'task', 1);`);
   // 分段生成原先按 token 计费，实测一章只要约 9 积分，与整章固定价 150 差 16 倍会被当漏洞用。
   // 改为按段固定价，并把老库里已写入的 token 记录纠正过来。

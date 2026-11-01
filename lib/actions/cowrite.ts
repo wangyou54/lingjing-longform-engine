@@ -24,7 +24,8 @@ export async function assistWriteAction(
   mode: AssistMode,
   content: string,
   selection?: { start: number; end: number } | null,
-  instruction?: string
+  instruction?: string,
+  skillKeys?: string[]
 ) {
   try {
     const u = await getCurrentUser();
@@ -33,7 +34,7 @@ export async function assistWriteAction(
     const role = workRoleFor(workId, u);
     if (!role) throw new Error('无权访问该作品');
     if (role === 'viewer') throw new Error('只读成员不能使用辅助写作');
-    const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction);
+    const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction, skillKeys);
     return { ok: true, ...res };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '辅助失败' };

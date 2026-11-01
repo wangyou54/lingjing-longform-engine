@@ -16,6 +16,7 @@ import {
   Package,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
+import { WorkCover } from '@/components/ui/WorkCover';
 import { cn, coverStyle } from '@/lib/utils';
 import { logoutAction } from '@/lib/actions/auth';
 
@@ -24,6 +25,7 @@ interface SideWork {
   title: string;
   genre: string;
   cover_style: string;
+  cover_url?: string | null;
 }
 
 export function SideNav({
@@ -88,12 +90,14 @@ export function SideNav({
                 pathname.startsWith(`/app/works/${w.id}`) ? 'bg-white/75 shadow-sm' : 'hover:bg-white/55'
               )}
             >
-              <span
+              <WorkCover
+                coverUrl={w.cover_url}
+                title={w.title}
                 className="flex h-8 w-6 shrink-0 items-end justify-center rounded-[4px] pb-0.5 text-[7px]"
                 style={{ background: `linear-gradient(150deg, ${c.from}, ${c.to})`, color: c.ink }}
               >
                 <span className="opacity-80">{w.title.slice(0, 2)}</span>
-              </span>
+              </WorkCover>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12.5px] font-medium text-ink-700">{w.title}</span>
                 <span className="mt-0.5 block truncate text-[10px] text-ink-400">{w.genre}</span>

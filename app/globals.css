@@ -239,3 +239,38 @@ input[type='range'] {
     }
   }
 }
+
+/* ── 全站下拉栏统一美化 ───────────────────────────────
+   原生 select 的箭头在 Chrome / Edge / Safari 上长得都不一样，
+   有的还贴边、压字。这里统一去掉原生箭头，换成内联 SVG，
+   并给右侧留出安全距离。用 select.field 提升特异性，
+   才能盖住 .field 里的 px-3.5（否则箭头会压住文字）。 */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239897a0' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 12px 12px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+select.field,
+select.field-area {
+  padding-right: 2.1rem;
+}
+select:hover:not(:disabled) {
+  border-color: rgba(23, 23, 28, 0.2);
+}
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* 展开后的选项面板由系统绘制，只能约束底色与字色，避免暗色环境下白底白字 */
+select option {
+  background-color: #ffffff;
+  color: #17171c;
+}
+select option:disabled {
+  color: #c2c1c7;
+}

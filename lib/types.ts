@@ -29,6 +29,7 @@ export interface Work {
   pov: string;
   tone: string;
   cover_style: string;
+  cover_url?: string | null;
   locked_model: string | null;
   status: string;
   created_at: string;

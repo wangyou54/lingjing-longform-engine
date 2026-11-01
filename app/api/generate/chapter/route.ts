@@ -25,6 +25,8 @@ export async function POST(req: NextRequest) {
   const chapterId = Number(body.chapterId);
   const modelId = body.modelId ? Number(body.modelId) : null;
   const segments = body.mode === 'segments';
+  // 本次生成临时选择的技能包；不传则沿用作品挂载的
+  const skillKeys = Array.isArray(body.skills) ? body.skills.map(String).slice(0, 8) : undefined;
   if (!chapterId) return Response.json({ ok: false, error: '缺少章节' }, { status: 400 });
 
   const encoder = new TextEncoder();
@@ -58,7 +60,8 @@ export async function POST(req: NextRequest) {
             modelId,
             pushDelta,
             (text) => send({ type: 'status', text }),
-            req.signal
+            req.signal,
+            skillKeys
           );
           send({
             type: 'meta',
@@ -80,7 +83,8 @@ export async function POST(req: NextRequest) {
             modelId,
             pushDelta,
             (info) => send({ type: 'status', text: `使用模型 ${info.model} 正在生成…` }),
-            req.signal
+            req.signal,
+            skillKeys
           );
           send({
             type: 'meta',

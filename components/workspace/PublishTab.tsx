@@ -27,6 +27,7 @@ import { resolveBookPlan, wordLabel } from '@/lib/plan';
 import { updateWork } from '@/lib/actions/work';
 import { deleteFeedback, importFeedback } from '@/lib/actions/feedback';
 import { Badge, Card, SectionHeading, Progress } from '@/components/ui/primitives';
+import CoverManager from '@/components/workspace/CoverManager';
 import { useToast } from '@/components/ui/Toast';
 import { cn, countWords, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
@@ -442,21 +443,11 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
 
       <aside className="space-y-4">
         <Card className="!p-4">
-          <div className="relative mx-auto aspect-[3/4.2] w-[190px] overflow-hidden rounded-[7px] shadow-lift" style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}>
-            <div className="absolute inset-0 opacity-25 grain" />
-            <div className="flex h-full flex-col justify-between p-5">
-              <p className="text-[7px] uppercase tracking-[0.22em]" style={{ color: c.ink, opacity: 0.55 }}>{work.genre}</p>
-              <div>
-                <p className="font-serif text-[27px] font-light leading-[1.35] tracking-[0.07em]" style={{ color: c.ink }}>{form.title}</p>
-                <div className="mt-3 h-[2px] w-9" style={{ background: c.accent }} />
-              </div>
-              <p className="text-[8px]" style={{ color: c.ink, opacity: 0.55 }}>{work.platform}</p>
-            </div>
-          </div>
-          <div className="mt-3 flex items-center justify-between text-[9px] text-ink-400">
-            <span>封面为排版资产</span>
-            <Link href={`/app/works/${work.id}?tab=toolbox&tool=cover`} className="hover:text-ink-800">生成候选 <ArrowRight size={9} className="inline" /></Link>
-          </div>
+          <SectionHeading title="作品封面" desc="AI 生成或本地上传，比例 2:3。" />
+          <CoverManager
+            work={{ id: work.id, title: form.title || work.title, genre: work.genre, cover_style: form.cover_style, cover_url: work.cover_url }}
+            canEdit={canManage}
+          />
         </Card>
 
         <Card>

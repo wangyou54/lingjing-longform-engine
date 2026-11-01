@@ -59,7 +59,7 @@ export function loadWork(workId: number): Work | null {
   return (getDb().prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work) ?? null;
 }
 
-export function buildMemoryBundle(workId: number, chapterId?: number | null): MemoryBundle {
+export function buildMemoryBundle(workId: number, chapterId?: number | null, skillOverride?: string[]): MemoryBundle {
   const db = getDb();
   const work = loadWork(workId);
   if (!work) throw new Error('作品不存在');
@@ -83,9 +83,12 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null): Me
     .prepare(`SELECT * FROM foreshadowings WHERE work_id = ? ORDER BY due_chapter`)
     .all(workId) as Foreshadowing[];
   const style = (db.prepare(`SELECT * FROM style_samples WHERE work_id = ? ORDER BY id LIMIT 1`).get(workId) as StyleSample) ?? null;
-  const skills = (db.prepare(`SELECT skill_key FROM work_skills WHERE work_id = ? ORDER BY id`).all(workId) as { skill_key: string }[]).map(
-    (s) => s.skill_key
-  );
+  // skillOverride 用于「本次生成临时选择技能」：传了就用传入的，不传沿用作品挂载的
+  const skills =
+    skillOverride ??
+    (db.prepare(`SELECT skill_key FROM work_skills WHERE work_id = ? ORDER BY id`).all(workId) as { skill_key: string }[]).map(
+      (s) => s.skill_key
+    );
   const volume = chapter
     ? ((db.prepare(`SELECT * FROM volumes WHERE id = ?`).get(chapter.volume_id) as Volume) ?? null)
     : null;
