@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useMemo, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -146,10 +147,17 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
               desc="整卷正文连同五类记忆文件全量喂入，按六项清单输出疑似问题，标注出处章节与原文片段。"
               action={
                 <div className="flex items-center gap-2">
-                  <select className="field !w-auto !py-1.5 !text-[11px]" value={volumeId ?? ''} onChange={(e) => setVolumeId(e.target.value ? Number(e.target.value) : null)}>
-                    {volumes.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
-                    <option value="">全书</option>
-                  </select>
+                  <Select
+                    className="!w-auto !py-1.5 !text-[11px]"
+                    value={volumeId ? String(volumeId) : ''}
+                    onChange={(v) => setVolumeId(v ? Number(v) : null)}
+                    menuWidth={200}
+                    ariaLabel="审查范围"
+                    options={[
+                      ...volumes.map((v) => ({ value: String(v.id), label: v.title })),
+                      { value: '', label: '全书' },
+                    ]}
+                  />
                   <button onClick={runCheck} disabled={pending} className="btn-primary !py-2 !text-[11.5px]">
                     {pending ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} 开始审查
                   </button>

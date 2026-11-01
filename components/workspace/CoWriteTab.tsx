@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useCallback, useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -177,18 +178,18 @@ export default function CoWriteTab({ data }: { data: WorkspaceData }) {
       <Card className="!p-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.06] px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <select
-              className="field !w-auto !py-1.5 !text-[11px]"
-              value={chapterId}
-              onChange={(e) => switchChapter(Number(e.target.value))}
+            <Select
+              className="!w-auto !py-1.5 !text-[11px]"
+              value={String(chapterId)}
+              onChange={(v) => switchChapter(Number(v))}
               disabled={pending}
-            >
-              {chapters.map((c) => (
-                <option key={c.id} value={c.id}>
-                  第 {c.idx} 章 · {c.title}{c.status === 'final' ? '（已定稿）' : ''}
-                </option>
-              ))}
-            </select>
+              menuWidth={250}
+              ariaLabel="选择章节"
+              options={chapters.map((c) => ({
+                value: String(c.id),
+                label: `第 ${c.idx} 章 · ${c.title}${c.status === 'final' ? '（已定稿）' : ''}`,
+              }))}
+            />
             <Badge tone={chapter?.status === 'final' ? 'green' : 'amber'} className="!px-2 !py-0.5 !text-[8.5px]">
               {chapter?.status === 'final' ? '定稿只读' : '草稿'}
             </Badge>

@@ -37,6 +37,7 @@ import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
+import { Select } from '@/components/ui/Select';
 
 interface ToolDef {
   key: string;
@@ -198,22 +199,28 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
           action={<Badge tone="default">复用记忆库</Badge>}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <Select
             value={recapScope}
-            onChange={(e) => setRecapScope(e.target.value as 'recent' | 'all')}
-            className="field !w-auto !text-[11px]"
-          >
-            <option value="recent">最近 12 章</option>
-            <option value="all">全书</option>
-          </select>
-          <select
+            onChange={(v) => setRecapScope(v as 'recent' | 'all')}
+            className="!w-auto !text-[11px]"
+            menuWidth={150}
+            ariaLabel="提要范围"
+            options={[
+              { value: 'recent', label: '最近 12 章' },
+              { value: 'all', label: '全书' },
+            ]}
+          />
+          <Select
             value={recapVoice}
-            onChange={(e) => setRecapVoice(e.target.value as 'author' | 'reader')}
-            className="field !w-auto !text-[11px]"
-          >
-            <option value="author">作者视角（我写到哪了）</option>
-            <option value="reader">读者视角（可直接发平台）</option>
-          </select>
+            onChange={(v) => setRecapVoice(v as 'author' | 'reader')}
+            className="!w-auto !text-[11px]"
+            menuWidth={230}
+            ariaLabel="提要视角"
+            options={[
+              { value: 'author', label: '作者视角（我写到哪了）' },
+              { value: 'reader', label: '读者视角（可直接发平台）' },
+            ]}
+          />
           <button onClick={makeRecap} disabled={pending} className="btn-primary !py-2 !text-[11.5px]">
             {pending ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 生成提要
           </button>
@@ -259,32 +266,31 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
         width="max-w-5xl"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={compareChapter}
-            onChange={(e) => setCompareChapter(Number(e.target.value))}
-            className="field !w-auto !text-[11px]"
-          >
-            {data.chapters.map((c) => (
-              <option key={c.id} value={c.id}>
-                第 {c.idx} 章 · {c.title}
-              </option>
-            ))}
-          </select>
-          <select value={modelA} onChange={(e) => setModelA(Number(e.target.value))} className="field !w-auto !text-[11px]">
-            {data.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+          <Select
+            value={String(compareChapter)}
+            onChange={(v) => setCompareChapter(Number(v))}
+            className="!w-auto !text-[11px]"
+            menuWidth={240}
+            ariaLabel="对比章节"
+            options={data.chapters.map((c) => ({ value: String(c.id), label: `第 ${c.idx} 章 · ${c.title}` }))}
+          />
+          <Select
+            value={String(modelA)}
+            onChange={(v) => setModelA(Number(v))}
+            className="!w-auto !text-[11px]"
+            menuWidth={200}
+            ariaLabel="模型 A"
+            options={data.models.map((m) => ({ value: String(m.id), label: m.label }))}
+          />
           <span className="text-[10px] text-ink-400">VS</span>
-          <select value={modelB} onChange={(e) => setModelB(Number(e.target.value))} className="field !w-auto !text-[11px]">
-            {data.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+          <Select
+            value={String(modelB)}
+            onChange={(v) => setModelB(Number(v))}
+            className="!w-auto !text-[11px]"
+            menuWidth={200}
+            ariaLabel="模型 B"
+            options={data.models.map((m) => ({ value: String(m.id), label: m.label }))}
+          />
           <button onClick={runCompare} disabled={compareBusy} className="btn-primary !py-2 !text-[11.5px]">
             {compareBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 生成两版
           </button>
@@ -475,9 +481,11 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
             {active.key === 'names' && (
               <div>
                 <label className="label">生成类别</label>
-                <select className="field" value={nameKind} onChange={(e) => setNameKind(e.target.value)}>
-                  {['人名', '地名', '势力名', '物品名'].map((k) => <option key={k}>{k}</option>)}
-                </select>
+                <Select
+                  value={nameKind}
+                  onChange={setNameKind}
+                  options={['人名', '地名', '势力名', '物品名'].map((v) => ({ value: v, label: v }))}
+                />
               </div>
             )}
             <div>

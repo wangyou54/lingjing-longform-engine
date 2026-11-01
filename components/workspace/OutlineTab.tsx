@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -917,21 +918,27 @@ function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: C
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="label">任务类型</label>
-              <select className="field" value={local.task_type} onChange={(e) => setLocal({ ...local, task_type: e.target.value as any })}>
-                {TASK_TYPES.map((t) => <option key={t}>{t}</option>)}
-              </select>
+              <Select
+                value={local.task_type}
+                onChange={(v) => setLocal({ ...local, task_type: v as any })}
+                options={TASK_TYPES.map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">节奏标签</label>
-              <select className="field" value={local.rhythm} onChange={(e) => setLocal({ ...local, rhythm: e.target.value as any })}>
-                {RHYTHMS.map((t) => <option key={t}>{t}</option>)}
-              </select>
+              <Select
+                value={local.rhythm}
+                onChange={(v) => setLocal({ ...local, rhythm: v as any })}
+                options={RHYTHMS.map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">钩子类型</label>
-              <select className="field" value={local.hook_type} onChange={(e) => setLocal({ ...local, hook_type: e.target.value as any })}>
-                {HOOKS.map((t) => <option key={t}>{t}</option>)}
-              </select>
+              <Select
+                value={local.hook_type}
+                onChange={(v) => setLocal({ ...local, hook_type: v as any })}
+                options={HOOKS.map((v) => ({ value: v, label: v }))}
+              />
             </div>
           </div>
           <div>

@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Save, LockKeyhole } from 'lucide-react';
@@ -63,15 +64,21 @@ export function ModelLockList({
             <LockKeyhole size={13} className="text-ink-400" />
             <span className="truncate text-[12px] font-medium text-ink-700">{w.title}</span>
           </div>
-          <select
-            className="field !w-auto !py-1.5 !text-[11px]"
+          <Select
+            className="!w-auto !py-1.5 !text-[11px]"
             value={w.locked_model || ''}
-            onChange={(e) => {
-              const next = local.map((x) => (x.id === w.id ? { ...x, locked_model: e.target.value || null } : x));
+            menuWidth={200}
+            ariaLabel={`${w.title} 使用的模型`}
+            options={[
+              { value: '', label: '跟随默认路由' },
+              ...models.map((m) => ({ value: String(m.id), label: m.label })),
+            ]}
+            onChange={(v) => {
+              const next = local.map((x) => (x.id === w.id ? { ...x, locked_model: v || null } : x));
               setLocal(next);
               setPendingId(w.id);
               start(async () => {
-                const res = await updateWork(w.id, { locked_model: e.target.value || null });
+                const res = await updateWork(w.id, { locked_model: v || null });
                 if (res.ok) {
                   toast('模型锁定已更新', 'success');
                   router.refresh();
@@ -80,14 +87,7 @@ export function ModelLockList({
               });
             }}
             disabled={pending && pendingId === w.id}
-          >
-            <option value="">跟随默认路由</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       ))}
       <p className="text-[10px] leading-relaxed text-ink-400">

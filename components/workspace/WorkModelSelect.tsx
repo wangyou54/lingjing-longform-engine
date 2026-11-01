@@ -5,6 +5,7 @@ import { Cpu, Loader2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { updateWork } from '@/lib/actions/work';
 import { useToast } from '@/components/ui/Toast';
+import { Select } from '@/components/ui/Select';
 
 export default function WorkModelSelect({
   workId,
@@ -34,22 +35,26 @@ export default function WorkModelSelect({
   };
 
   return (
-    <label className="flex items-center gap-1.5 rounded-full bg-white/55 px-2.5 py-1.5 text-[10px] hairline">
+    <div className="flex items-center gap-1.5 rounded-full bg-white/55 px-2.5 py-1.5 text-[10px] hairline">
       {pending ? <Loader2 size={11} className="animate-spin text-ink-400" /> : <Cpu size={11} className="text-ink-400" />}
-      <span className="text-ink-400">模型</span>
-      <select
+      <span className="shrink-0 text-ink-400">模型</span>
+      <Select
+        variant="ghost"
         value={value}
-        onChange={(e) => change(e.target.value)}
+        onChange={change}
         disabled={!canEdit || pending}
-        className="max-w-[170px] cursor-pointer bg-transparent text-[10.5px] text-ink-700 outline-none disabled:cursor-not-allowed"
-      >
-        <option value="">全局默认</option>
-        {models.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.label}{m.whitelist_only ? ' · VIP' : ''}
-          </option>
-        ))}
-      </select>
-    </label>
+        menuWidth={210}
+        ariaLabel="选择作品使用的模型"
+        className="max-w-[170px] !text-[10.5px] !text-ink-700"
+        options={[
+          { value: '', label: '全局默认' },
+          ...models.map((m) => ({
+            value: String(m.id),
+            label: m.label,
+            hint: m.whitelist_only ? 'VIP' : undefined,
+          })),
+        ]}
+      />
+    </div>
   );
 }

@@ -47,6 +47,7 @@ import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, fmt, parseJSON, timeAgo } from '@/lib/utils';
+import { Select } from '@/components/ui/Select';
 
 const ICONS: Record<string, any> = { sparkles: Sparkles, pen: PenLine, shield: ShieldCheck, search: Search, wrench: Wrench, users: Users };
 
@@ -464,16 +465,18 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
                   </div>
                   {canManageMembers && (
                     <>
-                      <select
-                        className="field shrink-0 !w-auto !px-1.5 !py-0.5 !text-[8.5px]"
+                      <Select
+                        className="shrink-0 !w-auto !rounded-lg !px-1.5 !py-0.5 !text-[8.5px]"
                         value={m.role === 'viewer' ? 'viewer' : 'editor'}
-                        onChange={(e) => changeRole(m.user_id, e.target.value)}
+                        onChange={(v) => changeRole(m.user_id, v)}
                         disabled={pending}
-                        title="调整成员权限"
-                      >
-                        <option value="editor">可编辑</option>
-                        <option value="viewer">只读</option>
-                      </select>
+                        menuWidth={110}
+                        ariaLabel="调整成员权限"
+                        options={[
+                          { value: 'editor', label: '可编辑' },
+                          { value: 'viewer', label: '只读' },
+                        ]}
+                      />
                       <button
                         onClick={() => removeMember(m.user_id)}
                         disabled={pending}
@@ -490,14 +493,17 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
             </div>
             {canManageMembers && (
               <div className="mt-2 flex gap-1.5">
-                <select
-                  className="field shrink-0 !w-auto !py-1.5 !text-[10px]"
+                <Select
+                  className="shrink-0 !w-auto !py-1.5 !text-[10px]"
                   value={memberRole}
-                  onChange={(e) => setMemberRole(e.target.value as 'editor' | 'viewer')}
-                >
-                  <option value="editor">可编辑</option>
-                  <option value="viewer">只读</option>
-                </select>
+                  onChange={(v) => setMemberRole(v as 'editor' | 'viewer')}
+                  menuWidth={110}
+                  ariaLabel="新成员权限"
+                  options={[
+                    { value: 'editor', label: '可编辑' },
+                    { value: 'viewer', label: '只读' },
+                  ]}
+                />
                 <input
                   className="field !py-1.5 !text-[10px]"
                   placeholder="输入已注册账号的邮箱"
@@ -578,16 +584,18 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
                     </div>
                     {canEdit && (
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <select
+                        <Select
                           value={item.status}
-                          onChange={(e) => changeAssignStatus(item.id, e.target.value as 'todo' | 'doing' | 'done')}
-                          className="field !w-auto !py-1 !text-[9px]"
-                          title="更新任务状态"
-                        >
-                          <option value="todo">待办</option>
-                          <option value="doing">进行中</option>
-                          <option value="done">已完成</option>
-                        </select>
+                          onChange={(v) => changeAssignStatus(item.id, v as 'todo' | 'doing' | 'done')}
+                          className="!w-auto !py-1 !text-[9px]"
+                          menuWidth={110}
+                          ariaLabel="更新任务状态"
+                          options={[
+                            { value: 'todo', label: '待办' },
+                            { value: 'doing', label: '进行中' },
+                            { value: 'done', label: '已完成' },
+                          ]}
+                        />
                         <button onClick={() => openAssign(item)} className="text-ink-300 transition hover:text-ink-700" title="编辑任务">
                           <PenLine size={10} />
                         </button>
@@ -686,20 +694,26 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">关联章节</label>
-              <select className="field" value={assignForm.chapterId} onChange={(e) => setAssignForm({ ...assignForm, chapterId: Number(e.target.value) })}>
-                <option value={0}>不关联章节</option>
-                {chapters.map((c) => (
-                  <option key={c.id} value={c.id}>第 {c.idx} 章 · {c.title}</option>
-                ))}
-              </select>
+              <Select
+                value={String(assignForm.chapterId)}
+                onChange={(v) => setAssignForm({ ...assignForm, chapterId: Number(v) })}
+                menuWidth={240}
+                ariaLabel="关联章节"
+                options={[
+                  { value: '0', label: '不关联章节' },
+                  ...chapters.map((c) => ({ value: String(c.id), label: `第 ${c.idx} 章 · ${c.title}` })),
+                ]}
+              />
             </div>
             <div>
               <label className="label">指派给</label>
-              <select className="field" value={assignForm.assigneeId} onChange={(e) => setAssignForm({ ...assignForm, assigneeId: Number(e.target.value) })}>
-                {assigneeOptions.map((m) => (
-                  <option key={m.id} value={m.id}>{m.name}{m.owner ? '（所有者）' : ''}</option>
-                ))}
-              </select>
+              <Select
+                value={String(assignForm.assigneeId)}
+                onChange={(v) => setAssignForm({ ...assignForm, assigneeId: Number(v) })}
+                menuWidth={200}
+                ariaLabel="指派给"
+                options={assigneeOptions.map((m) => ({ value: String(m.id), label: `${m.name}${m.owner ? '（所有者）' : ''}` }))}
+              />
             </div>
           </div>
           <div>
@@ -807,9 +821,13 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
         <div className="space-y-3">
           <div>
             <label className="label">关联章节</label>
-            <select className="field" value={taskForm.chapterId} onChange={(e) => setTaskForm({ ...taskForm, chapterId: Number(e.target.value) })}>
-              {chapters.map((c) => <option key={c.id} value={c.id}>第 {c.idx} 章 · {c.title}</option>)}
-            </select>
+            <Select
+              value={String(taskForm.chapterId)}
+              onChange={(v) => setTaskForm({ ...taskForm, chapterId: Number(v) })}
+              menuWidth={240}
+              ariaLabel="任务章节"
+              options={chapters.map((c) => ({ value: String(c.id), label: `第 ${c.idx} 章 · ${c.title}` }))}
+            />
           </div>
           <div>
             <label className="label">任务标题</label>

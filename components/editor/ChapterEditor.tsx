@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
@@ -1008,28 +1009,34 @@ export default function ChapterEditor(props: EditorProps) {
                 <span className="num">{Math.round((words / Math.max(1, work.chapter_words)) * 100)}%</span>
                 <span className="flex items-center gap-1">
                   <Type size={9} />
-                  <select
+                  <Select
+                    variant="ghost"
                     value={String(fontSize)}
-                    onChange={(e) => setFontSize(Number(e.target.value))}
-                    className="cursor-pointer rounded bg-transparent text-[9px] text-ink-500 outline-none"
-                    aria-label="正文字号"
-                  >
-                    <option value="15">小</option>
-                    <option value="16.5">标准</option>
-                    <option value="18">大</option>
-                    <option value="20">特大</option>
-                  </select>
+                    onChange={(v) => setFontSize(Number(v))}
+                    className="!text-[9px] !text-ink-500"
+                    menuWidth={90}
+                    ariaLabel="正文字号"
+                    options={[
+                      { value: '15', label: '小' },
+                      { value: '16.5', label: '标准' },
+                      { value: '18', label: '大' },
+                      { value: '20', label: '特大' },
+                    ]}
+                  />
                 </span>
-                <select
+                <Select
+                  variant="ghost"
                   value={String(lineHeight)}
-                  onChange={(e) => setLineHeight(Number(e.target.value))}
-                  className="cursor-pointer rounded bg-transparent text-[9px] text-ink-500 outline-none"
-                  aria-label="行距"
-                >
-                  <option value="1.8">紧凑</option>
-                  <option value="2.05">标准</option>
-                  <option value="2.3">宽松</option>
-                </select>
+                  onChange={(v) => setLineHeight(Number(v))}
+                  className="!text-[9px] !text-ink-500"
+                  menuWidth={90}
+                  ariaLabel="行距"
+                  options={[
+                    { value: '1.8', label: '紧凑' },
+                    { value: '2.05', label: '标准' },
+                    { value: '2.3', label: '宽松' },
+                  ]}
+                />
                 <button onClick={() => setFocusMode((v) => !v)} className="flex items-center gap-1 transition hover:text-ink-800">
                   {focusMode ? <Minimize2 size={9} /> : <Maximize2 size={9} />} {focusMode ? '退出专注' : '专注'}
                 </button>
@@ -1123,11 +1130,19 @@ export default function ChapterEditor(props: EditorProps) {
             <div className="mt-3 space-y-2">
               <div>
                 <label className="label !text-[10px]">生成模型</label>
-                <select className="field !py-2 !text-[11px]" value={modelId ?? ''} onChange={(e) => setModelId(Number(e.target.value))} disabled={streaming}>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>{m.label}{m.whitelist_only ? ' · VIP' : ''}</option>
-                  ))}
-                </select>
+                <Select
+                  className="!py-2 !text-[11px]"
+                  value={modelId ? String(modelId) : ''}
+                  onChange={(v) => setModelId(Number(v))}
+                  disabled={streaming}
+                  menuWidth={220}
+                  ariaLabel="生成模型"
+                  options={models.map((m) => ({
+                    value: String(m.id),
+                    label: m.label,
+                    hint: m.whitelist_only ? 'VIP' : undefined,
+                  }))}
+                />
               </div>
               <div className="grid grid-cols-2 gap-2 text-[9.5px]">
                 <div className="rounded-lg bg-white/55 px-2.5 py-2 hairline">

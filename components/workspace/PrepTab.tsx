@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useMemo, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -508,16 +509,22 @@ function RulesPanel({ workId, rules }: { workId: number; rules: WorldRule[] }) {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">分类</label>
-              <select className="field" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-                {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <Select
+                value={form.category}
+                onChange={(v) => setForm({ ...form, category: v })}
+                options={CATEGORIES.map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">类型</label>
-              <select className="field" value={form.rule_type} onChange={(e) => setForm({ ...form, rule_type: e.target.value })}>
-                <option value="fixed">已定死 · 生成不得违反</option>
-                <option value="blank">留白 · 允许补充</option>
-              </select>
+              <Select
+                value={form.rule_type}
+                onChange={(v) => setForm({ ...form, rule_type: v })}
+                options={[
+                  { value: 'fixed', label: '已定死 · 生成不得违反' },
+                  { value: 'blank', label: '留白 · 允许补充' },
+                ]}
+              />
             </div>
           </div>
           <div>
@@ -700,11 +707,16 @@ function CharactersPanel({ workId, characters }: { workId: number; characters: C
             </div>
             <div>
               <label className="label">档位</label>
-              <select className="field" value={form.tier} onChange={(e) => setForm({ ...form, tier: e.target.value })}>
-                <option value="lead">主角 / 重要反派（十字段）</option>
-                <option value="support">重要配角（精简卡）</option>
-                <option value="extra">龙套（一句话印象）</option>
-              </select>
+              <Select
+                value={form.tier}
+                onChange={(v) => setForm({ ...form, tier: v })}
+                menuWidth={230}
+                options={[
+                  { value: 'lead', label: '主角 / 重要反派（十字段）' },
+                  { value: 'support', label: '重要配角（精简卡）' },
+                  { value: 'extra', label: '龙套（一句话印象）' },
+                ]}
+              />
             </div>
             <div>
               <label className="label">出场章节</label>

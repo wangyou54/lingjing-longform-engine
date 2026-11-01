@@ -28,6 +28,7 @@ import { updateWork } from '@/lib/actions/work';
 import { deleteFeedback, importFeedback } from '@/lib/actions/feedback';
 import { Badge, Card, SectionHeading, Progress } from '@/components/ui/primitives';
 import CoverManager from '@/components/workspace/CoverManager';
+import { Select } from '@/components/ui/Select';
 import { useToast } from '@/components/ui/Toast';
 import { cn, countWords, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
@@ -260,11 +261,14 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
             placeholder={'第3章 节奏太慢，差点弃书   [批]\n第5章 雾中反转看得很上头   [赞]\n#7 主角动机终于立住了'}
           />
           <div className="mt-2 flex items-center justify-between gap-2">
-            <select className="field !w-auto !py-1.5 !text-[11px]" value={fbSource} onChange={(e) => setFbSource(e.target.value)}>
-              {['起点评论', '番茄评论', '晋江评论', '贴吧 / 微博', '手动整理'].map((s) => (
-                <option key={s}>{s}</option>
-              ))}
-            </select>
+            <Select
+              className="!w-auto !py-1.5 !text-[11px]"
+              value={fbSource}
+              onChange={setFbSource}
+              menuWidth={160}
+              ariaLabel="反馈来源"
+              options={['起点评论', '番茄评论', '晋江评论', '贴吧 / 微博', '手动整理'].map((v) => ({ value: v, label: v }))}
+            />
             <button onClick={importFb} disabled={pending || !fbText.trim()} className="btn-secondary !py-2 !text-[11.5px]">
               {pending ? <Loader2 size={12} className="animate-spin" /> : <MessageSquare size={12} />} 导入反馈
             </button>
@@ -366,21 +370,27 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
             </div>
             <div>
               <label className="label">目标平台</label>
-              <select className="field" value={form.platform} onChange={(e) => setForm({ ...form, platform: e.target.value })}>
-                {Object.keys(PLATFORM_REF).map((p) => <option key={p}>{p}</option>)}
-              </select>
+              <Select
+                value={form.platform}
+                onChange={(v) => setForm({ ...form, platform: v })}
+                options={Object.keys(PLATFORM_REF).map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">叙述视角</label>
-              <select className="field" value={form.pov} onChange={(e) => setForm({ ...form, pov: e.target.value })}>
-                {['第三人称限知', '第三人称全知', '第一人称', '双线视角'].map((p) => <option key={p}>{p}</option>)}
-              </select>
+              <Select
+                value={form.pov}
+                onChange={(v) => setForm({ ...form, pov: v })}
+                options={['第三人称限知', '第三人称全知', '第一人称', '双线视角'].map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">情绪基调</label>
-              <select className="field" value={form.tone} onChange={(e) => setForm({ ...form, tone: e.target.value })}>
-                {['冷峻克制', '悬疑压抑', '轻快明亮', '热血爽利', '温柔细腻', '荒诞黑色'].map((p) => <option key={p}>{p}</option>)}
-              </select>
+              <Select
+                value={form.tone}
+                onChange={(v) => setForm({ ...form, tone: v })}
+                options={['冷峻克制', '悬疑压抑', '轻快明亮', '热血爽利', '温柔细腻', '荒诞黑色'].map((v) => ({ value: v, label: v }))}
+              />
             </div>
             <div>
               <label className="label">全书目标字数（自定义）</label>
@@ -414,18 +424,26 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
             </div>
             <div>
               <label className="label">封面气质</label>
-              <select className="field" value={form.cover_style} onChange={(e) => setForm({ ...form, cover_style: e.target.value })}>
-                {['mist', 'night', 'cinnabar', 'jade', 'ink'].map((k) => <option key={k} value={k}>{coverStyle(k).name}</option>)}
-              </select>
+              <Select
+                value={form.cover_style}
+                onChange={(v) => setForm({ ...form, cover_style: v })}
+                options={['mist', 'night', 'cinnabar', 'jade', 'ink'].map((k) => ({ value: k, label: coverStyle(k).name }))}
+              />
             </div>
             <div>
               <label className="label">作品状态</label>
-              <select className="field" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-                {!['writing', 'paused', 'finished'].includes(form.status) && <option value={form.status}>{form.status}</option>}
-                <option value="writing">连载中</option>
-                <option value="paused">暂停更新</option>
-                <option value="finished">已完结</option>
-              </select>
+              <Select
+                value={form.status}
+                onChange={(v) => setForm({ ...form, status: v })}
+                options={[
+                  ...(!['writing', 'paused', 'finished'].includes(form.status)
+                    ? [{ value: form.status, label: form.status }]
+                    : []),
+                  { value: 'writing', label: '连载中' },
+                  { value: 'paused', label: '暂停更新' },
+                  { value: 'finished', label: '已完结' },
+                ]}
+              />
             </div>
           </div>
           <div className="mt-3">

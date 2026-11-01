@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -105,10 +106,17 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
             </button>
           ))}
         </div>
-        <select className="field !w-auto !py-1.5 !text-[11px]" value={volumeId} onChange={(e) => setVolumeId(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
-          <option value="all">全部卷</option>
-          {volumes.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
-        </select>
+        <Select
+          className="!w-auto !py-1.5 !text-[11px]"
+          value={String(volumeId)}
+          onChange={(v) => setVolumeId(v === 'all' ? 'all' : Number(v))}
+          menuWidth={200}
+          ariaLabel="筛选卷"
+          options={[
+            { value: 'all', label: '全部卷' },
+            ...volumes.map((v) => ({ value: String(v.id), label: v.title })),
+          ]}
+        />
         <div className="ml-auto flex items-center gap-1 text-[10px] text-ink-400">
           <Filter size={11} /> {filtered.length} 章
         </div>

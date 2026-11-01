@@ -9,6 +9,7 @@ import { createWork } from '@/lib/actions/work';
 import { aiDraftWorkAction, aiFieldAction, autoPlanWorkAction } from '@/lib/actions/setup';
 import { resolveBookPlan, planSummaryText, wordLabel } from '@/lib/plan';
 import { cn, coverStyle } from '@/lib/utils';
+import { Select } from '@/components/ui/Select';
 
 const GENRES = ['古风悬疑', '玄幻', '仙侠', '都市', '科幻', '悬疑', '历史', '言情', '无限流', '其他'];
 const PLATFORMS = ['起点中文网', '番茄小说', '晋江文学城', '七猫中文网', '出版向'];
@@ -223,19 +224,24 @@ export function NewWorkWizard({
               />
               <div className="mt-2 flex flex-wrap items-center gap-2 text-[9.5px] text-white/45">
                 <span>生成模型</span>
-                <select
-                  value={modelId ?? ''}
-                  onChange={(e) => setModelId(e.target.value ? Number(e.target.value) : null)}
-                  className="rounded-full border border-white/10 bg-white/[0.07] px-2.5 py-1 text-[10px] text-white outline-none"
+                <Select
+                  variant="ghost"
+                  value={modelId ? String(modelId) : ''}
+                  onChange={(v) => setModelId(v ? Number(v) : null)}
                   disabled={!!busy}
-                >
-                  {models.length === 0 && <option value="">暂无可用模型</option>}
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id} className="text-ink-900">
-                      {m.label}{m.whitelist_only ? ' · VIP' : ''}
-                    </option>
-                  ))}
-                </select>
+                  menuWidth={220}
+                  ariaLabel="选择生成模型"
+                  className="!rounded-full !border !border-white/10 !bg-white/[0.07] !px-2.5 !py-1 !text-[10px] !text-white hover:!bg-white/[0.12]"
+                  options={
+                    models.length
+                      ? models.map((m) => ({
+                          value: String(m.id),
+                          label: m.label,
+                          hint: m.whitelist_only ? 'VIP' : undefined,
+                        }))
+                      : [{ value: '', label: '暂无可用模型' }]
+                  }
+                />
                 <span>创建后作品会自动锁定该模型，全部 AI 功能都可切换。</span>
               </div>
               <p className="mt-1.5 text-[9.5px] text-white/35">这段要求会用于下方每一个字段的单独生成，也会带入创建后的全书规划。</p>
@@ -254,11 +260,11 @@ export function NewWorkWizard({
                   <label className="label !mb-0">题材</label>
                   <AiBtn field="genre" label="AI 推荐" />
                 </div>
-                <select className="field" value={form.genre} onChange={(e) => update({ genre: e.target.value })}>
-                  {GENRES.map((g) => (
-                    <option key={g}>{g}</option>
-                  ))}
-                </select>
+                <Select
+                  value={form.genre}
+                  onChange={(v) => update({ genre: v })}
+                  options={GENRES.map((v) => ({ value: v, label: v }))}
+                />
               </div>
             </div>
 
@@ -368,33 +374,33 @@ export function NewWorkWizard({
                   <label className="label !mb-0">目标发布平台</label>
                   <AiBtn field="platform" label="AI 推荐" />
                 </div>
-                <select className="field" value={form.platform} onChange={(e) => update({ platform: e.target.value })}>
-                  {PLATFORMS.map((p) => (
-                    <option key={p}>{p}</option>
-                  ))}
-                </select>
+                <Select
+                  value={form.platform}
+                  onChange={(v) => update({ platform: v })}
+                  options={PLATFORMS.map((v) => ({ value: v, label: v }))}
+                />
               </div>
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="label !mb-0">叙述视角</label>
                   <AiBtn field="pov" label="AI 推荐" />
                 </div>
-                <select className="field" value={form.pov} onChange={(e) => update({ pov: e.target.value })}>
-                  {POVS.map((p) => (
-                    <option key={p}>{p}</option>
-                  ))}
-                </select>
+                <Select
+                  value={form.pov}
+                  onChange={(v) => update({ pov: v })}
+                  options={POVS.map((v) => ({ value: v, label: v }))}
+                />
               </div>
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="label !mb-0">整体情绪基调</label>
                   <AiBtn field="tone" label="AI 推荐" />
                 </div>
-                <select className="field" value={form.tone} onChange={(e) => update({ tone: e.target.value })}>
-                  {TONES.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
+                <Select
+                  value={form.tone}
+                  onChange={(v) => update({ tone: v })}
+                  options={TONES.map((v) => ({ value: v, label: v }))}
+                />
               </div>
               <div>
                 <div className="mb-1.5 flex items-center justify-between">

@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/Select';
 import { useMemo, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -351,15 +352,19 @@ export default function ContinuationTab({ data }: { data: WorkspaceData }) {
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div>
                     <label className="label">断点类型</label>
-                    <select className="field" value={breakType} onChange={(e) => setBreakType(e.target.value)}>
-                      {BREAK_TYPES.map((t) => <option key={t}>{t}</option>)}
-                    </select>
+                    <Select
+                      value={breakType}
+                      onChange={setBreakType}
+                      options={BREAK_TYPES.map((v) => ({ value: v, label: v }))}
+                    />
                   </div>
                   <div>
                     <label className="label">续写规模</label>
-                    <select className="field" value={scale} onChange={(e) => setScale(e.target.value)}>
-                      {SCALES.map((t) => <option key={t}>{t}</option>)}
-                    </select>
+                    <Select
+                      value={scale}
+                      onChange={setScale}
+                      options={SCALES.map((v) => ({ value: v, label: v }))}
+                    />
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
