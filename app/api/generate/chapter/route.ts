@@ -57,7 +57,8 @@ export async function POST(req: NextRequest) {
             chapterId,
             modelId,
             pushDelta,
-            (text) => send({ type: 'status', text })
+            (text) => send({ type: 'status', text }),
+            req.signal
           );
           send({
             type: 'meta',
@@ -69,6 +70,8 @@ export async function POST(req: NextRequest) {
             tokens: result.stats.tokens,
             words: result.words,
             segments: result.segments,
+            interrupted: result.interrupted,
+            failReason: result.failReason,
           });
         } else {
           const result = await generateChapterStream(
@@ -76,7 +79,8 @@ export async function POST(req: NextRequest) {
             chapterId,
             modelId,
             pushDelta,
-            (info) => send({ type: 'status', text: `使用模型 ${info.model} 正在生成…` })
+            (info) => send({ type: 'status', text: `使用模型 ${info.model} 正在生成…` }),
+            req.signal
           );
           send({
             type: 'meta',

@@ -63,7 +63,9 @@ export async function previewChapterContent(user: User, chapterId: number, model
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
-  if (!workRoleFor(chapter.work_id, user)) throw new Error('无权访问该作品');
+  const role = workRoleFor(chapter.work_id, user);
+  if (!role) throw new Error('无权访问该作品');
+  if (role === 'viewer') throw new Error('只读成员不能使用 AI 生成');
   const bundle = buildMemoryBundle(chapter.work_id, chapterId);
   const { prompt } = buildChapterPrompt(bundle);
   const result = await generate({
@@ -95,7 +97,8 @@ export async function generateChapterStream(
   chapterId: number,
   modelId: number | null | undefined,
   onDelta: (delta: string) => void,
-  onModel?: (info: { model: string; modelId: number }) => void
+  onModel?: (info: { model: string; modelId: number }) => void,
+  signal?: AbortSignal
 ) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
@@ -117,6 +120,7 @@ export async function generateChapterStream(
       expectedOutputTokens: bundle.work.chapter_words,
       maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
       note: '流式生成整章',
+      signal,
     },
     onDelta,
     onModel
@@ -158,7 +162,8 @@ export async function generateChapterSegments(
   chapterId: number,
   modelId: number | null | undefined,
   onDelta: (delta: string) => void,
-  onStatus?: (text: string) => void
+  onStatus?: (text: string) => void,
+  signal?: AbortSignal
 ) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
@@ -171,15 +176,23 @@ export async function generateChapterSegments(
 
   const target = Math.max(1200, bundle.work.chapter_words || 3000);
   const segmentWords = 900;
-  const total = Math.max(2, Math.min(6, Math.ceil(target / segmentWords)));
+  // 段数限制在 2—4 段：每段按固定价计费，控制在 80—160 积分，与整章一口价基本对齐
+  const total = Math.max(2, Math.min(4, Math.ceil(target / segmentWords)));
 
   let full = '';
   let totalCost = 0;
   let lastIn = 0;
   let lastOut = 0;
   let modelLabel = '';
+  let interrupted = false;
+  let failReason = '';
 
   for (let i = 1; i <= total; i++) {
+    if (signal?.aborted) {
+      interrupted = true;
+      failReason = '已停止生成';
+      break;
+    }
     onStatus?.(`正在生成第 ${i} / ${total} 段…`);
     const tail = full.slice(-500);
     const segPrompt = `${basePrompt}
@@ -196,24 +209,38 @@ ${tail || '（这是本章开头，还没有任何内容）'}
 3. ${i === total ? '这是最后一段，把本章该落的钩子落下，收在本章该停的地方。' : '不要提前把本章写完，给后续段留出空间。'}
 4. 只输出本段正文，不要段号、不要“第 X 段”之类的提示。`;
 
-    const result = await generateStream(
-      {
-        taskKey: 'write_chapter_seg',
-        prompt: segPrompt,
-        user,
-        module: '写作台',
-        workId: chapter.work_id,
-        chapterId,
-        modelId: modelId ?? null,
-        expectedOutputTokens: segmentWords,
-        maxTokens: Math.min(4096, segmentWords * 3),
-        note: `分段生成 第 ${i}/${total} 段`,
-      },
-      (delta) => {
-        full += delta;
-        onDelta(delta);
+    const result = await (async () => {
+      try {
+        return await generateStream(
+          {
+            taskKey: 'write_chapter_seg',
+            prompt: segPrompt,
+            user,
+            module: '写作台',
+            workId: chapter.work_id,
+            chapterId,
+            modelId: modelId ?? null,
+            expectedOutputTokens: segmentWords,
+            maxTokens: Math.min(4096, segmentWords * 3),
+            note: `分段生成 第 ${i}/${total} 段`,
+            signal,
+          },
+          (delta) => {
+            full += delta;
+            onDelta(delta);
+          }
+        );
+      } catch (e) {
+        // 第一段就失败：没有可保留的内容，直接抛给调用方
+        if (!full.trim()) throw e;
+        // 后续段失败：保留已生成的部分，不让前面的努力白费
+        interrupted = true;
+        failReason = e instanceof Error ? e.message : '生成失败';
+        return null;
       }
-    );
+    })();
+
+    if (!result) break;
 
     totalCost += result.cost;
     lastIn += result.inputTokens;
@@ -262,6 +289,8 @@ ${tail || '（这是本章开头，还没有任何内容）'}
     inputTokens: lastIn,
     outputTokens: lastOut,
     modelLabel,
+    interrupted,
+    failReason,
   };
 }
 
@@ -523,7 +552,9 @@ export async function generateRecap(
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) throw new Error('作品不存在');
-  if (!workRoleFor(workId, user)) throw new Error('无权访问该作品');
+  const role = workRoleFor(workId, user);
+  if (!role) throw new Error('无权访问该作品');
+  if (role === 'viewer') throw new Error('只读成员不能使用 AI 生成');
 
   const scope = opts.scope ?? 'recent';
   const voice = opts.voice ?? 'author';

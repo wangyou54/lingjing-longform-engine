@@ -491,8 +491,13 @@ function migrate(db: Database.Database) {
     ('assist_rewrite', '段落改写', 15, 'task', 1),
     ('assist_from', '按意图续写', 25, 'task', 1),
     ('recap_generate', '生成前情提要', 30, 'task', 1),
-    ('compare_generate', '双模型对比生成', 200, 'task', 1),
-    ('write_chapter_seg', '分段生成长章（按量计费）', 0, 'token', 1);`);
+    ('write_chapter_seg', '分段生成长章 · 每段', 40, 'task', 1);`);
+  // 分段生成原先按 token 计费，实测一章只要约 9 积分，与整章固定价 150 差 16 倍会被当漏洞用。
+  // 改为按段固定价，并把老库里已写入的 token 记录纠正过来。
+  db.exec(`UPDATE task_prices SET points = 40, pricing_mode = 'task', name = '分段生成长章 · 每段'
+           WHERE task_key = 'write_chapter_seg' AND pricing_mode <> 'task';`);
+  // 双模型对比实际按「write_chapter × 2」计费，这条占位价目会造成困惑，清掉
+  db.exec(`DELETE FROM task_prices WHERE task_key = 'compare_generate';`);
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
 }

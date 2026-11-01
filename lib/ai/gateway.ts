@@ -17,6 +17,8 @@ export interface GenerateOptions {
   temperature?: number;
   useCache?: boolean;
   note?: string;
+  /** 外部中断信号：客户端断开或用户点停止时，用来中止上游请求并触发退款 */
+  signal?: AbortSignal;
 }
 
 export interface GenerateResult {
@@ -520,6 +522,12 @@ export async function generateStream(
     } else {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), STREAM_TIMEOUT_MS);
+      // 客户端断开（用户点停止 / 关页面）时同步中止上游，避免白烧 token
+      const onAbort = () => controller.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted) controller.abort();
+        else opts.signal.addEventListener('abort', onAbort, { once: true });
+      }
       let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
       try {
         const res = await fetch(`${creds.base}/chat/completions`, {
@@ -573,6 +581,7 @@ export async function generateStream(
         }
       } finally {
         clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
       }
 
       if (!content.trim()) {
@@ -582,6 +591,10 @@ export async function generateStream(
       finalOut = usage?.completion_tokens ?? estimateTokens(content);
     }
   } catch (err) {
+    const aborted = err instanceof Error && (err.name === 'AbortError' || opts.signal?.aborted);
+    if (aborted) {
+      throw fail(new AIError('已停止生成，本次消耗的积分已全额退回', 'ABORTED'), '用户中断');
+    }
     throw fail(err, err instanceof Error ? err.message : '生成失败');
   }
 

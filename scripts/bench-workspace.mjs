@@ -62,6 +62,12 @@ const db = new Database(tmpPath);
 db.pragma('journal_mode = WAL');
 
 const owner = db.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get();
+if (!owner) {
+  console.error('数据库里还没有任何用户，无法建立压测作品。请先初始化或注册一个账号。');
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  process.exit(1);
+}
 const workId = db
   .prepare(`INSERT INTO works (user_id, title, genre, total_words, chapter_words) VALUES (?, ?, '玄幻', ?, ?)`)
   .run(owner.id, '__bench__', CHAPTERS * WORDS, WORDS).lastInsertRowid;

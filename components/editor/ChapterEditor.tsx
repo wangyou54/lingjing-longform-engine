@@ -37,6 +37,7 @@ import {
   SpellCheck,
   Search,
   Replace,
+  Square,
   MessageSquare,
   Reply,
   CheckCheck,
@@ -180,6 +181,8 @@ export default function ChapterEditor(props: EditorProps) {
   const contentRef = useRef(content);
   const streamingRef = useRef(false);
   const generatingRef = useRef(false);
+  // 流式中断：用户点停止或离开页面时中止请求，服务端据此退回本次积分
+  const abortRef = useRef<AbortController | null>(null);
 
   // 阅读排版偏好保存在本机，换章/刷新后保持
   useEffect(() => {
@@ -339,10 +342,12 @@ export default function ChapterEditor(props: EditorProps) {
     setGenMeta(null);
     setPanel('context');
     try {
+      abortRef.current = new AbortController();
       const res = await fetch('/api/generate/chapter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chapterId: chapter.id, modelId, mode }),
+        signal: abortRef.current.signal,
       });
       if (!res.ok || !res.body) {
         const payload = await res.json().catch(() => ({ error: '生成服务不可用' }));
@@ -368,7 +373,12 @@ export default function ChapterEditor(props: EditorProps) {
             continue;
           }
           if (payload.type === 'status') setStatusText(payload.text);
-          if (payload.type === 'meta') setGenMeta(payload);
+          if (payload.type === 'meta') {
+            setGenMeta(payload);
+            if (payload.interrupted) {
+              toast(`分段生成中断（${payload.failReason || '后段失败'}），已保留生成完成的部分`, 'error');
+            }
+          }
           if (payload.type === 'chunk') {
             full += payload.text;
             setStreamText(full);
@@ -385,14 +395,29 @@ export default function ChapterEditor(props: EditorProps) {
       toast(`初稿已生成，写入草稿与版本历史`, 'success');
       router.refresh();
     } catch (e) {
-      toast(e instanceof Error ? e.message : '生成失败', 'error');
+      if (e instanceof Error && e.name === 'AbortError') {
+        toast('已停止生成，本次消耗的积分已全额退回', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '生成失败', 'error');
+      }
     } finally {
       setStreaming(false);
       setStreamText('');
       setStatusText('');
       generatingRef.current = false;
+      abortRef.current = null;
     }
   }
+
+  /** 中途停止：中止请求，服务端按中断处理并退回本次预扣积分 */
+  function stopGenerate() {
+    abortRef.current?.abort();
+  }
+
+  // 离开页面时也要中止，否则后台会继续烧 token
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   function finalize() {
     start(async () => {
@@ -811,13 +836,13 @@ export default function ChapterEditor(props: EditorProps) {
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => generate()}
-            disabled={streaming || readOnly}
+            onClick={() => (streaming ? stopGenerate() : generate())}
+            disabled={readOnly}
             className="btn-secondary !px-2.5 !py-2 !text-[11.5px] lg:hidden"
-            title="生成整章初稿"
+            title={streaming ? '停止生成（积分退回）' : '生成整章初稿'}
           >
-            {streaming ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-            <span className="hidden sm:inline">生成</span>
+            {streaming ? <Square size={12} /> : <Sparkles size={12} />}
+            <span className="hidden sm:inline">{streaming ? '停止' : '生成'}</span>
           </button>
           <button onClick={() => persist(true)} disabled={saving || readOnly} className="btn-ghost !py-2 !text-[11.5px]">
             {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存
@@ -853,8 +878,13 @@ export default function ChapterEditor(props: EditorProps) {
       </div>
 
       <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        <button onClick={() => generate()} disabled={streaming || readOnly} className={aiPill} title="生成整章初稿">
-          <Sparkles size={11} /> AI写作
+        <button
+          onClick={() => (streaming ? stopGenerate() : generate())}
+          disabled={readOnly}
+          className={aiPill}
+          title={streaming ? '停止生成（积分退回）' : '生成整章初稿'}
+        >
+          {streaming ? <Square size={11} /> : <Sparkles size={11} />} {streaming ? '停止' : 'AI写作'}
         </button>
         <button
           onClick={() => { setPolishScope('chapter'); setPolishResult(null); setPolishOpen(true); }}
@@ -1103,15 +1133,20 @@ export default function ChapterEditor(props: EditorProps) {
                   {genMeta.files != null && ` · 带入 ${genMeta.files} 个文件`}
                 </div>
               )}
-              <button onClick={() => generate()} disabled={streaming} className="btn-primary w-full !py-2.5 !text-[12px]">
-                {streaming ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                {streaming ? statusText || '生成中…' : content ? '重新生成整章' : '生成整章初稿'}
-              </button>
+              {streaming ? (
+                <button onClick={stopGenerate} className="btn-secondary w-full !py-2.5 !text-[12px]">
+                  <Square size={12} /> 停止生成（积分退回）
+                </button>
+              ) : (
+                <button onClick={() => generate()} className="btn-primary w-full !py-2.5 !text-[12px]">
+                  <Sparkles size={13} /> {content ? '重新生成整章' : '生成整章初稿'}
+                </button>
+              )}
               <button
                 onClick={() => generate(false, 'segments')}
                 disabled={streaming || readOnly}
                 className="btn-secondary w-full !py-2 !text-[11px]"
-                title="按约 900 字一段接力生成，适合容易写长跑偏或后段走样的章节"
+                title="按约 900 字一段接力生成，适合容易写长跑偏或后段走样的章节。每段 40 积分，通常 2—4 段。"
               >
                 <Layers size={12} /> 分段生成（防截断）
               </button>
