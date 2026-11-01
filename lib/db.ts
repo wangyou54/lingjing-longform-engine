@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS users (
   plan_expires_at TEXT,
   points REAL NOT NULL DEFAULT 0,
   quota_points REAL NOT NULL DEFAULT 0,
-  api_keys TEXT NOT NULL DEFAULT '{}',
   checkin_at TEXT,
   onboarding_done INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
@@ -503,6 +502,17 @@ function migrate(db: Database.Database) {
   ensureColumn(db, 'works', 'cover_url', 'cover_url TEXT');
   // 模型区分对话与图像，封面生成要用图像模型
   ensureColumn(db, 'models', 'kind', "kind TEXT NOT NULL DEFAULT 'chat'");
+  // 用户端 API Key 字段彻底移除：密钥只允许在运营后台按模型配置，
+  // 用户侧历史上写过的东西（包括误存的明文 key）随列一起清掉，避免误用与泄露。
+  const userCols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+  if (userCols.some((c) => c.name === 'api_keys')) {
+    try {
+      db.exec(`ALTER TABLE users DROP COLUMN api_keys`);
+    } catch {
+      // 极老版本的 SQLite 不支持 DROP COLUMN，此时至少把内容清空
+      db.exec(`UPDATE users SET api_keys = '{}'`);
+    }
+  }
   // 辅助写作的低价任务：按段计费，不走整章一口价
   db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled) VALUES
     ('assist_continue', '辅助续写一段', 25, 'task', 1),

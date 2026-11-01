@@ -10,7 +10,6 @@ export interface User {
   plan_expires_at: string | null;
   points: number;
   quota_points: number;
-  api_keys: string;
   checkin_at: string | null;
   onboarding_done: number;
   created_at: string;
