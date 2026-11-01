@@ -176,7 +176,7 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
   if (!work) throw new Error('作品不存在');
   const mainline = (db.prepare(`SELECT * FROM mainlines WHERE work_id = ?`).get(workId) as Mainline) ?? null;
   const volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(workId) as Volume[];
-  // 只取元数据：正文（draft / final）按需通过 loadChapterBody 单独读取。
+  // 只取元数据：正文（draft / final）需要时走 getChapterContentAction 单独读取。
   // 整书正文随列表下发的代价见 docs/update-plan-v2.md（实测单次切 Tab 传输 1.34MB）。
   const chapters = db
     .prepare(
@@ -337,16 +337,4 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
       unconfirmedSummaries: unconfirmed,
     },
   };
-}
-
-/**
- * 按需读取单章正文。
- * 工作台的章节列表只带元数据，编辑与辅助写作在真正需要时才取正文，
- * 避免把整书正文塞进每次页面切换的 RSC payload。
- */
-export function loadChapterBody(chapterId: number): { draft: string; final: string } | null {
-  const row = getDb()
-    .prepare(`SELECT draft, final FROM chapters WHERE id = ?`)
-    .get(chapterId) as { draft: string; final: string } | undefined;
-  return row ?? null;
 }

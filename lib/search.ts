@@ -53,19 +53,35 @@ export function searchWork(workId: number, rawQuery: string, limitPerKind = 12):
   const db = getDb();
   const hits: SearchHit[] = [];
 
-  // 章节正文：SQL 里截片段，避免把整章正文传出来
+  // 章节正文：SQL 里截片段，避免把整章正文传出来。
+  // 摘录必须从「真正命中的那个字段」截取：定稿后重新生成会让 final 与 draft 同时存在且内容不同，
+  // 若一律取 final，搜索只在草稿里出现的关键词会显示成定稿开头，摘录与命中对不上。
   const chapterRows = db
     .prepare(
       `SELECT id, idx, title,
-              substr(COALESCE(NULLIF(final,''), draft),
-                     MAX(1, instr(COALESCE(NULLIF(final,''), draft), ?) - ?), ?) AS snippet
+              CASE WHEN instr(COALESCE(final,''), ?) > 0
+                   THEN substr(final, MAX(1, instr(final, ?) - ?), ?)
+                   ELSE substr(COALESCE(draft,''), MAX(1, instr(COALESCE(draft,''), ?) - ?), ?)
+              END AS snippet
        FROM chapters
        WHERE work_id = ?
          AND (instr(COALESCE(final,''), ?) > 0 OR instr(COALESCE(draft,''), ?) > 0)
        ORDER BY idx
        LIMIT ?`
     )
-    .all(query, SNIPPET_RADIUS, SNIPPET_LEN, workId, query, query, limitPerKind) as {
+    .all(
+      query,
+      query,
+      SNIPPET_RADIUS,
+      SNIPPET_LEN,
+      query,
+      SNIPPET_RADIUS,
+      SNIPPET_LEN,
+      workId,
+      query,
+      query,
+      limitPerKind
+    ) as {
     id: number;
     idx: number;
     title: string;

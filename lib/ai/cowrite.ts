@@ -129,7 +129,8 @@ ${target}
 
   // 段落级四件套：扩写 / 缩写 / 改写 / 按续
   if (mode === 'expand' || mode === 'condense' || mode === 'rewrite' || mode === 'from') {
-    const target = selected || (mode === 'from' ? text : tail);
+    // 没选中时统一取正文末尾片段：把整章塞进 prompt 既贵又容易让模型丢失重点
+    const target = selected || tail;
     if (!target) throw new Error('先选中要处理的段落，或先写一段');
     const extra = (instruction || '').trim().slice(0, 200);
 

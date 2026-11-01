@@ -134,6 +134,40 @@ async function requestJSON(url: string, init: RequestInit, timeoutMs = REQUEST_T
 
 const SYSTEM_PROMPT = '你是「灵境·长文引擎」的小说创作引擎。严格遵守用户给出的记忆、规则与格式要求。';
 
+/**
+ * 组装 chat/completions 请求体。
+ * 注意两点兼容性：
+ * 1. 不传 stream_options —— 不少聚合网关与国产厂商不认这个字段，会直接 400 把整条流打断；
+ *    代价是拿不到精确 usage，输出 token 用 estimateTokens 估算（中文偏差约 5%，可接受）。
+ * 2. GPT-5 / o 系新模型只认 max_completion_tokens，传 max_tokens 会 400。
+ *    这里先按老字段发，被拒后再换新字段重试一次（见 requestChat）。
+ */
+function chatBody(
+  model: ModelConfig,
+  prompt: string,
+  maxTokens: number,
+  temperature: number,
+  stream: boolean,
+  newTokenField = false
+) {
+  const body: Record<string, unknown> = {
+    model: model.model_id,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: prompt },
+    ],
+    temperature,
+    stream,
+  };
+  body[newTokenField ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
+  return JSON.stringify(body);
+}
+
+/** 是否属于只认 max_completion_tokens 的新模型命名（GPT-5 / GPT-6 / o1 / o3 系） */
+function prefersNewTokenField(modelId: string): boolean {
+  return /^(gpt-5|gpt-6|o1|o3|o4)/i.test(modelId);
+}
+
 async function callOpenAICompatible(
   base: string,
   key: string,
@@ -142,20 +176,27 @@ async function callOpenAICompatible(
   maxTokens: number,
   temperature: number
 ): Promise<{ content: string; inputTokens: number; outputTokens: number }> {
-  const data = await requestJSON(`${base}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: model.model_id,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: prompt },
-      ],
-      max_tokens: maxTokens,
-      temperature,
-      stream: false,
-    }),
-  });
+  const url = `${base}/chat/completions`;
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
+  const preferNew = prefersNewTokenField(model.model_id);
+  let data: any;
+  try {
+    data = await requestJSON(url, {
+      method: 'POST',
+      headers,
+      body: chatBody(model, prompt, maxTokens, temperature, false, preferNew),
+    });
+  } catch (err) {
+    // 参数名不对时互换重试一次，兼容只认 max_completion_tokens 的新模型
+    const retryable =
+      err instanceof AIError && err.code === 'PROVIDER_ERROR' && /max_tokens|max_completion_tokens/i.test(err.message);
+    if (!retryable) throw err;
+    data = await requestJSON(url, {
+      method: 'POST',
+      headers,
+      body: chatBody(model, prompt, maxTokens, temperature, false, !preferNew),
+    });
+  }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) {
     throw new AIError('模型返回为空，可能触发了内容审核，请调整提示词后重试', 'EMPTY_RESPONSE');
@@ -530,25 +571,33 @@ export async function generateStream(
       }
       let usage: { prompt_tokens?: number; completion_tokens?: number } | null = null;
       try {
-        const res = await fetch(`${creds.base}/chat/completions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` },
-          signal: controller.signal,
-          body: JSON.stringify({
-            model: model.model_id,
-            messages: [
-              { role: 'system', content: SYSTEM_PROMPT },
-              { role: 'user', content: opts.prompt },
-            ],
-            max_tokens: opts.maxTokens ?? 4096,
-            temperature: opts.temperature ?? 0.7,
-            stream: true,
-            stream_options: { include_usage: true },
-          }),
-        });
+        const streamUrl = `${creds.base}/chat/completions`;
+        const streamHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` };
+        const maxTok = opts.maxTokens ?? 4096;
+        const temp = opts.temperature ?? 0.7;
+        const preferNew = prefersNewTokenField(model.model_id);
+
+        const openStream = (newField: boolean) =>
+          fetch(streamUrl, {
+            method: 'POST',
+            headers: streamHeaders,
+            signal: controller.signal,
+            body: chatBody(model, opts.prompt, maxTok, temp, true, newField),
+          });
+
+        let res = await openStream(preferNew);
         if (!res.ok) {
           const text = await res.text().catch(() => '');
-          throw httpError(res.status, text);
+          // 只认 max_completion_tokens 的模型：换字段再试一次
+          if (res.status === 400 && /max_tokens|max_completion_tokens/i.test(text)) {
+            res = await openStream(!preferNew);
+            if (!res.ok) {
+              const retryText = await res.text().catch(() => '');
+              throw httpError(res.status, retryText);
+            }
+          } else {
+            throw httpError(res.status, text);
+          }
         }
         if (!res.body) throw new AIError('模型没有返回数据流', 'BAD_RESPONSE');
 

@@ -140,7 +140,7 @@ export interface Chapter {
 /**
  * 章节元数据：工作台列表专用，**不含 draft / final 正文**。
  * 正文动辄整书百万字，随列表下发会让每次切 Tab 传输数 MB，
- * 需要正文的地方一律走 loadChapterBody / getChapterContentAction 按需取。
+ * 需要正文的地方一律走 getChapterContentAction 按需取。
  */
 export interface ChapterMeta {
   id: number;

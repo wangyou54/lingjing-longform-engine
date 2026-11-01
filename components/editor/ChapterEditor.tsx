@@ -224,7 +224,9 @@ export default function ChapterEditor(props: EditorProps) {
   const limit = PLAN_INFO[user.plan as keyof typeof PLAN_INFO]?.chapterLimit ?? 150;
   const words = countWords(content);
   const selectedWords = countWords(content.slice(selection.start, selection.end));
-  const displayContent = streaming ? streamText : content;
+  // 流式期间：还没收到第一个字时继续显示旧正文，收到后再逐字替换。
+  // 否则点下生成的一瞬间正文会整块变空，用户会以为内容丢了。
+  const displayContent = streaming ? streamText || content : content;
   const isFinal = chapter.status === 'final';
   const aiBusy = aiPending || streaming;
   const contentBlocks = useMemo(() => content.split(/\n{2,}/), [content]);

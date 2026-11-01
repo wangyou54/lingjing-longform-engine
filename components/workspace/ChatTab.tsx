@@ -56,8 +56,12 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
     });
   };
 
-  const accept = (messageId: number, index: number) =>
+  const accept = (messageId: number, index: number, actionType?: string) =>
     start(async () => {
+      // 整章生成要跑一到两分钟，且对话走的是非流式通道，必须先把预期说清楚
+      if (actionType === 'chapter_generate') {
+        toast('正在生成整章正文，约需 1—2 分钟，期间请勿关闭页面', 'success');
+      }
       const res = await acceptChatAction(work.id, messageId, index);
       if (res.ok) {
         toast(res.detail || '改动已落盘', 'success');
@@ -111,7 +115,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                           key={i}
                           action={action}
                           pending={pending}
-                          onAccept={() => accept(m.id, i)}
+                          onAccept={() => accept(m.id, i, action.type)}
                           onReject={() => reject(m.id, i)}
                         />
                       ))}
