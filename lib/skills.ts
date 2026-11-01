@@ -1,4 +1,13 @@
-/** 智能体市场技能包：挂载后会写进本章生成提示词的专项约束 */
+import { getDb } from './db';
+import { BUILTIN_SKILLS } from './skills-data';
+
+/**
+ * 技能包：一份 SKILL.md 作为「方法论正文」注入生成提示词，
+ * 附带若干参考资料（references/、scripts/）供广场详情页浏览。
+ *
+ * 内置技能与上传技能共用一张 skills 表，只有 source 不同（builtin / upload）。
+ */
+
 export interface SkillDef {
   key: string;
   name: string;
@@ -7,37 +16,129 @@ export interface SkillDef {
   instruction: string;
 }
 
-export const SKILLS: SkillDef[] = [
-  {
-    key: 'power_check',
-    name: '仙侠力量体系校验器',
-    desc: '升级条件、能力边界与代价的一致性检查',
-    tag: '技能包',
-    instruction:
-      '力量体系校验：角色每次动用高阶能力或突破境界，必须满足已登记力量体系的升级条件，不得超过当前等级的能力边界；突破必须写出明确代价。本章没有升级或动用能力时忽略此条。',
-  },
-  {
-    key: 'dialogue_calibrate',
-    name: '对白风格校准器',
-    desc: '按角色说话习惯逐句标注偏移与改写建议',
-    tag: '技能包',
-    instruction:
-      '对白校准：每句对白都要符合说话人的句长、口头禅、称呼与语气习惯，不同角色不得使用同一种腔调；对白中不写解释性旁白，情绪通过动作与停顿体现。',
-  },
-  {
-    key: 'foreshadow_remind',
-    name: '伏笔回收提醒器',
-    desc: '超期未收、回收方式缺失与临近提醒',
-    tag: '技能包',
-    instruction:
-      '伏笔回收：本章若涉及临近回收期的伏笔，必须在正文中回应或明确写出延后原因；不得新增没有回收计划的新伏笔，已回收伏笔要留下可识别的兑现痕迹。',
-  },
-];
+/** 内置技能常量：保留给 seed 与后端校验，运行时以数据库为准 */
+export const SKILLS: SkillDef[] = BUILTIN_SKILLS.map((s) => ({
+  key: s.key,
+  name: s.name,
+  desc: s.desc,
+  tag: s.tag,
+  instruction: s.instruction,
+}));
 
 export const SKILL_KEYS = SKILLS.map((s) => s.key);
 
+export interface SkillRecord {
+  id: number;
+  key: string;
+  name: string;
+  version: string;
+  description: string;
+  category: string;
+  tags: string[];
+  author_name: string;
+  source: 'builtin' | 'upload';
+  content: string;
+  files: { path: string; size: number }[];
+  file_count: number;
+  total_bytes: number;
+  usage_count: number;
+  status: string;
+  created_at: string;
+}
+
+function rowToSkill(row: any, withContent = true): SkillRecord {
+  return {
+    id: row.id,
+    key: row.key,
+    name: row.name,
+    version: row.version,
+    description: row.description,
+    category: row.category,
+    tags: (() => {
+      try {
+        const v = JSON.parse(row.tags || '[]');
+        return Array.isArray(v) ? v.map(String) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    author_name: row.author_name,
+    source: row.source,
+    content: withContent ? row.content || '' : '',
+    files: (() => {
+      try {
+        const v = JSON.parse(row.files || '[]');
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    })(),
+    file_count: row.file_count || 0,
+    total_bytes: row.total_bytes || 0,
+    usage_count: row.usage_count || 0,
+    status: row.status,
+    created_at: row.created_at,
+  };
+}
+
+/** 广场列表：不返回 SKILL.md 正文，避免列表页一次拉几百 KB */
+export function listSkills(): SkillRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, key, name, version, description, category, tags, author_name, source,
+              files, file_count, total_bytes, usage_count, status, created_at
+       FROM skills WHERE status = 'published'
+       ORDER BY (source = 'builtin') DESC, usage_count DESC, id ASC`
+    )
+    .all() as any[];
+  return rows.map((r) => rowToSkill(r, false));
+}
+
+export function getSkill(key: string): SkillRecord | null {
+  const row = getDb().prepare(`SELECT * FROM skills WHERE key = ? AND status = 'published'`).get(key) as any;
+  return row ? rowToSkill(row) : null;
+}
+
+/** 去掉 YAML frontmatter，只留正文 */
+function stripFrontmatter(md: string): string {
+  const text = (md || '').trim();
+  if (!text.startsWith('---')) return text;
+  const end = text.indexOf('\n---', 3);
+  if (end < 0) return text;
+  return text.slice(end + 4).trim();
+}
+
+const PER_SKILL_LIMIT = 2000;
+const TOTAL_LIMIT = 6000;
+
+/**
+ * 生成注入文本。
+ * 技能包的价值在方法论，但整份 SKILL.md + references 动辄上千字，
+ * 全量塞进每章 prompt 会让上下文预算被挤占，因此单条截断、总量封顶。
+ */
 export function skillBlockFor(keys: string[]): string {
-  const mounted = SKILLS.filter((s) => keys.includes(s.key));
-  if (!mounted.length) return '';
-  return `【专项技能约束】\n${mounted.map((s) => `- ${s.instruction}`).join('\n')}`;
+  if (!keys.length) return '';
+  const db = getDb();
+  const placeholders = keys.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT key, name, content FROM skills WHERE key IN (${placeholders}) AND status = 'published'`)
+    .all(...keys) as { key: string; name: string; content: string }[];
+  if (!rows.length) return '';
+
+  // 按传入顺序输出，保证 prompt 稳定、便于命中缓存
+  const ordered = keys.map((k) => rows.find((r) => r.key === k)).filter(Boolean) as typeof rows;
+
+  let used = 0;
+  const parts: string[] = [];
+  for (const r of ordered) {
+    const body = stripFrontmatter(r.content || '').replace(/\n{3,}/g, '\n\n');
+    if (!body) continue;
+    const room = TOTAL_LIMIT - used;
+    if (room < 120) break;
+    const slice = body.slice(0, Math.min(PER_SKILL_LIMIT, room));
+    parts.push(`- 【${r.name}】${slice}${slice.length < body.length ? '…' : ''}`);
+    used += slice.length;
+  }
+  if (!parts.length) return '';
+  return `【专项技能约束】\n${parts.join('\n')}`;
 }

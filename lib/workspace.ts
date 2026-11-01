@@ -4,6 +4,7 @@ import { structuralIssues, rhythmHealth, pitfallState, goldenThree } from './che
 import { writingStats } from './writing-stats';
 import { detectMemoryConflicts } from './memory-conflicts';
 import { getWorkActivities } from './activity';
+import { listSkills, type SkillRecord } from './skills';
 import type {
   AgentTask,
   Asset,
@@ -59,6 +60,8 @@ export interface WorkspaceData {
   summaries: (ChapterSummary & { chapter_idx: number; chapter_title: string })[];
   departments: Department[];
   skills: string[];
+  /** 技能广场里可挂载的技能（团队页的技能市场用它渲染，不再读硬编码常量） */
+  skillsPool: SkillRecord[];
   skillUsage: Record<string, number>;
   agentTasks: AgentTask[];
   assignments: ChapterAssignment[];
@@ -109,7 +112,8 @@ type WorkspaceSection =
   | 'golden'
   | 'preview'
   | 'chat'
-  | 'usage';
+  | 'usage'
+  | 'skillspool';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   overview: ['issues', 'pitfalls', 'preview', 'usage'],
@@ -120,7 +124,7 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   publish: ['golden'],
   write: ['preview'],
   chat: ['preview', 'chat'],
-  team: ['preview'],
+  team: ['preview', 'skillspool'],
   toolbox: ['usage'],
 };
 
@@ -134,6 +138,7 @@ const ALL_SECTIONS: WorkspaceSection[] = [
   'preview',
   'chat',
   'usage',
+  'skillspool',
 ];
 
 function sectionsFor(tab?: string): Set<WorkspaceSection> {
@@ -225,6 +230,7 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     )
     .all(workId) as (ChapterSummary & { chapter_idx: number; chapter_title: string })[];
   const departments = db.prepare(`SELECT * FROM departments WHERE work_id = ? ORDER BY sort, id`).all(workId) as Department[];
+  const skillsPool = needs.has('skillspool') ? listSkills() : [];
   const workMembers = db
     .prepare(
       `SELECT m.user_id, m.role, m.created_at, u.name, u.email
@@ -333,6 +339,7 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     summaries,
     departments,
     skills: memoryBundle?.skills ?? [],
+    skillsPool,
     skillUsage,
     agentTasks,
     assignments,

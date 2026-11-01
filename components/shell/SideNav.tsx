@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Archive,
+  Package,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { cn, coverStyle } from '@/lib/utils';
@@ -35,6 +36,7 @@ export function SideNav({
   const pathname = usePathname();
   const nav = [
     { href: '/app', label: '工作台', icon: LayoutDashboard },
+    { href: '/app/skills', label: '技能广场', icon: Package },
     { href: '/app/review', label: '随身审阅', icon: ClipboardCheck },
     { href: '/app/archive', label: '作品回收站', icon: Archive },
     { href: '/app/billing', label: '算力与计费', icon: Sparkles },

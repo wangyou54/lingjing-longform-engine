@@ -5,7 +5,7 @@ import { getDb } from '../db';
 import { assertWorkOwner, getCurrentUser } from '../auth';
 import { logActivity } from '../activity';
 import { structuralIssues, rhythmHealth } from '../checks';
-import { SKILL_KEYS } from '../skills';
+
 import type { Department } from '../types';
 
 async function user() {
@@ -157,8 +157,12 @@ export async function toggleWorkSkill(workId: number, skillKey: string) {
   try {
     const u = await user();
     assertWorkOwner(workId, u);
-    if (!SKILL_KEYS.includes(skillKey)) return { ok: false, error: '未知技能包' };
     const db = getDb();
+    // 技能来自 skills 表（内置 + 上传），不再用硬编码白名单校验
+    const skill = db.prepare(`SELECT id FROM skills WHERE key = ? AND status = 'published'`).get(skillKey) as
+      | { id: number }
+      | undefined;
+    if (!skill) return { ok: false, error: '未知技能包' };
     const exists = db.prepare(`SELECT id FROM work_skills WHERE work_id = ? AND skill_key = ?`).get(workId, skillKey) as
       | { id: number }
       | undefined;

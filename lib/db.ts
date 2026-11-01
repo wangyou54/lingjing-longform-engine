@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import { hashPassword } from './crypto';
+import { BUILTIN_SKILLS } from './skills-data';
 
 const DB_DIR = path.join(process.cwd(), 'data');
 const DB_PATH = path.join(DB_DIR, 'lingjing.db');
@@ -239,6 +240,29 @@ CREATE TABLE IF NOT EXISTS work_skills (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   UNIQUE(work_id, skill_key)
 );
+
+-- 技能广场：一个技能包 = 一份 SKILL.md（注入正文）+ 若干参考资料
+CREATE TABLE IF NOT EXISTS skills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '1.0.0',
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '写作方法',
+  tags TEXT NOT NULL DEFAULT '[]',
+  author_name TEXT NOT NULL DEFAULT '官方',
+  source TEXT NOT NULL DEFAULT 'builtin',
+  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  content TEXT NOT NULL DEFAULT '',
+  files TEXT NOT NULL DEFAULT '[]',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL DEFAULT 0,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'published',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(status, usage_count DESC);
 
 CREATE TABLE IF NOT EXISTS agent_tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -508,6 +532,13 @@ function migrate(db: Database.Database) {
       TEMPLATES.chat_command.content,
       chatTpl.id
     );
+  }
+  // 把原先硬编码的三个技能包搬进 skills 表，让广场数据源统一到数据库
+  for (const s of BUILTIN_SKILLS) {
+    db.prepare(
+      `INSERT OR IGNORE INTO skills (key, name, version, description, category, tags, author_name, source, content, status)
+       VALUES (?, ?, '1.0.0', ?, '写作方法', ?, '官方', 'builtin', ?, 'published')`
+    ).run(s.key, s.name, s.desc, JSON.stringify([s.tag]), s.instruction);
   }
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);

@@ -42,7 +42,7 @@ import {
   updateWorkMemberRole,
 } from '@/lib/actions/team';
 import { deleteAssignmentAction, saveAssignmentAction, setAssignmentStatusAction } from '@/lib/actions/assignments';
-import { SKILLS } from '@/lib/skills';
+
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
@@ -95,7 +95,7 @@ const ACTIVITY_ICON: Record<string, any> = {
 };
 
 export default function TeamTab({ data }: { data: WorkspaceData }) {
-  const { work, workOwner, workMembers, canManageMembers, departments, skills, skillUsage, agentTasks, chapters, memoryPreview, assignments, activities } = data;
+  const { work, workOwner, workMembers, canManageMembers, departments, skills, skillsPool, skillUsage, agentTasks, chapters, memoryPreview, assignments, activities } = data;
   const [memberEmail, setMemberEmail] = useState('');
   const [memberRole, setMemberRole] = useState<'editor' | 'viewer'>('editor');
   const [deptOpen, setDeptOpen] = useState(false);
@@ -370,10 +370,17 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
             <SectionHeading
               title="智能体市场"
               desc="预设技能包。挂载后会以【专项技能约束】追加到本章生成提示词，并计入上下文 Token。"
-              action={<Badge tone={skills.length ? 'green' : 'default'}>{skills.length ? `已挂载 ${skills.length}/${SKILLS.length}` : '市场预览'}</Badge>}
+              action={
+                <div className="flex items-center gap-2">
+                  <Badge tone={skills.length ? 'green' : 'default'}>{skills.length ? `已挂载 ${skills.length}/${skillsPool.length}` : '市场预览'}</Badge>
+                  <Link href={`/app/skills?work=${work.id}`} className="text-[9.5px] text-ink-400 transition hover:text-ink-900">
+                    去广场 →
+                  </Link>
+                </div>
+              }
             />
             <div className="grid gap-2.5 sm:grid-cols-3">
-              {SKILLS.map((m) => {
+              {skillsPool.map((m) => {
                 const mounted = skills.includes(m.key);
                 const Icon = SKILL_ICONS[m.key] || Sparkles;
                 return (
@@ -381,11 +388,11 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
                     <div className="flex items-start justify-between">
                       <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-ink-900/[0.05] text-ink-600"><Icon size={13} /></span>
                       <span className={cn('rounded px-1.5 py-0.5 text-[8px]', mounted ? 'bg-jade-500/15 text-jade-700' : 'bg-ink-900/[0.04] text-ink-400')}>
-                        {mounted ? '已挂载' : m.tag}
+                        {mounted ? '已挂载' : m.tags[0] || '技能包'}
                       </span>
                     </div>
                     <p className="mt-2 text-[11px] font-medium text-ink-800">{m.name}</p>
-                    <p className="mt-1 text-[9px] leading-relaxed text-ink-400">{m.desc}</p>
+                    <p className="mt-1 text-[9px] leading-relaxed text-ink-400">{m.description}</p>
                     <p className="mt-1 text-[8px] text-ink-400">
                       {skillUsage[m.key] ? `已用于 ${skillUsage[m.key]} 次生成` : '尚未用于生成'}
                     </p>
