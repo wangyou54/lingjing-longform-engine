@@ -30,6 +30,7 @@ export interface SkillPackage {
 const MAX_FILES = 300;
 const MAX_ENTRY_BYTES = 512 * 1024;
 const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_PATH_LENGTH = 200;
 
 function findEOCD(buf: Buffer): number {
   // EOCD 结构 22 字节 + 最多 65535 字节注释
@@ -38,6 +39,30 @@ function findEOCD(buf: Buffer): number {
     if (buf.readUInt32LE(i) === 0x06054b50) return i;
   }
   return -1;
+}
+
+/**
+ * 包内路径安全校验：拒绝绝对路径、路径穿越、空字节与过长路径。
+ * 这里不做「静默修正」，避免恶意路径被改写成看似合法的文件名。
+ */
+function safeEntryPath(raw: string): string {
+  const normalized = raw.replace(/\\/g, '/');
+  if (normalized.includes('\0')) {
+    throw new Error(`压缩包内文件路径包含非法字符：${raw.slice(0, 80)}`);
+  }
+  if (/^[A-Za-z]:/.test(normalized) || normalized.startsWith('/')) {
+    throw new Error(`压缩包内文件使用绝对路径，已拒绝：${raw.slice(0, 120)}`);
+  }
+  const segments = normalized.split('/').filter((s) => s !== '' && s !== '.');
+  if (segments.some((s) => s === '..')) {
+    throw new Error(`压缩包内文件存在路径穿越（../），已拒绝：${raw.slice(0, 120)}`);
+  }
+  const clean = segments.join('/');
+  if (!clean) throw new Error(`压缩包内文件名为空：${raw.slice(0, 80)}`);
+  if (clean.length > MAX_PATH_LENGTH) {
+    throw new Error(`压缩包内文件路径过长（上限 ${MAX_PATH_LENGTH}）：${clean.slice(0, 80)}…`);
+  }
+  return clean;
 }
 
 export function readZip(buf: Buffer): PackageFile[] {
@@ -52,59 +77,95 @@ export function readZip(buf: Buffer): PackageFile[] {
 
   const files: PackageFile[] = [];
   let total = 0;
+  let actualTotal = 0;
   let p = cdOffset;
 
   for (let i = 0; i < entryCount; i++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) break;
 
+    const versionMadeBy = buf.readUInt16LE(p + 4);
+    const flags = buf.readUInt16LE(p + 8);
     const method = buf.readUInt16LE(p + 10);
     const compressedSize = buf.readUInt32LE(p + 20);
     const uncompressedSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
+    const externalAttr = buf.readUInt32LE(p + 38);
     const localOffset = buf.readUInt32LE(p + 42);
-    const name = buf.slice(p + 46, p + 46 + nameLen).toString('utf8');
+    const rawName = buf.slice(p + 46, p + 46 + nameLen).toString('utf8');
+    const normalizedName = rawName.replace(/\\/g, '/');
 
     p += 46 + nameLen + extraLen + commentLen;
 
-    // 跳过目录项与 macOS 资源叉
-    if (!name || name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('/__MACOSX/')) continue;
-    // 防御路径穿越
-    const safePath = name.replace(/\\/g, '/').replace(/\.\.+/g, '.').replace(/^\/+/, '');
-    if (!safePath) continue;
+    // 跳过目录项与 macOS 资源叉；目录项也要先校验路径，避免 ../ 目录混入
+    if (!rawName) continue;
+    if (normalizedName.startsWith('__MACOSX/') || normalizedName.includes('/__MACOSX/')) continue;
+    const safePath = safeEntryPath(rawName);
+    if (normalizedName.endsWith('/')) continue;
 
-    if (uncompressedSize > MAX_ENTRY_BYTES) {
-      files.push({ path: safePath, size: uncompressedSize });
-      continue;
+    if (flags & 0x1) {
+      throw new Error(`不支持加密的 zip 条目：${safePath}`);
     }
-    if (total + uncompressedSize > MAX_TOTAL_BYTES) break;
+    // UNIX 平台（versionMadeBy 高字节为 3）通过 external attributes 标记符号链接
+    const platform = versionMadeBy >> 8;
+    const mode = externalAttr >>> 16;
+    if (platform === 3 && (mode & 0xf000) === 0xa000) {
+      throw new Error(`压缩包内不允许符号链接：${safePath}`);
+    }
+    if (method !== 0 && method !== 8) {
+      throw new Error(`不支持的压缩方式（method=${method}）：${safePath}，请使用标准 zip（store 或 deflate）`);
+    }
+    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new Error(`不支持 ZIP64：${safePath}`);
+    }
+    if (uncompressedSize > MAX_ENTRY_BYTES) {
+      throw new Error(
+        `压缩包内文件解压后过大：${safePath}（${(uncompressedSize / 1024).toFixed(0)}KB，单个文件上限 ${MAX_ENTRY_BYTES / 1024}KB）`
+      );
+    }
+    if (total + uncompressedSize > MAX_TOTAL_BYTES) {
+      throw new Error(
+        `压缩包解压后总大小超过 ${MAX_TOTAL_BYTES / 1024 / 1024}MB 上限（发生在 ${safePath}），请精简参考资料`
+      );
+    }
 
     // 定位本地文件头，跳过它的可变长字段才能拿到真实数据起点
-    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) continue;
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`zip 条目文件头损坏：${safePath}`);
+    }
     const lNameLen = buf.readUInt16LE(localOffset + 26);
     const lExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
     const dataEnd = dataStart + compressedSize;
-    if (dataEnd > buf.length) continue;
+    if (dataEnd > buf.length) throw new Error(`zip 条目数据不完整：${safePath}`);
 
-    let content: Buffer | null = null;
+    let content: Buffer;
     try {
       const raw = buf.slice(dataStart, dataEnd);
-      if (method === 0) content = raw;
-      else if (method === 8) content = inflateRawSync(raw);
-    } catch {
-      content = null;
+      content =
+        method === 0
+          ? raw
+          : inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_BYTES });
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : '解压失败';
+      throw new Error(`压缩包内文件解压失败：${safePath}（${reason}）`);
+    }
+    if (content.length !== uncompressedSize) {
+      throw new Error(`压缩包内文件大小与目录声明不一致：${safePath}（声明 ${uncompressedSize}，实际 ${content.length}）`);
+    }
+    actualTotal += content.length;
+    if (actualTotal > MAX_TOTAL_BYTES) {
+      throw new Error(`压缩包解压后总大小超过 ${MAX_TOTAL_BYTES / 1024 / 1024}MB 上限（发生在 ${safePath}）`);
     }
 
     total += uncompressedSize;
     const file: PackageFile = { path: safePath, size: uncompressedSize };
-    if (content && TEXT_EXT.test(safePath)) {
-      file.content = content.toString('utf8');
-    }
+    if (TEXT_EXT.test(safePath)) file.content = content.toString('utf8');
     files.push(file);
   }
 
+  if (!files.length) throw new Error('压缩包里没有可读取的文件');
   return files;
 }
 

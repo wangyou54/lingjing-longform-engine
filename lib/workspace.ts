@@ -1,13 +1,25 @@
 import { getDb } from './db';
+import { MODEL_USABLE_SQL } from './billing';
 import { buildMemoryBundle, memoryStats } from './memory';
 import { structuralIssues, rhythmHealth, pitfallState, goldenThree } from './checks';
 import { writingStats } from './writing-stats';
 import { detectMemoryConflicts } from './memory-conflicts';
 import { getWorkActivities } from './activity';
+import { listNotifications, unreadNotificationCount, type NotificationRow } from './notifications';
 import { listSkills, type SkillRecord } from './skills';
-import { ARC_SPAN, formatLayeredRecap, listArcSummaries, listCanonFacts, longformHealth, pendingSegments } from './longform';
+import {
+  ARC_SPAN,
+  formatLayeredRecap,
+  listArcSummaries,
+  listCanonFacts,
+  listMemoryGatePending,
+  longformHealth,
+  memoryBudget,
+  pendingSegments,
+} from './longform';
 import type {
   AgentTask,
+  AiDraft,
   Asset,
   Chapter,
   ChapterAssignment,
@@ -15,6 +27,9 @@ import type {
   ChapterSummary,
   Character,
   CharacterState,
+  ChatMessage,
+  ChatSummary,
+  CommentWithUser,
   ConsistencyReport,
   Continuation,
   Department,
@@ -30,6 +45,7 @@ import type {
   Volume,
   Work,
   WorkActivity,
+  WorkGroup,
   WorldRule,
 } from './types';
 
@@ -39,15 +55,23 @@ export interface WorkMemberInfo {
   name: string;
   email: string;
   created_at: string;
+  group_id?: number | null;
+  scope_volumes?: string;
+  scope_chapters?: string;
+  style_profile_id?: number | null;
 }
 
 export interface WorkspaceData {
   work: Work;
   workOwner: { id: number; name: string; email: string } | null;
   workMembers: WorkMemberInfo[];
+  /** 人类团队分组（与 AI 智能体部门分开） */
+  workGroups: WorkGroup[];
   viewerId?: number;
+  /** 当前用户上次选择的模型，用于统一模型选择器的默认值 */
+  preferredModelId?: number | null;
   canManageMembers?: boolean;
-  workRole?: 'owner' | 'editor' | 'viewer';
+  workRole?: 'owner' | 'editor' | 'reviewer' | 'viewer';
   mainline: Mainline | null;
   volumes: Volume[];
   chapters: ChapterMeta[];
@@ -66,6 +90,16 @@ export interface WorkspaceData {
   skillUsage: Record<string, number>;
   agentTasks: AgentTask[];
   assignments: ChapterAssignment[];
+  /** 指派给当前用户的任务（含逾期标记），总览「协作待办」与协作 Tab 角标用 */
+  myAssignments: (ChapterAssignment & { overdue: boolean })[];
+  /** 当前用户的站内提醒（跨作品最近若干条） */
+  notifications: NotificationRow[];
+  /** 当前用户的未读提醒数 */
+  unreadNotifications: number;
+  /** 审阅批注：只读成员也能看，用于「谁提、改没改、是否解决」 */
+  comments: CommentWithUser[];
+  /** 成员可绑定的文风画像（只取 id 与名称，团队页下拉用） */
+  styleProfiles: { id: number; name: string }[];
   activities: WorkActivity[];
   memoryCandidates: MemoryCandidate[];
   conflicts: ReturnType<typeof detectMemoryConflicts>;
@@ -75,9 +109,15 @@ export interface WorkspaceData {
   feedback: Feedback[];
   reports: ConsistencyReport[];
   models: ModelConfig[];
+  /** 封面生成用的图像模型（已启用、已定价），与文本模型分开 */
+  imageModels: ModelConfig[];
   taskPrices: TaskPrice[];
   usage: any[];
-  chat: any[];
+  chat: ChatMessage[];
+  /** 当前用户的滚动对话摘要：长对话只带摘要 + 最近几条，避免越聊越贵 */
+  chatSummary: ChatSummary | null;
+  /** 从对话另存的草稿，未应用前不写正文 */
+  drafts: AiDraft[];
   issues: ReturnType<typeof structuralIssues>;
   rhythm: ReturnType<typeof rhythmHealth>;
   pitfalls: ReturnType<typeof pitfallState>;
@@ -92,6 +132,11 @@ export interface WorkspaceData {
     facts: ReturnType<typeof listCanonFacts>;
     pending: ReturnType<typeof pendingSegments>;
     arcSpan: number;
+    /** 自动记忆触顶后的待确认项与当前预算 */
+    gate: {
+      pending: ReturnType<typeof listMemoryGatePending>;
+      budget: ReturnType<typeof memoryBudget>;
+    };
     /** 下一章实际会用到的分层回放：覆盖区间与各层字数占比 */
     recap: ReturnType<typeof formatLayeredRecap>;
   };
@@ -128,7 +173,8 @@ type WorkspaceSection =
   | 'chat'
   | 'usage'
   | 'skillspool'
-  | 'longform';
+  | 'longform'
+  | 'comments';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   overview: ['issues', 'pitfalls', 'preview', 'usage'],
@@ -138,9 +184,8 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   quality: ['issues', 'rhythm', 'pitfalls', 'golden'],
   publish: ['golden'],
   write: ['preview'],
-  chat: ['preview', 'chat'],
-  team: ['preview', 'skillspool'],
-  cowrite: ['preview', 'skillspool'],
+  chat: ['preview', 'chat', 'skillspool'],
+  team: ['preview', 'skillspool', 'comments'],
   toolbox: ['usage'],
   longform: ['longform'],
 };
@@ -157,6 +202,7 @@ const ALL_SECTIONS: WorkspaceSection[] = [
   'usage',
   'skillspool',
   'longform',
+  'comments',
 ];
 
 function sectionsFor(tab?: string): Set<WorkspaceSection> {
@@ -191,6 +237,11 @@ const EMPTY_RHYTHM: ReturnType<typeof rhythmHealth> = {
   missingHooks: [],
   overdueHooks: [],
   volumeClimax: false,
+  dialogueRatio: 0,
+  sceneSwitchRate: 0,
+  lowDialogue: [],
+  highDialogue: [],
+  rapidSwitch: [],
   issues: [],
 };
 
@@ -210,6 +261,7 @@ const EMPTY_MEMORY_STATS: ReturnType<typeof memoryStats> = {
   foreshadowings: 0,
   summaries: 0,
   omitted: [],
+  budget: { sections: [], totalChars: 0, totalTokens: 0, overBudget: false },
 };
 
 /** 长线体检 / 分层记忆未计算时的空值：结构完整，避免长线 Tab 读到 undefined */
@@ -230,10 +282,11 @@ const EMPTY_LONGFORM_LAYERS: WorkspaceData['longformLayers'] = {
   facts: [],
   pending: [],
   arcSpan: ARC_SPAN,
+  gate: { pending: [], budget: { enabled: true, singleLimit: 20, dailyLimit: 100, dailySpent: 0 } },
   recap: { text: '', parts: [], fromIdx: 0, toIdx: 0, counts: { arc: 0, volume: 0, book: 0, canon: 0 } },
 };
 
-export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
+export function loadWorkspace(workId: number, tab?: string, viewerId?: number): WorkspaceData {
   const db = getDb();
   const needs = sectionsFor(tab);
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work;
@@ -272,11 +325,13 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
   const skillsPool = needs.has('skillspool') ? listSkills() : [];
   const workMembers = db
     .prepare(
-      `SELECT m.user_id, m.role, m.created_at, u.name, u.email
+      `SELECT m.user_id, m.role, m.created_at, m.group_id, m.scope_volumes, m.scope_chapters, m.style_profile_id,
+              u.name, u.email
        FROM work_members m JOIN users u ON u.id = m.user_id
        WHERE m.work_id = ? ORDER BY m.id`
     )
     .all(workId) as WorkMemberInfo[];
+  const workGroups = db.prepare(`SELECT * FROM work_groups WHERE work_id = ? ORDER BY sort, id`).all(workId) as WorkGroup[];
   const workOwner =
     (db.prepare(`SELECT id, name, email FROM users WHERE id = ?`).get(work.user_id) as {
       id: number;
@@ -291,10 +346,41 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
        JOIN users u ON u.id = a.assignee_id
        LEFT JOIN chapters c ON c.id = a.chapter_id
        WHERE a.work_id = ?
-       ORDER BY CASE a.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 ELSE 2 END, a.id DESC`
+       ORDER BY CASE a.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'review' THEN 2 WHEN 'approved' THEN 3 ELSE 4 END, a.id DESC`
     )
     .all(workId) as ChapterAssignment[];
+  const comments = needs.has('comments')
+    ? (db
+        .prepare(
+          `SELECT c.*, u.name AS user_name, u.email AS user_email
+           FROM comments c JOIN users u ON u.id = c.user_id
+           WHERE c.work_id = ?
+           ORDER BY c.resolved ASC, c.id DESC LIMIT 200`
+        )
+        .all(workId) as CommentWithUser[])
+    : [];
+  const styleProfiles = needs.has('comments')
+    ? (db
+        .prepare(
+          `SELECT id, name FROM style_profiles
+           WHERE (owner_id = ? AND status IN ('draft','published'))
+              OR (visibility = 'public' AND status = 'published')
+           ORDER BY id DESC LIMIT 40`
+        )
+        .all(work.user_id) as { id: number; name: string }[])
+    : [];
   const activities = getWorkActivities(workId, 40);
+  // 我的待办只取本作品内指派给当前用户、且尚未有结论的任务；逾期用本地日期比较
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const myAssignments = viewerId
+    ? assignments
+        .filter((a) => a.assignee_id === viewerId && a.status !== 'approved' && a.status !== 'done')
+        .map((a) => ({ ...a, overdue: !!(a.due_date && a.due_date < todayStr) }))
+    : [];
+  // 提醒跨作品：总览卡与协作 Tab 角标共用同一份最近记录
+  const notifications = viewerId ? listNotifications(viewerId, 12) : [];
+  const unreadNotifications = viewerId ? unreadNotificationCount(viewerId) : 0;
   const memoryCandidates = db
     .prepare(
       `SELECT m.*, c.idx AS chapter_idx
@@ -323,8 +409,18 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
   const models = (
     db
       .prepare(
-        `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes
-         FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`
+        `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, price_in, price_out, price_unit,
+                kind, group_name, enabled, is_default, whitelist_only, notes, status
+         FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`
+      )
+      .all() as any[]
+  ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
+  const imageModels = (
+    db
+      .prepare(
+        `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, price_in, price_out, price_unit,
+                kind, group_name, enabled, is_default, whitelist_only, notes, status, image_tokens
+         FROM models WHERE kind = 'image' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`
       )
       .all() as any[]
   ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
@@ -334,13 +430,23 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     ? (db.prepare(`SELECT * FROM usage_logs WHERE work_id = ? ORDER BY id DESC LIMIT 10`).all(workId) as any[])
     : [];
   const chat = needs.has('chat')
-    ? // 必须取「最近」80 条再正序排：直接 ORDER BY id ASC LIMIT 80 取的是最早 80 条，
-      // 聊过 80 条之后新消息就再也显示不出来了。
+    ? // 对话按用户隔离：只读本人的线程，其他协作者的记录留在库里但不展示。
+      // 必须取「最近」80 条再正序排，避免聊过 80 条后新消息被截断。
       (db
         .prepare(
-          `SELECT * FROM (SELECT * FROM chat_messages WHERE work_id = ? ORDER BY id DESC LIMIT 80) ORDER BY id ASC`
+          `SELECT * FROM (SELECT * FROM chat_messages WHERE work_id = ? AND user_id = ? ORDER BY id DESC LIMIT 80) ORDER BY id ASC`
         )
-        .all(workId) as any[])
+        .all(workId, viewerId ?? -1) as ChatMessage[])
+    : [];
+  const chatSummary = needs.has('chat') && viewerId
+    ? ((db
+        .prepare(`SELECT * FROM chat_summaries WHERE work_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(workId, viewerId) as ChatSummary | undefined) ?? null)
+    : null;
+  const drafts = needs.has('chat') && viewerId
+    ? (db
+        .prepare(`SELECT * FROM ai_drafts WHERE work_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 20`)
+        .all(workId) as AiDraft[])
     : [];
 
   const nextChapter =
@@ -365,6 +471,10 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
           facts: listCanonFacts(workId, 60),
           pending: pendingSegments(workId),
           arcSpan: ARC_SPAN,
+          gate: {
+            pending: listMemoryGatePending(workId),
+            budget: memoryBudget(viewerId ?? work.user_id),
+          },
           recap: formatLayeredRecap(workId, latestIdx + 1),
         };
       })()
@@ -381,6 +491,8 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     work,
     workOwner,
     workMembers,
+    workGroups,
+    viewerId,
     mainline,
     volumes,
     chapters,
@@ -398,6 +510,11 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     skillUsage,
     agentTasks,
     assignments,
+    myAssignments,
+    notifications,
+    unreadNotifications,
+    comments,
+    styleProfiles,
     activities,
     memoryCandidates,
     conflicts,
@@ -407,9 +524,12 @@ export function loadWorkspace(workId: number, tab?: string): WorkspaceData {
     feedback,
     reports,
     models,
+    imageModels,
     taskPrices,
     usage,
     chat,
+    chatSummary,
+    drafts,
     issues,
     rhythm,
     pitfalls,

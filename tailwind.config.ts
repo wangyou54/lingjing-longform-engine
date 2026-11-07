@@ -103,6 +103,15 @@ const config: Config = {
           '0%': { opacity: '0', transform: 'translateY(5px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },
         },
+        // 下拉面板：120–160ms 淡入 + 轻微位移，关闭即时
+        menuIn: {
+          '0%': { opacity: '0', transform: 'translateY(-4px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        sheetIn: {
+          '0%': { opacity: '0.7', transform: 'translateY(14px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
         // 抽屉（移动端导航）
         slideUp: {
           '0%': { transform: 'translateY(100%)' },
@@ -111,6 +120,8 @@ const config: Config = {
       },
       animation: {
         fadeUp: 'fadeUp .6s cubic-bezier(.16,1,.3,1) both',
+        // 首屏入场：短时长（250ms 内），不拖 LCP
+        riseIn: 'fadeUp .25s cubic-bezier(.16,1,.3,1) both',
         fadeIn: 'fadeIn .5s ease both',
         sheen: 'sheen 2.6s ease-in-out infinite',
         pulseSoft: 'pulseSoft 2.4s ease-in-out infinite',
@@ -119,6 +130,8 @@ const config: Config = {
         popOut: 'popOut .16s ease both',
         slideDown: 'slideDown .2s cubic-bezier(.16,1,.3,1) both',
         tabEnter: 'tabEnter .22s cubic-bezier(.16,1,.3,1) both',
+        menuIn: 'menuIn .14s cubic-bezier(.16,1,.3,1) both',
+        sheetIn: 'sheetIn .16s cubic-bezier(.16,1,.3,1) both',
         slideUp: 'slideUp .3s cubic-bezier(.16,1,.3,1) both',
       },
     },

@@ -10,13 +10,9 @@ import {
   CheckCircle2,
   XCircle,
   Copy,
-  ArrowRight,
   BookOpen,
-  Smartphone,
   FileText,
   Package,
-  Palette,
-  Settings2,
   MessageSquare,
   ThumbsUp,
   ThumbsDown,
@@ -31,6 +27,26 @@ import CoverManager from '@/components/workspace/CoverManager';
 import { Select } from '@/components/ui/Select';
 import { useToast } from '@/components/ui/Toast';
 import { cn, countWords, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
+
+type ExportFormat = 'txt' | 'md' | 'docx' | 'split' | 'epub' | 'pdf';
+
+const EXPORT_EXT: Record<ExportFormat, string> = {
+  txt: 'txt',
+  md: 'md',
+  docx: 'docx',
+  split: 'zip',
+  epub: 'epub',
+  pdf: 'pdf',
+};
+
+const EXPORT_LABEL: Record<ExportFormat, string> = {
+  txt: 'TXT',
+  md: 'Markdown',
+  docx: 'Word',
+  split: '分章 ZIP',
+  epub: 'EPUB',
+  pdf: 'PDF',
+};
 
 const PLATFORM_REF: Record<string, { words: string; opening: string; rhythm: string }> = {
   起点中文网: { words: '单章 2500—4000 字，重要章节可到 5000', opening: '第一章 3000 字内抛出核心冲突或金手指，前 3 章完成第一次小高潮', rhythm: '日更 4000—6000 字，每章结尾挂钩，每 3—5 章一个小高潮' },
@@ -64,7 +80,6 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
   const [exporting, setExporting] = useState<string | null>(null);
   const { toast } = useToast();
   const router = useRouter();
-  const c = coverStyle(form.cover_style);
   const titleAssets = assets.filter((a) => a.kind === 'title');
   const synopsisAssets = assets.filter((a) => a.kind === 'synopsis');
   const coverAssets = assets.filter((a) => a.kind === 'cover');
@@ -153,7 +168,11 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
       } else toast(res.error || '删除失败', 'error');
     });
 
-  const downloadFormat = async (format: 'epub' | 'pdf') => {
+  /**
+   * 六种格式统一走 fetch 下载：失败时能读取服务端返回的可读原因并 toast，
+   * 避免 TXT/MD/DOCX/ZIP 直链把 401/403/503 的纯文本错误页当成文件下给用户。
+   */
+  const downloadFormat = async (format: ExportFormat) => {
     setExporting(format);
     try {
       const res = await fetch(`/api/export/${work.id}?format=${format}`);
@@ -165,10 +184,10 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${work.title}.${format}`;
+      a.download = `${work.title}.${EXPORT_EXT[format]}`;
       a.click();
       URL.revokeObjectURL(url);
-      toast(`${format.toUpperCase()} 已生成并开始下载`, 'success');
+      toast(`${EXPORT_LABEL[format]} 已生成并开始下载`, 'success');
       router.refresh();
     } catch (e) {
       toast(e instanceof Error ? e.message : '导出失败', 'error');
@@ -309,24 +328,17 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
               </div>
               <p className="mt-1 text-[9.5px] leading-relaxed text-ink-400">带章节标题的整本合稿，可直接交给平台或排版工具。超出当前平台单章上限的长章会按段落自动切分。</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <a href={`/api/export/${work.id}?format=txt`} className="btn-secondary flex-1 !py-2 !text-[10.5px]"><Download size={11} /> TXT</a>
-                <a href={`/api/export/${work.id}?format=md`} className="btn-secondary flex-1 !py-2 !text-[10.5px]"><Download size={11} /> Markdown</a>
-                <a href={`/api/export/${work.id}?format=docx`} className="btn-secondary flex-1 !py-2 !text-[10.5px]"><Download size={11} /> Word</a>
-                <a href={`/api/export/${work.id}?format=split`} className="btn-secondary flex-1 !py-2 !text-[10.5px]"><Download size={11} /> 分章 ZIP</a>
-                <button
-                  onClick={() => downloadFormat('epub')}
-                  disabled={!!exporting}
-                  className="btn-secondary flex-1 !py-2 !text-[10.5px]"
-                >
-                  {exporting === 'epub' ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />} EPUB
-                </button>
-                <button
-                  onClick={() => downloadFormat('pdf')}
-                  disabled={!!exporting}
-                  className="btn-secondary flex-1 !py-2 !text-[10.5px]"
-                >
-                  {exporting === 'pdf' ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />} PDF
-                </button>
+                {(['txt', 'md', 'docx', 'split', 'epub', 'pdf'] as ExportFormat[]).map((format) => (
+                  <button
+                    key={format}
+                    onClick={() => downloadFormat(format)}
+                    disabled={!!exporting}
+                    className="btn-secondary flex-1 !py-2 !text-[10.5px]"
+                  >
+                    {exporting === format ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                    {' '}{EXPORT_LABEL[format]}
+                  </button>
+                ))}
               </div>
               <p className="mt-2 text-[8.5px] leading-relaxed text-ink-400">EPUB 适合手机阅读器；PDF 使用本机 Chrome / Edge 无头打印，首次生成可能需要几秒。</p>
             </div>
@@ -461,10 +473,12 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
 
       <aside className="space-y-4">
         <Card className="!p-4">
-          <SectionHeading title="作品封面" desc="AI 生成或本地上传，比例 2:3。" />
+          <SectionHeading title="作品封面" desc="AI 生成或本地上传，可选竖版与方图。" />
           <CoverManager
             work={{ id: work.id, title: form.title || work.title, genre: work.genre, cover_style: form.cover_style, cover_url: work.cover_url }}
             canEdit={canManage}
+            imageModels={data.imageModels}
+            textModels={data.models}
           />
         </Card>
 

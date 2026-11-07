@@ -545,3 +545,206 @@ migrate 里按「版本 < 2 且内容长度 < 400」判断是否需要升级，�
 - `npm run build`：通过
 - 模板升级：`chat_command` 由 v1（295 字符）升到 v2
 - chat Tab 正常渲染，动作卡片与清空按钮就位
+
+---
+
+# v3 安全与工程化优化计划
+
+> 制定日期：2026-11-06
+> 依据：2026-11-06 只读体检结论；2026-11-01 的 v2 功能优化已全部落地
+> 变更前备份：`data/backups/lingjing-20261106-1743.db`（1.81 MB）
+> 约束：不改写用户真实作品内容；保持现有 UI 与交互；完成后必须 `npm run typecheck` + `npm run build`；不提交 Git。
+
+## 一、现状概述
+
+- 项目形态：Next.js 15.5 App Router + React 19 + TypeScript 全栈单体，SQLite（`better-sqlite3`）单文件存储，Server Actions + SSE 接口，无 ORM，41 张表。
+- 完成度：v2 的功能优化（流式生成、长篇分层记忆、技能市场、协作角色、计费、运营后台、图谱）已全部完成；生产构建存在，服务当前未运行。
+- 数据规模：2 个用户、2 部作品、8 章、1,238 字、0 章定稿、4 个技能包、15 个模型、43 条任务价目、34 条用量、62 条流水。
+- 结论：功能接近可用，短板集中在**安全基线、计费并发正确性、启动环境校验与工程化设施**。
+
+## 二、问题清单与修复方案
+
+### 阶段一 · 安全（必须）
+
+#### 1. 管理员默认口令
+
+- 表现与影响：老库管理员仍为 `admin1234`，公网可访问即等于后门；只改种子逻辑无法覆盖已存在账号。
+- 修复方案：种子口令改为 `LJ_ADMIN_PASSWORD`，缺失时生成随机口令并仅在轮换/首次初始化时打印；启动迁移检测所有 admin 是否仍能通过 `admin1234`，命中即强制轮换并写审计；登录入口额外拒绝默认口令。
+- 涉及文件：`lib/db.ts`、`lib/actions/auth.ts`、`lib/crypto.ts`。
+- 风险与回滚：老库口令会被改写，回滚需恢复备份库并回退代码；随机口令只在日志出现一次，必须立即记录。
+- 验收标准：用 `admin1234` 登录失败；用 `LJ_ADMIN_PASSWORD`（或日志中的随机口令）登录成功；库中不存在可通过默认口令验证的 admin。
+
+#### 2. API Key 明文
+
+- 表现与影响：`models.api_key` 明文入库，运营后台把原文下发到浏览器，管理员备份等于裸密钥包。
+- 修复方案：新增 AES-256-GCM 加密层，密钥来源优先 `LJ_KEY_ENCRYPTION_SECRET`，否则使用自动生成的 `data/.key-secret`；启动时把历史明文迁移为密文；网关集中解密；运营后台只下发 `has_key` 布尔值；后台备份导出临时副本时清空 `models.api_key`。
+- 涉及文件：新增 `lib/secrets.ts`；修改 `lib/db.ts`、`lib/ai/gateway.ts`、`lib/actions/admin.ts`、`app/admin/models/page.tsx`、`components/admin/ModelManager.tsx`、`app/api/admin/backup/route.ts`。
+- 风险与回滚：加密密钥丢失将无法解密（须与数据库一起备份）；回滚需同时恢复库与代码，否则密文无法被旧代码读取。
+- 验收标准：库中所有非空 `api_key` 均以 `enc:v1:` 开头；后台页面与接口不再返回 Key 原文；下载备份的 `models.api_key` 为空；缺失密钥源时启动报明确错误。
+
+#### 3. 会话 Cookie Secure
+
+- 表现与影响：会话 Cookie 无 `Secure`，HTTPS 下仍可能经 HTTP 泄露。
+- 修复方案：按请求 `x-forwarded-proto` 判断自动加 `Secure`；支持 `LJ_COOKIE_SECURE=1` 强制开启；本地 HTTP 不开启以免登录失效。
+- 涉及文件：`lib/auth.ts`。
+- 风险与回滚：反代未透传协议时会保持非 Secure（功能不受影响）；可用环境变量强制。
+- 验收标准：本地 HTTP 登录正常；模拟 `x-forwarded-proto: https` 时会话 Cookie 带 `Secure`。
+
+#### 4. 统一入口防线与限流（必须）
+
+- 表现与影响：鉴权分散在各页面，无统一拦截；登录与生成接口可被暴力刷取。
+- 修复方案：新增 `middleware.ts`，保护 `/app`、`/admin`、写操作 API；无会话直接 401/重定向；新增进程内固定窗口限流（登录 10 次/5 分钟、AI 30 次/分钟、其他写 API 120 次/分钟），超限返回 429 + `Retry-After`。
+- 涉及文件：新增 `middleware.ts`、`lib/rate-limit.ts`。
+- 风险与回滚：限流为进程内计数，多实例不共享；误伤时可调阈值或临时移除 matcher。
+- 验收标准：未登录访问 `/app` 跳登录、访问生成 API 返回 401；连续超限请求返回 429。
+
+#### 5. CSRF（必须）
+
+- 表现与影响：仅依赖 SameSite=Lax，跨站写请求缺少显式来源校验。
+- 修复方案：middleware 对所有写方法（Server Actions 与 API）校验 `Origin`/`Referer` 与 `Host` 同源；`Sec-Fetch-Site: cross-site` 直接 403；支持 `LJ_ALLOWED_ORIGINS` 白名单。
+- 涉及文件：`middleware.ts`。
+- 风险与回滚：反向代理改写 Host 时可能误判，需配置允许来源；回滚只需移除同源校验分支。
+- 验收标准：跨站 Origin 的 POST 返回 403；同源 Server Action 正常执行。
+
+### 阶段二 · 计费与启动（必须）
+
+#### 6. 原子扣费
+
+- 表现与影响：`debitUser` 为「读余额—计算—写余额」，多进程/并发下可能少扣或扣成负数。
+- 修复方案：用 `IMMEDIATE` 事务包裹读取、条件更新（`quota_points >= ? AND points >= ?`）与流水写入；退款、结算、管理调账同样事务化。
+- 涉及文件：`lib/billing.ts`、`lib/ai/gateway.ts`。
+- 风险与回滚：写锁时间变长，极端高并发下可能 `SQLITE_BUSY`；回滚恢复旧函数并保留备份。
+- 验收标准：余额不足时扣费失败且余额不变；并发扣费不出现负余额；流水与余额一致。
+
+#### 7. 启动脚本 Node 版本
+
+- 表现与影响：`better-sqlite3` 原生模块与 Node ABI 绑定，版本不符直接 `ERR_DLOPEN_FAILED`。
+- 修复方案：`启动网站.bat` 校验 Node 主版本（要求 24.x），并实际 `require('better-sqlite3')` 预检；失败时提示安装 Node 24 或执行 `npm rebuild better-sqlite3`，不继续启动。
+- 涉及文件：`启动网站.bat`。
+- 风险与回滚：仅增加前置检查，无运行时影响。
+- 验收标准：Node 版本不符时输出中文指引并停止；版本正确时正常启动。
+
+### 阶段三 · 功能缺口
+
+#### 8. 图像模型与封面出图（必须）
+
+- 表现与影响：15 个模型全为 `kind=chat`，封面第二步直接报「还没有配置图像模型」；后台编辑不允许改 `kind`，新建时也不保存端点/Key。
+- 修复方案：后台 `kind` 可编辑、创建时保存 `api_base`/`api_key`（加密）；启动迁移在无图像模型时从现有 OpenAI 兼容通道自动接入 `gpt-image-1` 作为兜底，可后台改模型 ID。
+- 涉及文件：`lib/db.ts`、`lib/actions/admin.ts`、`components/admin/ModelManager.tsx`、`lib/ai/gateway.ts`。
+- 风险与回滚：自动接入的模型是否被第三方通道支持无法离线保证；可后台改为 `dall-e-3` 或禁用，不影响文本模型。
+- 验收标准：`pickImageModel` 能取到 `kind=image` 模型；封面接口不再报「未配置图像模型」；后台新增/编辑图像模型生效。
+
+#### 9. PDF 导出依赖浏览器（必须）
+
+- 表现与影响：本机无 Chrome/Edge 时抛未处理异常，用户只看到 500。
+- 修复方案：`buildPdf` 抛出可操作中文错误（安装浏览器 / `LJ_CHROME_PATH` / 改用 DOCX/EPUB）；导出路由捕获后返回 503 纯文本并附降级建议。
+- 涉及文件：`lib/export/pdf.ts`、`app/api/export/[workId]/route.ts`。
+- 风险与回滚：仅错误信息与状态码变化，不影响其他导出格式。
+- 验收标准：移除浏览器路径后请求 PDF 返回 503 和明确指引；其他格式不受影响。
+
+### 阶段四 · 工程化收尾（必须，除取舍项）
+
+#### 10. ESLint 可用
+
+- 表现与影响：`npm run lint` 无依赖、无配置，形同虚设。
+- 修复方案：安装 `eslint` + `eslint-config-next`，新增 `.eslintrc.json`；只修复阻塞性错误与明显告警，不做大规模业务重构。
+- 涉及文件：`package.json`、`package-lock.json`、`.eslintrc.json`。
+- 风险与回滚：新版规则可能带来大量告警；可先降级为 warn。
+- 验收标准：`npm run lint` 退出码 0。
+
+#### 11. 最小自动化测试
+
+- 表现与影响：零自动化测试，回归全靠手工。
+- 修复方案：用 `node:test` + `tsx`，新增 `tests/`，覆盖鉴权角色判定、扣费余额与不足拦截、长篇记忆装配输出；`LJ_DB_PATH` 支持测试临时库。
+- 涉及文件：`package.json`、`lib/db.ts`、新增 `tests/**`。
+- 风险与回滚：测试使用临时库，不触碰真实数据；可随时删除 `tests/` 与 scripts。
+- 验收标准：`npm test` 全绿，且运行后真实 `data/lingjing.db` 无变化。
+
+#### 12. README
+
+- 表现与影响：关键说明散落在 `docs/` 与 `.workbuddy`，新人无法快速上手。
+- 修复方案：新增根 `README.md`，收敛技术栈、目录、启动、环境变量、数据库、备份恢复、安全配置与取舍项。
+- 涉及文件：`README.md`。
+- 风险与回滚：纯文档，无风险。
+- 验收标准：按 README 可从零启动、备份、恢复、修改管理员口令。
+
+#### 13. 工作区残留
+
+- 表现与影响：`tsconfig.tsbuildinfo`、`.screenshots`、孤立 WAL/SHM 伴生文件、遗漏的忽略规则造成噪音与误提交风险。
+- 修复方案：删除可再生成的残留；保留 `.workbuddy` 项目记忆；`.gitignore` 补 `coverage`、`.eslintcache`、测试临时文件、SQLite 伴生文件。
+- 涉及文件：`.gitignore`、工作区文件。
+- 风险与回滚：只删可再生成产物，不动源码、文档、作品数据与备份。
+- 验收标准：`git status` 干净或仅显示本次源码改动；备份库与作品数据完整。
+
+#### 14. notFound 返回 200（可修则修）
+
+- 表现与影响：父级 layout 先 flush，作品不存在时页面内容是 404 但状态码 200，影响 SEO 与监控。
+- 修复方案：优先尝试在页面 metadata 阶段做存在性检查并触发 `notFound()`；若 Next 流式限制导致状态码仍无法改写，则记录为已知限制，不做高风险路由重构。
+- 涉及文件：`app/app/works/[id]/page.tsx`。
+- 风险与回滚：metadata 增加一次查询；回滚删除该导出即可。
+- 验收标准：不存在的作品返回 404；不存在时不泄露作品数据。
+
+#### 15. Anthropic 流式与推理模型 temperature
+
+- 表现与影响：Anthropic 走非流式回退；o1/o3/gpt-5 类模型可能拒绝 `temperature`，导致请求 400。
+- 修复方案：实现 Anthropic SSE 流式解析（`content_block_delta` / usage）；按模型能力裁剪 `temperature`；无法真实验证的部分在结论中标注。
+- 涉及文件：`lib/ai/gateway.ts`。
+- 风险与回滚：上游协议差异可能导致流式解析失败；保留非流式兜底路径。
+- 验收标准：Anthropic 模型可流式返回增量文本；推理模型请求不再携带不支持的参数。
+
+### 取舍项（不在本轮强制实施）
+
+| 项 | 现状 | 理由 |
+| --- | --- | --- |
+| 搜索换 FTS5 | `instr()` 全表扫描，90 万字实测 13ms | 当前规模完全够用，引入虚表与触发器会扩大迁移面；待真实用户量上来再做 |
+| `CoWriteTab` 与写作台合并 | 两入口功能有重叠 | 合并涉及交互与用户习惯，非缺陷；保持现状避免 UI 回归 |
+
+## 三、阶段顺序与进度
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| 阶段一 | 1–5 安全基线 | 已完成 |
+| 阶段二 | 6 原子扣费、7 启动校验 | 已完成 |
+| 阶段三 | 8 图像模型、9 PDF 错误 | 已完成 |
+| 阶段四 | 10–15 工程化收尾 | 已完成（14 与 15 见下方限制说明） |
+| 收尾验证 | typecheck / build / HTTP 冒烟 | 已完成 |
+
+> 本文档随执行推进更新状态；完成一项即改为「已完成」并补充验证结果。
+
+## 四、v3 执行结果（2026-11-06 更新）
+
+### 已完成项与验证证据
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| 1 管理员默认口令 | 已完成 | 启动迁移检测到 admin 仍可用 `admin1234`，已自动轮换并写审计；登录入口额外拒绝默认口令。`npm test` 中「登录入口拒绝默认口令」通过 |
+| 2 API Key 加密 | 已完成 | 启动日志「已将历史明文模型 Key 迁移为加密存储」；库中 16 条非空 Key 全部以 `enc:v1:` 开头；后台页面改为只下发 `has_key`；备份接口响应头 `X-Backup-Keys: stripped`，下载副本非空 Key 计数为 0 |
+| 3 Cookie Secure | 已完成 | 按 `x-forwarded-proto` / `x-forwarded-ssl` / `LJ_COOKIE_SECURE` 判断，本地 HTTP 登录实测正常 |
+| 4 middleware + 限流 | 已完成 | `GET /app` 无 Cookie → 307 跳登录；带会话 → 200；`POST /api/generate/chapter` 无 Cookie → 401 |
+| 5 CSRF | 已完成 | `POST /api/covers/upload` 携带跨站 Origin → 403 |
+| 6 原子扣费 | 已完成 | `debitUser`/`refundUser`/`adminAdjustUser` 改为 `IMMEDIATE` 事务 + 条件更新；`npm test` 覆盖扣费、余额不足抛错、退款与流水 |
+| 7 启动脚本 Node 校验 | 已完成 | `启动网站.bat` 校验 Node 主版本 24.x，并在 `npm install` 后真实 `require('better-sqlite3')` 预检 |
+| 8 图像模型 | 已完成 | 启动迁移自动接入 `gpt-image-1`（`kind=image, enabled=1, is_default=1`, id=25）；后台 `kind`/`api_base`/`api_key` 可配置 |
+| 9 PDF 错误降级 | 已完成（已实机验证） | 用 `LJ_CHROME_PATH` 指向不存在的可执行文件启动服务，实测导出返回 `503 text/plain; charset=utf-8` + `X-PDF-Fallback: docx,epub,split`，正文为可操作指引；恢复环境后 PDF 正常 200 / 163,598 字节。`LJ_CHROME_PATH` 现为权威配置，配错时明确报错而不是悄悄改用其他浏览器 |
+| 10 ESLint | 已完成 | 安装 `eslint@8.57.1` + `eslint-config-next`，新增 `.eslintrc.json`；`npm run lint` 退出码 0（仅告警） |
+| 11 最小测试 | 已完成 | `npm test`：19 pass / 0 fail（鉴权角色、默认口令拒绝、扣费/退款、长篇记忆装配、密钥加解密、CSRF、限流、PDF 错误、SSE 解析与参数重试） |
+| 12 README | 已完成 | 新增根 `README.md` 与 `.env.example` |
+| 13 工作区清理 | 已完成 | 删除 `tsconfig.tsbuildinfo`、`.screenshots`、备份目录内 0 字节 `.db-wal` 与 `.db-shm`；`.gitignore` 补 `coverage/`、`.eslintcache`、`*.db-wal`、`*.db-shm`、`tests/*.tmp` |
+| 14 notFound 200 | 结论：保持现状（已定位根因） | `generateMetadata` 检查无效，因为 `app/app/loading.tsx` + `app/app/works/[id]/loading.tsx` 两级 Suspense 边界让壳层先 flush。开发模式实测：单独移除任一层仍 200，两层同时移除才返回 404。移除会丢失现有加载骨架屏（交互回退），中间件方案又需为每次详情页导航增加一次内部请求且 Edge 无法读 SQLite，均判定为高风险，故保留 200 + 正确 404 内容 |
+| 15 Anthropic 流式与 temperature | 已完成（分支已被单元测试覆盖，真实上游未验证） | SSE 解析抽到 `lib/ai/streams.ts`，`callAnthropicStream` 支持 SSE 与非 SSE 回退；`supportsTemperature` 对 gpt-5/gpt-6/o1/o3/o4 裁剪 `temperature`；OpenAI 流式/非流式与 Anthropic 的 400 温度错误去参重试用本地 HTTP 服务逐一测过（见 `tests/ai-stream.test.ts`）。因无真实 Anthropic/推理模型凭据，上游真实响应仍未端到端验证 |
+
+### 处理结果汇总
+
+- 备份：`data/backups/lingjing-20261106-1743.db`（1.81 MB），改库前完成。
+- `npm run typecheck`：0 错误。
+- `npm run lint`：退出码 0（仅未使用变量等告警）。
+- `npm test`：19 pass / 0 fail（core 4 条 + 安全 5 条 + AI 流式/参数 10 条）。
+- `npm run build`：成功，30 个静态页面；启动迁移日志三条（Key 加密、口令轮换、图像模型接入）。
+- 构建内存：本机默认堆较小时 `next build` 曾报 `Zone Allocation failed`，设置 `NODE_OPTIONS=--max-old-space-size=4096` 后构建成功；该提示已写入 README。
+- 二次复核：Key 加密日志改为仅在实际迁移时输出，避免每次启动误报。
+- 数据规模未变：2 部作品（id 9《双魂龙神》、id 10《龙神纪元》）、8 章、1,238 字、16 个模型；未改写任何作品内容。
+- PDF 降级实机验证：`LJ_CHROME_PATH=C:\lj-nonexistent\chrome.exe` 启动后导出 → `503 text/plain; charset=utf-8` + `x-pdf-fallback: docx,epub,split`，正文含安装浏览器 / 配置路径 / 改用 DOCX·EPUB·ZIP 三条指引；恢复默认环境后导出 → 200 `application/pdf` 163,598 字节。
+- notFound 实机实验：开发模式下单独移除 `app/app/loading.tsx` 或 `app/app/works/[id]/loading.tsx` 仍为 200，两层同时移除才为 404；因会丢失加载骨架屏，未采纳。
+- HTTP 冒烟（最终构建）：首页 200；`/app` 未登录 307 / 已登录 200；`/api/export/9?format=md` 200 `text/markdown` 4,655 字节；`/api/export/9?format=pdf` 200 `application/pdf`；`/api/generate/chapter` 无 Cookie 401、跨站 Origin 403；`/api/admin/backup` 200 且 `x-backup-keys: stripped`。
+- 浏览器登录冒烟：使用 `LJ_ADMIN_PASSWORD` 口令登录成功，落点为 `/app` 工作台。
+- 未提交 Git。

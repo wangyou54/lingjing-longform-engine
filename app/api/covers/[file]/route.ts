@@ -10,6 +10,7 @@ const MIME: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
+  svg: 'image/svg+xml',
 };
 
 /**
@@ -37,6 +38,10 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ file: stri
   return new Response(new Uint8Array(buf), {
     headers: {
       'Content-Type': mime,
+      // SVG 是服务端合成的静态封面，禁止脚本与外链，避免被当成可执行文档
+      ...(ext === 'svg'
+        ? { 'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'" }
+        : {}),
       // 文件名带时间戳，内容不会变，可以长缓存
       'Cache-Control': 'public, max-age=31536000, immutable',
     },

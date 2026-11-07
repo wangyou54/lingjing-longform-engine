@@ -2,7 +2,7 @@ import { notFound, redirect } from 'next/navigation';
 import { canAccessWork, getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { buildMemoryBundle, buildChapterPrompt, memoryStats } from '@/lib/memory';
-import { getTaskPrice, pickModel } from '@/lib/billing';
+import { getTaskPrice, pickModel, MODEL_USABLE_SQL } from '@/lib/billing';
 import { estimateCost } from '@/lib/pricing';
 import { parseJSON } from '@/lib/utils';
 import { listSkills } from '@/lib/skills';
@@ -43,8 +43,9 @@ export default async function ChapterEditorPage({
     .all(chapter.id) as any[];
   const models = db
     .prepare(
-      `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes
-       FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`
+      `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, price_in, price_out, price_unit,
+              kind, group_name, enabled, is_default, whitelist_only, notes
+       FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`
     )
     .all() as any[];
   const writeTask = getTaskPrice('write_chapter');

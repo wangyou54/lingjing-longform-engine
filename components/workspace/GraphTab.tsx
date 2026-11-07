@@ -15,6 +15,7 @@ import {
 import type { WorkspaceData } from '@/lib/workspace';
 import type { CharacterCard } from '@/lib/types';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
+import { PillNav } from '@/components/ui/PillNav';
 import { cn, parseJSON } from '@/lib/utils';
 
 const W = 880;
@@ -708,25 +709,32 @@ export default function GraphTab({ data }: { data: WorkspaceData }) {
       <div className="space-y-3">
         <Card className="!p-0 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.06] px-4 py-3">
-            <div className="inline-flex rounded-full bg-ink-900/[0.04] p-1">
-              {[
-                { key: 'relation' as const, label: '人物关系', icon: Network, count: charInfos.length },
-                { key: 'map' as const, label: '地图图谱', icon: MapPin, count: map.places },
-              ].map((item) => (
-                <button
-                  key={item.key}
-                  onClick={() => switchView(item.key)}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] transition',
-                    view === item.key ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-500 hover:text-ink-800'
-                  )}
-                >
-                  <item.icon size={12} />
-                  {item.label}
-                  <span className={cn('num text-[9.5px]', view === item.key ? 'text-ink-400' : 'text-ink-400/70')}>{item.count}</span>
-                </button>
-              ))}
-            </div>
+            <PillNav
+              ariaLabel="图谱视图切换"
+              size="sm"
+              value={view}
+              onChange={(k) => switchView(k as typeof view)}
+              items={[
+                {
+                  key: 'relation',
+                  label: (
+                    <>
+                      人物关系 <span className="num opacity-60">{charInfos.length}</span>
+                    </>
+                  ),
+                  icon: <Network size={12} />,
+                },
+                {
+                  key: 'map',
+                  label: (
+                    <>
+                      地图图谱 <span className="num opacity-60">{map.places}</span>
+                    </>
+                  ),
+                  icon: <MapPin size={12} />,
+                },
+              ]}
+            />
             <div className="flex items-center gap-1.5">
               <span className="hidden text-[9.5px] text-ink-400 sm:inline">拖拽节点可微调位置</span>
               <button onClick={reflow} className="btn-ghost !py-1.5 !text-[10.5px]">

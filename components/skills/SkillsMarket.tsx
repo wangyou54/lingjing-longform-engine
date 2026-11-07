@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  AlertTriangle,
   Check,
   FileText,
   Loader2,
@@ -11,7 +12,6 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  X,
   PackagePlus,
 } from 'lucide-react';
 import { deleteSkillAction, loadSkillAction, mountSkillAction } from '@/lib/actions/skills';
@@ -19,9 +19,25 @@ import type { SkillRecord } from '@/lib/skills';
 import { Badge, Card, EmptyState } from '@/components/ui/primitives';
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 import { cn } from '@/lib/utils';
 
 const CATEGORIES = ['全部', '写作方法', '结构工具', '文风调校', '题材模板'];
+
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+type UploadPhase = 'uploading' | 'verifying' | 'done' | 'error' | 'duplicate';
+
+interface UploadState {
+  phase: UploadPhase;
+  progress: number;
+  message: string;
+  duplicate?: {
+    duplicate: { key: string; name: string; version: string; status: string; source: string };
+    canOverwrite: boolean;
+  };
+  confirmOverwrite: boolean;
+}
 
 function fmtBytes(n: number): string {
   if (!n) return '—';
@@ -46,13 +62,14 @@ export default function SkillsMarket({
   const router = useRouter();
   const { toast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
+  const uploadFileRef = useRef<File | null>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('全部');
   const [mountSet, setMountSet] = useState<string[]>(mounted);
   const [detail, setDetail] = useState<SkillRecord | null>(null);
   const [detailLoading, setDetailLoading] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [uploadState, setUploadState] = useState<UploadState | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -94,27 +111,82 @@ export default function SkillsMarket({
     router.refresh();
   };
 
-  const upload = async (file: File) => {
-    setUploading(true);
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      const res = await fetch('/api/skills/upload', { method: 'POST', body: form });
-      const data = await res.json().catch(() => ({ ok: false, error: '返回格式异常' }));
-      if (!res.ok || !data.ok) {
-        toast(data.error || '上传失败', 'error');
+  const startUpload = (file: File, mode: 'upload' | 'overwrite' | 'new-version' = 'upload', existingKey?: string) => {
+    uploadFileRef.current = file;
+    setUploadState({ phase: 'uploading', progress: 0, message: '', confirmOverwrite: false });
+
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mode', mode);
+    if (existingKey) form.append('existingKey', existingKey);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/skills/upload');
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      setUploadState((prev) => (prev ? { ...prev, progress: Math.round((e.loaded / e.total) * 100) } : prev));
+    };
+    // 上传字节已完成，服务端仍在解析 zip 与校验 SKILL.md
+    xhr.upload.onload = () => {
+      setUploadState((prev) => (prev ? { ...prev, phase: 'verifying', progress: 100 } : prev));
+    };
+    xhr.onerror = () => {
+      setUploadState((prev) =>
+        prev ? { ...prev, phase: 'error', message: '网络中断或服务不可用，请检查网络后重试。' } : prev
+      );
+    };
+    xhr.onload = () => {
+      let data: any = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = {};
+      }
+      if (xhr.status === 200 && data.ok) {
+        setUploadState((prev) => (prev ? { ...prev, phase: 'done', message: data.message || '上传成功' } : prev));
+        toast(data.message || '上传成功', 'success');
+        router.refresh();
         return;
       }
-      if (data.status === 'pending') {
-        toast(`《${data.name}》已提交审核：${data.fileCount} 个文件。管理员通过后会出现在广场。`, 'success');
-      } else {
-        toast(`已收录《${data.name}》：${data.fileCount} 个文件，${fmtBytes(data.totalBytes)}`, 'success');
+      if (data.code === 'DUPLICATE') {
+        setUploadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'duplicate',
+                message: data.error || '已存在同名同版本技能包',
+                duplicate: { duplicate: data.duplicate, canOverwrite: !!data.canOverwrite },
+              }
+            : prev
+        );
+        return;
       }
-      router.refresh();
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
+      setUploadState((prev) =>
+        prev
+          ? { ...prev, phase: 'error', message: data.error || `上传失败（HTTP ${xhr.status}），请稍后重试。` }
+          : prev
+      );
+    };
+    xhr.send(form);
+  };
+
+  const pickFile = (file: File) => {
+    if (!/\.zip$/i.test(file.name)) {
+      toast('只支持 .zip 技能包，请把 SKILL.md 与参考资料打包成 zip 后上传', 'error');
+      return;
     }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(`压缩包 ${(file.size / 1024 / 1024).toFixed(1)}MB，超过 4MB 上限`, 'error');
+      return;
+    }
+    void startUpload(file);
+  };
+
+  const closeUpload = () => {
+    const phase = uploadState?.phase;
+    if (phase === 'uploading' || phase === 'verifying') return;
+    setUploadState(null);
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const unfinished = submissions.filter((s) => s.status !== 'published');
@@ -158,15 +230,20 @@ export default function SkillsMarket({
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void upload(f);
+                  if (f) pickFile(f);
                 }}
               />
               <button
                 onClick={() => fileRef.current?.click()}
-                disabled={uploading}
+                disabled={uploadState?.phase === 'uploading' || uploadState?.phase === 'verifying'}
                 className="btn-primary !py-2 !text-[11.5px]"
               >
-                {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />} 上传技能包
+                {uploadState?.phase === 'uploading' || uploadState?.phase === 'verifying' ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Upload size={12} />
+                )}{' '}
+                上传技能包
               </button>
             </>
           )}
@@ -198,18 +275,12 @@ export default function SkillsMarket({
       )}
 
       <div className="mb-4 flex flex-wrap items-center gap-1.5">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            onClick={() => setCategory(c)}
-            className={cn(
-              'rounded-full px-3 py-1 text-[10.5px] transition hairline',
-              category === c ? 'bg-ink-900 text-white' : 'bg-white/55 text-ink-500 hover:bg-white'
-            )}
-          >
-            {c}
-          </button>
-        ))}
+        <ChipGroup
+          ariaLabel="技能分类筛选"
+          value={category}
+          onChange={setCategory}
+          options={CATEGORIES.map((c) => ({ value: c, label: c }))}
+        />
         <span className="ml-1 text-[10px] text-ink-400">
           共 {filtered.length} 个{workId ? ` · 已挂载 ${mountSet.length} 个` : ''}
         </span>
@@ -362,6 +433,139 @@ export default function SkillsMarket({
                 {detail.content}
               </pre>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!uploadState}
+        onClose={closeUpload}
+        title="上传技能包"
+        desc={uploadFileRef.current?.name || ''}
+        width="max-w-lg"
+      >
+        {uploadState && (
+          <div className="space-y-3">
+            {uploadState.phase === 'uploading' && (
+              <div>
+                <p className="flex items-center gap-2 text-[12px] text-ink-700">
+                  <Loader2 size={13} className="animate-spin text-ink-400" /> 上传中 {uploadState.progress}%
+                </p>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink-900/[0.07]">
+                  <div className="h-full bg-ink-900 transition-all" style={{ width: `${uploadState.progress}%` }} />
+                </div>
+              </div>
+            )}
+
+            {uploadState.phase === 'verifying' && (
+              <div className="flex items-start gap-2 rounded-xl bg-ink-900/[0.03] px-3 py-2.5">
+                <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-ink-400" />
+                <div>
+                  <p className="text-[11.5px] text-ink-700">解析与校验中…</p>
+                  <p className="mt-0.5 text-[9.5px] leading-relaxed text-ink-400">
+                    正在检查 zip 结构、路径安全、文件数量与大小、SKILL.md 清单字段，请稍候。
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {uploadState.phase === 'done' && (
+              <div className="flex items-start gap-2 rounded-xl bg-jade-50/60 px-3 py-2.5">
+                <Check size={13} className="mt-0.5 shrink-0 text-jade-600" />
+                <p className="text-[11.5px] leading-relaxed text-ink-700">{uploadState.message}</p>
+              </div>
+            )}
+
+            {uploadState.phase === 'error' && (
+              <div className="flex items-start gap-2 rounded-xl bg-seal-50/70 px-3 py-2.5">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0 text-seal-600" />
+                <p className="text-[11.5px] leading-relaxed text-ink-700">{uploadState.message}</p>
+              </div>
+            )}
+
+            {uploadState.phase === 'duplicate' && uploadState.duplicate && (
+              <div className="space-y-2.5">
+                <div className="flex items-start gap-2 rounded-xl bg-[#fdf8ec] px-3 py-2.5">
+                  <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[#8a6417]" />
+                  <p className="text-[11px] leading-relaxed text-[#8a6417]">{uploadState.message}</p>
+                </div>
+                <p className="text-[10px] leading-relaxed text-ink-400">
+                  现有：{uploadState.duplicate.duplicate.name} v{uploadState.duplicate.duplicate.version}（
+                  {uploadState.duplicate.duplicate.status === 'published' ? '已上架' : '待审核/未上架'}）
+                </p>
+                {uploadState.confirmOverwrite ? (
+                  <div className="rounded-xl border border-seal-200 bg-seal-50/40 px-3 py-2.5">
+                    <p className="text-[11px] leading-relaxed text-seal-700">
+                      覆盖会替换现有技能包的全部文件与 SKILL.md，并重新进入待审核；已挂载它的作品会看到新版本内容。
+                    </p>
+                    <p className="mt-1 text-[10px] text-seal-600">确定覆盖 v{uploadState.duplicate.duplicate.version}？</p>
+                    <div className="mt-2 flex justify-end gap-2">
+                      <button
+                        onClick={() => setUploadState((prev) => (prev ? { ...prev, confirmOverwrite: false } : prev))}
+                        className="btn-secondary !py-1.5 !text-[10.5px]"
+                      >
+                        返回
+                      </button>
+                      <button
+                        onClick={() => {
+                          const f = uploadFileRef.current;
+                          if (f) startUpload(f, 'overwrite', uploadState.duplicate!.duplicate.key);
+                        }}
+                        className="btn-primary !py-1.5 !text-[10.5px]"
+                      >
+                        确认覆盖
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {uploadState.duplicate.canOverwrite ? (
+                      <button
+                        onClick={() => setUploadState((prev) => (prev ? { ...prev, confirmOverwrite: true } : prev))}
+                        className="btn-secondary !py-1.5 !text-[10.5px]"
+                      >
+                        覆盖现有
+                      </button>
+                    ) : (
+                      <span className="mr-auto self-center text-[9.5px] text-ink-400">
+                        同名同版本不是你上传的，无法覆盖，可改用新版本。
+                      </span>
+                    )}
+                    <button
+                      onClick={() => {
+                        const f = uploadFileRef.current;
+                        if (f) startUpload(f, 'new-version', uploadState.duplicate!.duplicate.key);
+                      }}
+                      className="btn-primary !py-1.5 !text-[10.5px]"
+                    >
+                      作为新版本提交
+                    </button>
+                    <button onClick={closeUpload} className="btn-ghost !py-1.5 !text-[10.5px]">
+                      取消
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(uploadState.phase === 'done' || uploadState.phase === 'error') && (
+              <div className="flex justify-end gap-2">
+                {uploadState.phase === 'error' && uploadFileRef.current && (
+                  <button
+                    onClick={() => {
+                      const f = uploadFileRef.current;
+                      if (f) startUpload(f);
+                    }}
+                    className="btn-secondary !py-1.5 !text-[10.5px]"
+                  >
+                    重试
+                  </button>
+                )}
+                <button onClick={closeUpload} className="btn-primary !py-1.5 !text-[10.5px]">
+                  关闭
+                </button>
+              </div>
+            )}
           </div>
         )}
       </Modal>

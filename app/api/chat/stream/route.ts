@@ -28,7 +28,8 @@ export async function POST(req: NextRequest) {
 
   const role = workRoleFor(workId, user);
   if (!role) return new Response('无权访问该作品', { status: 403 });
-  if (role === 'viewer') return new Response('只读成员不能执行对话指令', { status: 403 });
+  if (role !== 'owner' && role !== 'editor')
+    return new Response(role === 'reviewer' ? '审阅成员不能执行对话指令' : '只读成员不能执行对话指令', { status: 403 });
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -39,6 +40,14 @@ export async function POST(req: NextRequest) {
           stream: true,
           signal: req.signal,
           onDelta: (text: string) => send({ type: 'delta', text }),
+          intent: body.intent,
+          assistMode: body.assistMode,
+          chapterId: body.chapterId ? Number(body.chapterId) : null,
+          selection:
+            body.selection && Number.isFinite(Number(body.selection.start)) && Number.isFinite(Number(body.selection.end))
+              ? { start: Number(body.selection.start), end: Number(body.selection.end) }
+              : null,
+          modelId: body.modelId ? Number(body.modelId) : null,
         });
         send({ type: 'result', ...result });
         send({ type: 'done' });

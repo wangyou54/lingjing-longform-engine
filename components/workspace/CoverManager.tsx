@@ -2,24 +2,62 @@
 
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Image as ImageIcon, Loader2, Sparkles, Trash2, Upload } from 'lucide-react';
-import { clearCoverAction, genCoverImageAction, genCoverPromptAction } from '@/lib/actions/cover';
-import { Modal } from '@/components/ui/Modal';
+import { Image as ImageIcon, Loader2, Sparkles, Trash2, Upload, X, RefreshCw, Check } from 'lucide-react';
+import {
+  clearCoverAction,
+  genCoverPromptAction,
+  setCoverFromDataUrlAction,
+  setCoverWithTitleAction,
+} from '@/lib/actions/cover';
+import { AiModelPicker, resolveDefaultModel } from '@/components/workspace/AiModelPicker';
+import { ConfirmDialog, Modal } from '@/components/ui/Modal';
+import { Select } from '@/components/ui/Select';
+import { Badge } from '@/components/ui/primitives';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 import { useToast } from '@/components/ui/Toast';
+import { COVER_SIZES, COVER_STYLES, shouldConfirmCoverOverwrite } from '@/lib/cover-constants';
+import {
+  COVER_PROMPT_FIELDS,
+  COVER_TITLE_MODES,
+  COVER_TITLE_POSITIONS,
+  EMPTY_COVER_FIELDS,
+  buildCoverTitleSvg,
+  composeCoverPrompt,
+  coverSizeValue,
+  type CoverPromptFields,
+  type CoverTitleMode,
+  type CoverTitlePosition,
+} from '@/lib/cover-art';
+import type { ModelConfig } from '@/lib/types';
 import { cn, coverStyle } from '@/lib/utils';
 
+interface Candidate {
+  dataUrl: string;
+  cost: number;
+  model: string;
+  mode: CoverTitleMode;
+  position: CoverTitlePosition;
+  size: string;
+}
+
 /**
- * 封面管理：AI 生成（先出画面描述、可改、再出图）/ 本地上传 / 移除。
+ * 封面管理：AI 生成（文本模型先读懂作品产出结构化提示词、可改、再出图）/ 本地上传 / 移除。
  *
- * 分两步是刻意的：图像生成按次收费，先让作者看到并修改描述再花钱，
- * 比"点了就烧一次额度、不满意再烧一次"更合理。
+ * 两个模型下拉严格分开：提示词只走 kind=text，出图只走 kind=image。
+ * 书名有两种处理：默认「生成后叠加」（画面不带字，服务端合成中文书名），
+ * 也可以选「AI 直接生成」（书名写进提示词，可能出现错字，候选图会标注待确认）。
+ * 候选图全部只在浏览器预览，只有点「设为封面」的那张才落盘。
  */
 export default function CoverManager({
   work,
   canEdit,
+  imageModels = [],
+  textModels = [],
 }: {
   work: { id: number; title: string; genre: string; cover_style: string; cover_url?: string | null };
   canEdit: boolean;
+  imageModels?: ModelConfig[];
+  textModels?: ModelConfig[];
 }) {
   const router = useRouter();
   const { toast } = useToast();
@@ -28,41 +66,203 @@ export default function CoverManager({
   const [current, setCurrent] = useState<string | null>(work.cover_url || null);
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState('');
-  const [promptText, setPromptText] = useState('');
+  const [style, setStyle] = useState<string>(COVER_STYLES[0].value);
+  const [size, setSize] = useState<string>(COVER_SIZES[0].value);
+  const [count, setCount] = useState(2);
+  const [title, setTitle] = useState(work.title);
+  const [titleMode, setTitleMode] = useState<CoverTitleMode>('overlay');
+  const [titlePosition, setTitlePosition] = useState<CoverTitlePosition>('top');
+  const [fields, setFields] = useState<CoverPromptFields>(EMPTY_COVER_FIELDS);
+  const [manualPrompt, setManualPrompt] = useState<string | null>(null);
+  const [promptReady, setPromptReady] = useState(false);
   const [promptModel, setPromptModel] = useState('');
-  const [busy, setBusy] = useState<'prompt' | 'image' | 'upload' | 'clear' | null>(null);
+  const [textModelId, setTextModelId] = useState<number | null>(() => resolveDefaultModel(textModels));
+  const [imageModelId, setImageModelId] = useState<number | null>(() => resolveDefaultModel(imageModels));
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [genBusy, setGenBusy] = useState(false);
+  const [regenIndex, setRegenIndex] = useState<number | null>(null);
+  const [setting, setSetting] = useState(false);
+  const [preview, setPreview] = useState<Candidate | null>(null);
+  const [pendingApply, setPendingApply] = useState<Candidate | null>(null);
+  const [busy, setBusy] = useState<'prompt' | 'upload' | 'clear' | null>(null);
+  const [promptCost, setPromptCost] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const c = coverStyle(work.cover_style);
+  const anyBusy = genBusy || busy !== null || setting;
+  const composed = composeCoverPrompt(fields, title.trim() || work.title, titleMode, titlePosition);
+  const promptText = manualPrompt ?? composed;
 
-  const makePrompt = async () => {
-    setBusy('prompt');
-    const res = await genCoverPromptAction(work.id, extra);
-    setBusy(null);
-    if (!res.ok) {
-      toast(res.error, 'error');
-      return;
-    }
-    setPromptText(res.promptText);
-    setPromptModel(res.model);
-    toast(`画面描述已生成 · ${res.cost} 积分，可先修改再出图`, 'success');
+  const setField = (key: keyof CoverPromptFields, value: string) => {
+    setFields((prev) => ({ ...prev, [key]: value }));
+    setManualPrompt(null);
   };
 
-  const makeImage = async () => {
-    if (!promptText.trim()) {
-      toast('先生成或填写画面描述', 'error');
+  const changeMode = (mode: CoverTitleMode) => {
+    setTitleMode(mode);
+    setManualPrompt(null);
+  };
+
+  const makePrompt = async () => {
+    if (!textModels.length) {
+      toast('管理员尚未配置可用的文本模型，请先到计费页查看', 'error');
       return;
     }
-    setBusy('image');
-    const res = await genCoverImageAction(work.id, promptText);
+    setBusy('prompt');
+    // 生成失败时不重置 fields / prompt，避免把作者已经改好的内容吞掉
+    const res = await genCoverPromptAction(work.id, {
+      extra,
+      style,
+      modelId: textModelId,
+      titleMode,
+      titlePosition,
+    });
     setBusy(null);
     if (!res.ok) {
       toast(res.error, 'error');
       return;
     }
-    setCurrent(res.url);
-    setOpen(false);
-    toast(`封面已生成 · ${res.cost} 积分（${res.model}）`, 'success');
-    router.refresh();
+    setFields(res.fields);
+    setManualPrompt(null);
+    setPromptReady(true);
+    setPromptModel(res.model);
+    setPromptCost(res.cost);
+    toast(`提示词已生成 · ${res.cost} 积分，可修改后再出图`, 'success');
+  };
+
+  /** 生成候选图：图片只回传 dataURL，不写库；replaceIndex 用于单张重生成 */
+  const generateCandidates = async (replaceIndex?: number) => {
+    if (!imageModels.length) {
+      toast('管理员尚未配置可用的图像模型，请先到计费页查看', 'error');
+      return;
+    }
+    if (!promptText.trim()) {
+      toast('先生成或填写提示词', 'error');
+      return;
+    }
+    if (genBusy) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setGenBusy(true);
+    setRegenIndex(replaceIndex ?? null);
+    if (replaceIndex === undefined) setCandidates([]);
+    let total = 0;
+    try {
+      const res = await fetch('/api/generate/cover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workId: work.id,
+          prompt: promptText,
+          modelId: imageModelId,
+          size,
+          count: replaceIndex === undefined ? count : 1,
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `生成失败（${res.status}）`);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          const line = block.split('\n').find((l) => l.startsWith('data:'));
+          if (!line) continue;
+          let evt: any;
+          try {
+            evt = JSON.parse(line.slice(5).trim());
+          } catch {
+            continue;
+          }
+          if (evt.type === 'image') {
+            total += Number(evt.cost) || 0;
+            const item: Candidate = {
+              dataUrl: evt.dataUrl,
+              cost: evt.cost,
+              model: evt.model,
+              mode: titleMode,
+              position: titlePosition,
+              size,
+            };
+            if (replaceIndex !== undefined) {
+              setCandidates((prev) => prev.map((x, i) => (i === replaceIndex ? item : x)));
+            } else {
+              setCandidates((prev) => [...prev, item]);
+            }
+          } else if (evt.type === 'error') {
+            throw new Error(evt.message || '图片生成失败');
+          } else if (evt.type === 'done') {
+            total = Number(evt.totalCost) || total;
+          }
+        }
+      }
+      toast(`已生成候选图 · ${total} 积分。选中一张后才会设为封面`, 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) {
+        toast('已中断本次出图，未完成的图片已自动退款', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '生成封面失败', 'error');
+      }
+    } finally {
+      setGenBusy(false);
+      setRegenIndex(null);
+      abortRef.current = null;
+    }
+  };
+
+  /** 叠加模式只用于预览：用同一段 SVG 合成逻辑，所见即最终落盘效果 */
+  const previewSrc = (cand: Candidate) => {
+    if (cand.mode !== 'overlay') return cand.dataUrl;
+    const { width, height } = coverSizeValue(cand.size);
+    const svg = buildCoverTitleSvg({
+      dataUrl: cand.dataUrl,
+      title: title.trim() || work.title,
+      width,
+      height,
+      position: cand.position,
+    });
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  };
+
+  const doApply = async (candidate: Candidate) => {
+    if (setting) return;
+    setSetting(true);
+    try {
+      const res =
+        candidate.mode === 'overlay'
+          ? await setCoverWithTitleAction(work.id, candidate.dataUrl, title.trim() || work.title, candidate.size, candidate.position)
+          : await setCoverFromDataUrlAction(work.id, candidate.dataUrl);
+      if (!res.ok) {
+        toast(res.error || '设置封面失败', 'error');
+        return;
+      }
+      setCurrent(res.url);
+      setOpen(false);
+      setCandidates([]);
+      setPreview(null);
+      toast(candidate.mode === 'overlay' ? '封面已更新 · 书名已叠加' : '封面已更新', 'success');
+      router.refresh();
+    } finally {
+      setSetting(false);
+    }
+  };
+
+  /** 已有封面时先二次确认，避免误覆盖用户当前封面 */
+  const requestApply = (candidate: Candidate) => {
+    if (shouldConfirmCoverOverwrite(current)) {
+      setPendingApply(candidate);
+      return;
+    }
+    void doApply(candidate);
   };
 
   const upload = async (file: File) => {
@@ -99,13 +299,25 @@ export default function CoverManager({
     router.refresh();
   };
 
+  const openModal = () => {
+    setFields(EMPTY_COVER_FIELDS);
+    setManualPrompt(null);
+    setPromptReady(false);
+    setPromptModel('');
+    setPromptCost(0);
+    setExtra('');
+    setCandidates([]);
+    setPreview(null);
+    setTitle(work.title);
+    setOpen(true);
+  };
+
+  const ratioClass = size === '1024x1024' ? 'aspect-square' : size === '1536x1024' ? 'aspect-[3/2]' : 'aspect-[3/4]';
+
   return (
     <div>
       <div
-        className={cn(
-          'relative mx-auto aspect-[3/4.2] w-[190px] overflow-hidden rounded-[7px] shadow-lift',
-          current && '!p-0'
-        )}
+        className={cn('relative mx-auto aspect-[3/4.2] w-[190px] overflow-hidden rounded-[7px] shadow-lift', current && '!p-0')}
         style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
       >
         {current ? (
@@ -138,96 +350,343 @@ export default function CoverManager({
             if (f) void upload(f);
           }}
         />
-        <button
-          onClick={() => {
-            setPromptText('');
-            setPromptModel('');
-            setExtra('');
-            setOpen(true);
-          }}
-          disabled={!canEdit || busy !== null}
-          className="btn-primary w-full !py-2 !text-[11px]"
-        >
-          {busy === 'image' ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} AI 生成封面
+        <button onClick={openModal} disabled={!canEdit || anyBusy} className="btn-primary w-full !py-2 !text-[11px]">
+          {genBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} AI 生成封面
         </button>
         <div className="flex gap-1.5">
-          <button
-            onClick={() => fileRef.current?.click()}
-            disabled={!canEdit || busy !== null}
-            className="btn-secondary flex-1 !py-1.5 !text-[10.5px]"
-          >
+          <button onClick={() => fileRef.current?.click()} disabled={!canEdit || anyBusy} className="btn-secondary flex-1 !py-1.5 !text-[10.5px]">
             {busy === 'upload' ? <Loader2 size={11} className="animate-spin" /> : <Upload size={11} />} 上传
           </button>
           {current && (
             <button
               onClick={() => void clear()}
-              disabled={!canEdit || busy !== null}
+              disabled={!canEdit || anyBusy}
               className="btn-ghost !py-1.5 !text-[10.5px] !text-seal-600 hover:!bg-seal-50"
             >
               {busy === 'clear' ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />} 移除
             </button>
           )}
         </div>
-        <p className="text-center text-[8.5px] leading-relaxed text-ink-400">
-          比例 2:3（1024×1536），主流阅读器与平台通用
-        </p>
+        {imageModels.length ? (
+          <p className="text-center text-[8.5px] leading-relaxed text-ink-400">AI 可生成竖版或方图，选定后才写入作品封面</p>
+        ) : (
+          <p className="rounded-lg bg-amber-100/60 px-2 py-1.5 text-center text-[9px] leading-relaxed text-amber-900">
+            暂未配置图像模型，AI 出图不可用；仍可上传本地封面。管理员在「管理后台 · 模型」接入
+            kind=image 并定价后会自动可用。
+          </p>
+        )}
       </div>
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          if (genBusy) abortRef.current?.abort();
+          setOpen(false);
+        }}
         title="AI 生成封面"
-        desc="先按作品内容生成画面描述，你可以修改，确认后再出图。"
-        width="max-w-2xl"
+        desc="先由文本模型读懂作品、产出结构化提示词，你可以逐项修改或整段重写；再选图像模型出图。只有点「设为封面」的那张会落盘。"
+        width="max-w-3xl"
         footer={
-          <>
-            <button onClick={() => setOpen(false)} className="btn-secondary !py-1.5 !text-[11px]">
-              取消
-            </button>
-            <button
-              onClick={() => void makeImage()}
-              disabled={busy !== null || !promptText.trim()}
-              className="btn-primary !py-1.5 !text-[11px]"
-            >
-              {busy === 'image' ? <Loader2 size={11} className="animate-spin" /> : <ImageIcon size={11} />} 用这段描述出图
-            </button>
-          </>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <button onClick={() => setOpen(false)} className="btn-secondary !py-1.5 !text-[11px]">关闭</button>
+            <div className="flex flex-wrap gap-2">
+              {genBusy ? (
+                <button onClick={() => abortRef.current?.abort()} className="btn-secondary !py-1.5 !text-[11px]">
+                  <Loader2 size={11} className="animate-spin" /> 停止
+                </button>
+              ) : (
+                <button
+                  onClick={() => void generateCandidates()}
+                  disabled={!canEdit || !imageModels.length || !promptText.trim()}
+                  className="btn-primary !py-1.5 !text-[11px]"
+                >
+                  <ImageIcon size={11} /> 生成 {count} 张候选
+                </button>
+              )}
+            </div>
+          </div>
         }
       >
-        <div className="space-y-3">
-          <div>
-            <label className="label">补充要求（可选）</label>
-            <input
-              value={extra}
-              onChange={(e) => setExtra(e.target.value)}
-              placeholder="例如：主角是女的、要出现一把断剑、雨夜不要白天"
-              className="field !text-[11.5px]"
-            />
-          </div>
-
-          <button onClick={() => void makePrompt()} disabled={busy !== null} className="btn-secondary w-full !py-2 !text-[11.5px]">
-            {busy === 'prompt' ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}{' '}
-            {promptText ? '重新生成画面描述' : '生成画面描述'}
-          </button>
-
-          <div>
-            <div className="mb-1 flex items-center justify-between">
-              <label className="label !mb-0">画面描述（可直接修改）</label>
-              {promptModel && <span className="text-[8.5px] text-ink-400">{promptModel}</span>}
+        <div className="space-y-4">
+          {/* 第一步：文本模型读懂作品 -> 结构化提示词 */}
+          <section className="rounded-xl bg-white/50 p-3 hairline">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-ink-800">第一步 · 生成绘图提示词</p>
+              {promptModel && (
+                <span className="text-[8.5px] text-ink-400">
+                  {promptModel} · {promptCost} 积分
+                </span>
+              )}
             </div>
-            <textarea
-              value={promptText}
-              onChange={(e) => setPromptText(e.target.value)}
-              rows={7}
-              placeholder="点上面的按钮，AI 会根据书名、题材、梗概与人物卡写一段可绘图的描述。"
-              className="field-area w-full !text-[11.5px]"
-            />
-            <p className="mt-1 text-[8.5px] leading-relaxed text-ink-400">
-              描述越具体越好：主体、服饰、环境、光线、色调、画风。生成后按 2:3 竖版出图，上方留白用于加书名。
+            <div className="grid gap-3 sm:grid-cols-2">
+              <AiModelPicker
+                kind="text"
+                models={textModels}
+                value={textModelId}
+                onChange={setTextModelId}
+                label="提示词模型（文本）"
+              />
+              <div>
+                <label className="label">画风</label>
+                <Select
+                  value={style}
+                  onChange={setStyle}
+                  options={COVER_STYLES.map((s) => ({ value: s.value, label: s.label }))}
+                  variant="field"
+                  ariaLabel="选择封面画风"
+                />
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <label className="label">书名（画面中呈现的书名）</label>
+              <input value={title} onChange={(e) => { setTitle(e.target.value); setManualPrompt(null); }} className="field !text-[11.5px]" />
+            </div>
+
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label">书名处理</label>
+                <Select
+                  value={titleMode}
+                  onChange={(v) => changeMode(v as CoverTitleMode)}
+                  options={COVER_TITLE_MODES.map((m) => ({ value: m.value, label: m.label }))}
+                  variant="field"
+                  ariaLabel="选择书名处理方式"
+                />
+                <p className="mt-1 text-[8.5px] leading-relaxed text-ink-400">
+                  {COVER_TITLE_MODES.find((m) => m.value === titleMode)?.hint}
+                </p>
+              </div>
+              <div>
+                <label className="label">书名位置</label>
+                <Select
+                  value={titlePosition}
+                  onChange={(v) => { setTitlePosition(v as CoverTitlePosition); setManualPrompt(null); }}
+                  options={COVER_TITLE_POSITIONS.map((p) => ({ value: p.value, label: p.label }))}
+                  variant="field"
+                  ariaLabel="选择书名位置"
+                />
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <label className="label">补充要求（可选）</label>
+              <input
+                value={extra}
+                onChange={(e) => setExtra(e.target.value)}
+                placeholder="例如：主角是女的、要出现一把断剑、雨夜不要白天"
+                className="field !text-[11.5px]"
+              />
+            </div>
+
+            <button onClick={() => void makePrompt()} disabled={anyBusy} className="btn-secondary mt-3 w-full !py-2 !text-[11.5px]">
+              {busy === 'prompt' ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}{' '}
+              {promptReady ? '重新生成提示词（不出图）' : '生成提示词'}
+            </button>
+          </section>
+
+          {/* 提示词：结构化字段可逐项编辑，整段也可改 */}
+          <section>
+            {promptReady || fields.subject || fields.scene ? (
+              <>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label className="label !mb-0">结构化提示词（逐项可改）</label>
+                  {manualPrompt !== null && (
+                    <button
+                      onClick={() => setManualPrompt(null)}
+                      className="text-[9px] text-jade-700 underline-offset-2 hover:underline"
+                    >
+                      恢复按字段合并
+                    </button>
+                  )}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {COVER_PROMPT_FIELDS.map((f) => (
+                    <div key={f.key}>
+                      <label className="mb-0.5 block text-[9.5px] text-ink-500">{f.label}</label>
+                      <textarea
+                        value={fields[f.key]}
+                        onChange={(e) => setField(f.key, e.target.value)}
+                        rows={2}
+                        placeholder={f.placeholder}
+                        className="field-area w-full !text-[11px]"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3">
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="label !mb-0">最终提示词（可直接修改）</label>
+                    <span className="text-[8.5px] text-ink-400">{manualPrompt !== null ? '手动编辑中' : '按字段自动合并'}</span>
+                  </div>
+                  <textarea
+                    value={promptText}
+                    onChange={(e) => setManualPrompt(e.target.value)}
+                    rows={5}
+                    className="field-area w-full !text-[11.5px]"
+                  />
+                </div>
+              </>
+            ) : (
+              <p className="rounded-xl border border-dashed border-ink-900/10 py-6 text-center text-[11px] text-ink-400">
+                点「生成提示词」，文本模型会读梗概、卷纲、人物、世界观与前几章，产出可编辑的结构化提示词。
+                <br />
+                只重生成提示词不会出图、也不会扣图像费用。
+              </p>
+            )}
+          </section>
+
+          {/* 第二步：图像模型出图 */}
+          <section className="rounded-xl bg-white/50 p-3 hairline">
+            <p className="mb-2 text-[11px] font-medium text-ink-800">第二步 · 出图</p>
+            {!imageModels.length && (
+              <p className="mb-2 rounded-lg bg-amber-100/60 px-2.5 py-2 text-[10px] leading-relaxed text-amber-900">
+                当前没有可用的图像模型，出图按钮会保持禁用。请管理员在「管理后台 · 模型」接入 kind=image 的供应商并完成定价；
+                在此之前可以先保存提示词，或直接上传本地封面。
+              </p>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <AiModelPicker
+                kind="image"
+                models={imageModels}
+                value={imageModelId}
+                onChange={setImageModelId}
+                label="出图模型（图像）"
+              />
+              <div>
+                <label className="label">尺寸比例</label>
+                <Select
+                  value={size}
+                  onChange={setSize}
+                  options={COVER_SIZES.map((s) => ({ value: s.value, label: s.label }))}
+                  variant="field"
+                  ariaLabel="选择封面尺寸"
+                />
+              </div>
+            </div>
+            <div className="mt-3">
+              <label className="label">候选张数</label>
+              <ChipGroup
+                options={['1', '2', '3', '4'].map((n) => ({ value: n, label: `${n} 张` }))}
+                value={String(count)}
+                onChange={(v) => setCount(Number(v))}
+                ariaLabel="选择候选张数"
+              />
+            </div>
+          </section>
+
+          {candidates.length > 0 && (
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <p className="text-[11px] font-medium text-ink-800">候选图（{candidates.length}）</p>
+                <span className="text-[9px] text-ink-400">未选中的不会写入作品</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {candidates.map((cand, i) => (
+                  <div key={`${i}-${cand.dataUrl.slice(-24)}`} className="overflow-hidden rounded-xl bg-white/60 hairline">
+                    <button
+                      type="button"
+                      onClick={() => setPreview(cand)}
+                      className={cn('relative block w-full overflow-hidden bg-ink-900/[0.04]', ratioClass)}
+                      aria-label={`查看第 ${i + 1} 张候选大图`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={previewSrc(cand)} alt={`封面候选 ${i + 1}`} className="h-full w-full object-cover" />
+                      <span className="absolute left-1.5 top-1.5">
+                        {cand.mode === 'overlay' ? (
+                          <Badge tone="green">书名已叠加 · 可读</Badge>
+                        ) : (
+                          <Badge tone="amber">书名 AI 直出 · 请确认可读</Badge>
+                        )}
+                      </span>
+                    </button>
+                    <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                      <span className="text-[9px] text-ink-400">{cand.cost} 积分</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => void generateCandidates(i)}
+                          disabled={genBusy || setting}
+                          className="rounded-md px-1.5 py-1 text-[9.5px] text-ink-500 transition hover:bg-ink-900/5 hover:text-ink-800 disabled:opacity-40"
+                          title="只重生成这一张"
+                        >
+                          {regenIndex === i ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
+                        </button>
+                        <button
+                          onClick={() => requestApply(cand)}
+                          disabled={setting || genBusy}
+                          className="inline-flex items-center gap-1 rounded-md bg-ink-900 px-2 py-1 text-[9.5px] text-white transition hover:bg-ink-800 disabled:opacity-40"
+                        >
+                          <Check size={10} /> 设为封面
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!candidates.length && (
+            <p className="rounded-xl border border-dashed border-ink-900/10 py-7 text-center text-[11px] text-ink-400">
+              {!imageModels.length
+                ? '出图暂不可用：未配置图像模型。提示词可以先生成并修改，配置好模型后回来直接出图。'
+                : titleMode === 'ai'
+                ? '书名由图像模型直接绘制。出图后请逐张确认书名是否清晰可读，写坏了的建议改用「生成后叠加书名」。'
+                : '同一张底图会按上方书名与位置实时合成预览，点「设为封面」才写入 SVG 封面文件。'}
             </p>
-          </div>
+          )}
         </div>
       </Modal>
+
+      <Modal
+        open={!!preview}
+        onClose={() => setPreview(null)}
+        title="候选图预览"
+        desc={preview?.mode === 'overlay' ? '书名已按当前输入合成；可返回修改书名、位置后再出图。' : 'AI 直出图像，请确认书名是否可读。'}
+        width="max-w-xl"
+        footer={
+          <div className="flex w-full justify-between gap-2">
+            <button onClick={() => setPreview(null)} className="btn-secondary !py-1.5 !text-[11px]">
+              <X size={11} /> 返回
+            </button>
+            {preview && (
+              <button onClick={() => requestApply(preview)} disabled={setting} className="btn-primary !py-1.5 !text-[11px]">
+                <Check size={11} /> 设为封面
+              </button>
+            )}
+          </div>
+        }
+      >
+        {preview && (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={previewSrc(preview)} alt="封面候选大图" className="mx-auto max-h-[62vh] w-auto rounded-xl object-contain" />
+            <div className="mt-2 flex items-center justify-center gap-3">
+              {preview.mode === 'overlay' ? (
+                <Badge tone="green">书名：服务端叠加 · 清晰可读</Badge>
+              ) : (
+                <Badge tone="amber">书名：AI 直出 · 请确认可读</Badge>
+              )}
+              <span className="text-[9.5px] text-ink-400">
+                {preview.model} · {preview.cost} 积分
+              </span>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!pendingApply}
+        onClose={() => setPendingApply(null)}
+        onConfirm={() => {
+          const target = pendingApply;
+          setPendingApply(null);
+          if (target) void doApply(target);
+        }}
+        title="覆盖现有封面？"
+        desc="当前封面会被这张候选图替换，旧封面文件将被删除。此操作不可撤销。"
+        confirmText="覆盖并设为封面"
+      />
     </div>
   );
 }

@@ -89,7 +89,11 @@ export default function SearchPanel({ workId }: { workId: number }) {
 
   return (
     <>
-      <button onClick={() => setOpen(true)} className="btn-ghost !py-1.5 !text-[11.5px]" title="搜索全书（Ctrl+K）">
+      <button
+        onClick={() => setOpen(true)}
+        className="btn-ghost shrink-0 whitespace-nowrap !py-1.5 !text-[11.5px]"
+        title="搜索全书（Ctrl+K）"
+      >
         <Search size={12} /> 搜索
       </button>
 

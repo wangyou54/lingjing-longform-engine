@@ -1,27 +1,17 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { ArrowLeft, ArrowRight, ChevronRight, PenLine, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, PenLine, ShieldCheck } from 'lucide-react';
 import { canAccessWork, getCurrentUser, workRoleFor } from '@/lib/auth';
+import { getDb } from '@/lib/db';
 import { loadWorkspace } from '@/lib/workspace';
 import { resolveBookPlan, wordLabel } from '@/lib/plan';
 import { coverStyle, fmt } from '@/lib/utils';
-import { Badge, Progress } from '@/components/ui/primitives';
-import OverviewTab from '@/components/workspace/OverviewTab';
+import { Badge } from '@/components/ui/primitives';
 import StatsTab from '@/components/workspace/StatsTab';
-import PrepTab from '@/components/workspace/PrepTab';
-import MemoryTab from '@/components/workspace/MemoryTab';
-import GraphTab from '@/components/workspace/GraphTab';
-import OutlineTab from '@/components/workspace/OutlineTab';
-import WriteTab from '@/components/workspace/WriteTab';
-import QualityTab from '@/components/workspace/QualityTab';
-import ContinuationTab from '@/components/workspace/ContinuationTab';
-import ToolboxTab from '@/components/workspace/ToolboxTab';
-import ChatTab from '@/components/workspace/ChatTab';
-import TeamTab from '@/components/workspace/TeamTab';
-import CoWriteTab from '@/components/workspace/CoWriteTab';
-import PublishTab from '@/components/workspace/PublishTab';
-import LongformTab from '@/components/workspace/LongformTab';
+import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs';
+import { PillNav } from '@/components/ui/PillNav';
 import WorkModelSelect from '@/components/workspace/WorkModelSelect';
+import WorkMobileHeader from '@/components/workspace/WorkMobileHeader';
 import SearchPanel from '@/components/workspace/SearchPanel';
 
 const TABS = [
@@ -33,7 +23,6 @@ const TABS = [
   { key: 'outline', label: '大纲规划' },
   { key: 'longform', label: '长线' },
   { key: 'write', label: '写作台' },
-  { key: 'cowrite', label: '辅助写作' },
   { key: 'quality', label: '质量防线' },
   { key: 'continuation', label: '续写中心' },
   { key: 'toolbox', label: '工具箱' },
@@ -41,6 +30,14 @@ const TABS = [
   { key: 'team', label: '协作引擎' },
   { key: 'publish', label: '发布导出' },
 ];
+
+/** 在 metadata 阶段先确认作品存在，尽量让 404 状态码在流式响应开始前生效 */
+export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const row = getDb().prepare(`SELECT title FROM works WHERE id = ?`).get(Number(id)) as { title: string } | undefined;
+  if (!row) notFound();
+  return { title: `${row.title} · 灵境` };
+}
 
 export default async function WorkPage({
   params,
@@ -56,7 +53,7 @@ export default async function WorkPage({
   let data;
   try {
     // 传入当前 Tab：只计算该 Tab 用到的派生数据，未识别的 tab 会自动回退为全量计算
-    data = loadWorkspace(Number(id), sp.tab);
+    data = loadWorkspace(Number(id), sp.tab, user.id);
   } catch (e) {
     // 只有「作品不存在」才是 404；其他异常（数据库出错等）应交给 error.tsx 显示可重试的错误页，
     // 否则用户会以为自己的书被删了。
@@ -65,37 +62,47 @@ export default async function WorkPage({
   }
   if (!canAccessWork(data.work.id, user)) redirect('/app');
   data.viewerId = user.id;
+  data.preferredModelId = user.default_model_id ?? null;
   data.canManageMembers = data.work.user_id === user.id || user.role === 'admin';
   data.workRole = workRoleFor(data.work.id, user) ?? undefined;
-  const visibleTabs = data.workRole === 'viewer' ? TABS.filter((t) => t.key !== 'cowrite') : TABS;
+  const visibleTabs = TABS;
   const tab = visibleTabs.some((t) => t.key === sp.tab) ? sp.tab! : 'overview';
   const { work, stats } = data;
   const c = coverStyle(work.cover_style);
   const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
   const nextChapter = data.chapters.find((ch) => ch.status !== 'final') ?? data.chapters[data.chapters.length - 1];
+  // 协作 Tab 角标：我的未结任务 + 未读提醒，便于从其他 Tab 发现「需要我处理」的事
+  const teamBadge = data.myAssignments.length + data.unreadNotifications;
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <Link href="/app" className="inline-flex items-center gap-1.5 text-[11.5px] text-ink-400 transition hover:text-ink-800">
+      <div className="relative mb-2 flex flex-col gap-1.5 lg:mb-4 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:gap-2">
+        <Link href="/app" className="inline-flex w-fit items-center gap-1.5 text-[11.5px] text-ink-400 transition hover:text-ink-800">
           <ArrowLeft size={12} /> 工作台
         </Link>
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchPanel workId={work.id} />
-          <WorkModelSelect
-            workId={work.id}
-            lockedModel={work.locked_model}
-            models={data.models}
-            canEdit={!!data.canManageMembers}
-          />
-          <Link href={`/app/works/${work.id}?tab=publish`} className="btn-ghost !py-1.5 !text-[11.5px]">
-            发布资产
-          </Link>
+        <div className="flex min-w-0 items-center gap-2">
           {nextChapter && work.status !== 'archived' && (
-            <Link href={`/app/works/${work.id}/chapters/${nextChapter.id}`} className="btn-primary !px-4 !py-2 !text-[12px]">
-              <PenLine size={13} /> 继续写作
+            <Link
+              href={`/app/works/${work.id}/chapters/${nextChapter.id}`}
+              className="btn-primary shrink-0 !px-3.5 !py-2 !text-[12px] max-lg:order-first lg:order-last lg:!px-4"
+            >
+              <PenLine size={13} /> <span className="lg:hidden">继续写</span>
+              <span className="hidden lg:inline">继续写作</span>
             </Link>
           )}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar max-lg:-mx-1 max-lg:px-1 lg:flex-none lg:flex-wrap lg:justify-end">
+            <SearchPanel workId={work.id} />
+            <WorkModelSelect
+              workId={work.id}
+              lockedModel={work.locked_model}
+              models={data.models}
+              canEdit={!!data.canManageMembers}
+            />
+            {/* 窄屏下与「发布导出」Tab 重复，收进 Tab 条，给首屏的搜索/模型让位 */}
+            <Link href={`/app/works/${work.id}?tab=publish`} className="btn-ghost shrink-0 whitespace-nowrap !py-1.5 !text-[11.5px] max-lg:hidden">
+              发布资产
+            </Link>
+          </div>
         </div>
       </div>
 
@@ -116,7 +123,14 @@ export default async function WorkPage({
         </div>
       )}
 
-      <section className="mb-6 flex flex-wrap items-start gap-4">
+      <WorkMobileHeader
+        work={work}
+        stats={stats}
+        charactersCount={data.characters.length}
+        plan={{ totalWords: plan.totalWords, totalChapters: plan.totalChapters, volumes: plan.volumes }}
+      />
+
+      <section className="mb-6 hidden flex-wrap items-start gap-4 lg:flex">
         <div
           className="relative flex h-[94px] w-[68px] shrink-0 flex-col justify-between overflow-hidden rounded-[5px] p-2 shadow-sm"
           style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
@@ -173,43 +187,22 @@ export default async function WorkPage({
         </div>
       </section>
 
-      <div className="sticky top-3 z-30 -mx-1 mb-6 overflow-x-auto px-1 no-scrollbar">
-        <nav className="inline-flex min-w-full items-center gap-0.5 rounded-full p-1 glass">
-          {visibleTabs.map((t) => {
-            const active = tab === t.key;
-            return (
-              <Link
-                key={t.key}
-                href={`/app/works/${work.id}?tab=${t.key}`}
-                scroll={true}
-                className={`whitespace-nowrap rounded-full px-3.5 py-2 text-[12px] transition ${
-                  active ? 'bg-ink-900 font-medium text-white shadow-sm' : 'text-ink-500 hover:bg-white/60 hover:text-ink-900'
-                }`}
-              >
-                {t.label}
-              </Link>
-            );
-          })}
-        </nav>
+      <div className="sticky top-3 z-30 -mx-1 mb-4 px-1 lg:mb-6">
+        <PillNav
+          items={visibleTabs.map((t) => ({
+            key: t.key,
+            label: t.label,
+            href: `/app/works/${work.id}?tab=${t.key}`,
+            badge: t.key === 'team' ? teamBadge : 0,
+          }))}
+          value={tab}
+          ariaLabel="作品功能分区"
+        />
       </div>
 
       {/* key 变化触发重挂载 → 入场动画；tabEnter 比 fadeUp 快得多，切 Tab 不该让人等 0.6 秒 */}
       <div key={tab} className="animate-tabEnter">
-        {tab === 'overview' && <OverviewTab data={data} />}
-        {tab === 'stats' && <StatsTab data={data} />}
-        {tab === 'prep' && <PrepTab data={data} />}
-        {tab === 'memory' && <MemoryTab data={data} />}
-        {tab === 'graph' && <GraphTab data={data} />}
-        {tab === 'outline' && <OutlineTab data={data} />}
-        {tab === 'longform' && <LongformTab data={data} />}
-        {tab === 'write' && <WriteTab data={data} />}
-        {tab === 'cowrite' && <CoWriteTab data={data} />}
-        {tab === 'quality' && <QualityTab data={data} />}
-        {tab === 'continuation' && <ContinuationTab data={data} />}
-        {tab === 'toolbox' && <ToolboxTab data={data} initialTool={sp.tool} />}
-        {tab === 'chat' && <ChatTab data={data} />}
-        {tab === 'team' && <TeamTab data={data} />}
-        {tab === 'publish' && <PublishTab data={data} />}
+        {tab === 'stats' ? <StatsTab data={data} /> : <WorkspaceTabs tab={tab} data={data} tool={sp.tool} />}
       </div>
     </div>
   );

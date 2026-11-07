@@ -11,7 +11,7 @@ echo.
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [错误] 未检测到 Node.js。请先安装 Node.js 20 或更高版本后重试。
+  echo [错误] 未检测到 Node.js。请先安装 Node.js 24.x（与 better-sqlite3 原生模块 ABI 对齐）后重试。
   pause
   exit /b 1
 )
@@ -19,6 +19,15 @@ if errorlevel 1 (
 where npm >nul 2>nul
 if errorlevel 1 (
   echo [错误] 未检测到 npm，请重新安装 Node.js。
+  pause
+  exit /b 1
+)
+
+rem 校验 Node 主版本：本项目 better-sqlite3 预编译产物按 Node 24（ABI 137）安装
+for /f "tokens=1 delims=." %%v in ('node -p process.versions.node') do set "NODE_MAJOR=%%v"
+if not "%NODE_MAJOR%"=="24" (
+  echo [错误] 当前 Node 主版本为 %NODE_MAJOR%，本项目依赖的 better-sqlite3 原生模块需要 Node 24.x。
+  echo        请安装 Node 24.x 后再启动；如已切换 Node 版本，请执行 npm rebuild better-sqlite3。
   pause
   exit /b 1
 )
@@ -31,6 +40,13 @@ if not exist "node_modules\" (
     pause
     exit /b 1
   )
+)
+
+rem 实际加载原生模块，提前暴露 ABI 不匹配问题（避免运行时 ERR_DLOPEN_FAILED）
+node -e "try{require('better-sqlite3');process.exit(0)}catch(e){console.error('[错误] better-sqlite3 加载失败：'+e.message);console.error('       请确认 Node 版本为 24.x，并执行 npm rebuild better-sqlite3');process.exit(1)}"
+if errorlevel 1 (
+  pause
+  exit /b 1
 )
 
 if not exist "data\" mkdir "data" >nul 2>nul

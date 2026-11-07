@@ -62,7 +62,17 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
         },
       });
     } catch (e) {
-      return new Response(e instanceof Error ? e.message : 'PDF 生成失败', { status: 500 });
+      const message = e instanceof Error ? e.message : 'PDF 生成失败';
+      // 错误信息里已带降级建议时不再重复追加
+      const hint = /DOCX|EPUB/i.test(message) ? '' : '\n\n可改用 DOCX / EPUB / 分章 ZIP 导出。';
+      return new Response(`${message}${hint}`, {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-PDF-Fallback': 'docx,epub,split',
+        },
+      });
     }
   }
 

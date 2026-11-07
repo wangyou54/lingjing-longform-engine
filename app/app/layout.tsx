@@ -45,8 +45,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         works={works}
       />
       <main className="lg:pl-[272px]">
-        <div className="mx-auto max-w-[1320px] px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-16 lg:pt-8">
-          <div className="mb-5 flex items-center justify-between lg:hidden">
+        <div className="mx-auto max-w-[1320px] px-4 pb-28 pt-4 sm:px-6 lg:px-8 lg:pb-16 lg:pt-8">
+          <div className="mb-3 flex items-center justify-between lg:hidden">
             <Link href="/app" aria-label="回到工作台">
               <Logo compact />
             </Link>

@@ -2,8 +2,9 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck } from 'lucide-react';
+import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck, Palette } from 'lucide-react';
 import { LogoMark } from '@/components/Logo';
+import { PillNav } from '@/components/ui/PillNav';
 import { cn } from '@/lib/utils';
 
 const NAV = [
@@ -14,6 +15,7 @@ const NAV = [
   { href: '/admin/pricing', label: '任务价目表', icon: ReceiptText },
   { href: '/admin/templates', label: '提示词模板', icon: FileCode2 },
   { href: '/admin/skills', label: '技能审核', icon: PackageCheck },
+  { href: '/admin/styles', label: '文风审核', icon: Palette },
   { href: '/admin/audits', label: '审计日志', icon: FileClock },
   { href: '/admin/announcements', label: '公告通知', icon: Megaphone },
 ];
@@ -54,15 +56,18 @@ export function AdminNav({ name }: { name: string }) {
         </div>
       </aside>
 
-      <div className="sticky top-3 z-40 mb-4 flex items-center gap-2 overflow-x-auto rounded-full p-1.5 glass no-scrollbar lg:hidden">
-        {NAV.map((item) => {
-          const active = item.href === '/admin' ? pathname === '/admin' : pathname.startsWith(item.href);
-          return (
-            <Link key={item.href} href={item.href} className={cn('flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[10.5px]', active ? 'bg-ink-900 text-white' : 'text-ink-500')}>
-              <item.icon size={11} /> {item.label}
-            </Link>
-          );
-        })}
+      <div className="sticky top-3 z-40 mb-4 lg:hidden">
+        <PillNav
+          ariaLabel="运营后台导航"
+          size="sm"
+          value={NAV.find((item) => (item.href === '/admin' ? pathname === '/admin' : pathname.startsWith(item.href)))?.href ?? ''}
+          items={NAV.map((item) => ({
+            key: item.href,
+            label: item.label,
+            href: item.href,
+            icon: <item.icon size={11} />,
+          }))}
+        />
       </div>
     </>
   );

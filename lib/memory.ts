@@ -15,11 +15,16 @@ import { estimateTokens } from './pricing';
 import { skillBlockFor } from './skills';
 import { resolveBookPlan, stageFor, wordLabel } from './plan';
 import { formatLayeredRecap, listArcSummaries, listCanonFacts } from './longform';
+import { activeStyleProfileForWork } from './styles';
 
 export const TIER_LABEL: Record<string, string> = { lead: '主角 / 重要反派', support: '重要配角', extra: '龙套' };
 
 export interface CharacterProfile {
   basic?: string;
+  /** 外貌 */
+  appearance?: string;
+  /** 当前境界，与力量体系联动 */
+  realm?: string;
   outer?: string;
   inner?: string;
   situation?: string;
@@ -37,6 +42,17 @@ export function profileOf(c: Character): CharacterProfile {
   return parseJSON<CharacterProfile>(c.profile, {});
 }
 
+/** 力量体系层级：允许嵌套子阶，字段全部向后兼容 */
+export interface TierItem {
+  name: string;
+  condition?: string;
+  abilities?: string;
+  limit?: string;
+  cost?: string;
+  typical?: string;
+  children?: TierItem[];
+}
+
 export interface MemoryBundle {
   work: Work;
   chapter: Chapter | null;
@@ -52,6 +68,8 @@ export interface MemoryBundle {
   allSummaries: (ChapterSummary & { chapter_idx: number })[];
   prevChapter: Chapter | null;
   style: StyleSample | null;
+  /** 作品挂载的文风画像（独立 600 字预算，不占 style 的 900 字额度） */
+  styleProfile: { id: number; name: string; instruction: string } | null;
   skills: string[];
   omitted: string[];
   /** 人物状态轨迹：只给最近几次变化，让 AI 写出「变过的人」而不是静态档案 */
@@ -86,6 +104,7 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null, ski
     .prepare(`SELECT * FROM foreshadowings WHERE work_id = ? ORDER BY due_chapter`)
     .all(workId) as Foreshadowing[];
   const style = (db.prepare(`SELECT * FROM style_samples WHERE work_id = ? ORDER BY id LIMIT 1`).get(workId) as StyleSample) ?? null;
+  const styleProfile = activeStyleProfileForWork(workId);
   // skillOverride 用于「本次生成临时选择技能」：传了就用传入的，不传沿用作品挂载的
   const skills =
     skillOverride ??
@@ -187,6 +206,7 @@ export function buildMemoryBundle(workId: number, chapterId?: number | null, ski
     allSummaries,
     prevChapter,
     style,
+    styleProfile,
     skills,
     omitted,
     stateTrace,
@@ -200,12 +220,16 @@ export function formatCharacters(characters: Character[], stateTrace?: Record<nu
       const p = profileOf(c);
       const lines = [
         `【${c.name}｜${TIER_LABEL[c.tier] ?? c.tier}】${c.archetype}`,
+        p.appearance && `外貌：${p.appearance}`,
         p.outer && `外在：${p.outer}｜真实内在：${p.inner ?? '—'}｜特定情境：${p.situation ?? '—'}`,
         p.motive && `核心动机：${p.motive}`,
         p.fear && `恐惧与软肋：${p.fear}`,
         p.abilities && `能力与边界：${p.abilities}`,
+        p.realm && `当前境界：${p.realm}`,
         p.voice && `说话习惯：${p.voice}`,
+        p.arc && `成长弧线：${p.arc}`,
         p.rules && `行为准则（硬约束）：${p.rules}`,
+        c.first_chapter && `首次登场：第 ${c.first_chapter} 章`,
         c.current_state && `当前状态：${c.current_state}`,
       ].filter(Boolean);
       const trace = stateTrace?.[c.id];
@@ -220,22 +244,29 @@ export function formatCharacters(characters: Character[], stateTrace?: Record<nu
 export function formatRules(rules: WorldRule[], power: PowerSystem | null): string {
   const parts: string[] = [];
   if (rules.length) {
-    parts.push(
-      rules
-        .filter((r) => r.rule_type === 'fixed')
-        .map((r) => `· [${r.category}] ${r.content}`)
-        .join('\n')
-    );
+    const fixed = rules.filter((r) => r.rule_type === 'fixed');
+    if (fixed.length) {
+      parts.push(`硬约束（违反即打回）：\n${fixed.map((r) => `· [${r.category}] ${r.name ? `${r.name}：` : ''}${r.content}`).join('\n')}`);
+    }
+    const soft = rules.filter((r) => r.rule_type === 'soft');
+    if (soft.length) {
+      parts.push(`软约束（应尽量遵守）：\n${soft.map((r) => `· [${r.category}] ${r.name ? `${r.name}：` : ''}${r.content}`).join('\n')}`);
+    }
     const blanks = rules.filter((r) => r.rule_type === 'blank');
-    if (blanks.length) parts.push(`留白区（可补充，但不得与已定死规则冲突）：\n${blanks.map((r) => `· ${r.content}`).join('\n')}`);
+    if (blanks.length) parts.push(`留白区（可补充，但不得与已定死规则冲突）：\n${blanks.map((r) => `· ${r.name ? `${r.name}：` : ''}${r.content}`).join('\n')}`);
   }
   if (power) {
-    const tiers = parseJSON<{ name: string; condition: string; abilities: string; cost: string }[]>(power.tiers, []);
+    const tiers = parseJSON<TierItem[]>(power.tiers, []);
+    const render = (t: TierItem, depth: number): string => {
+      const pad = '  '.repeat(depth);
+      const line = `${pad}· ${t.name}：升级条件 ${t.condition || '—'}；能力 ${t.abilities || '—'}${
+        t.limit ? `；上限 ${t.limit}` : ''
+      }${t.cost ? `；代价 ${t.cost}` : ''}${t.typical ? `；典型表现 ${t.typical}` : ''}`;
+      if (!t.children?.length) return line;
+      return [line, ...t.children.map((child) => render(child, depth + 1))].join('\n');
+    };
     if (tiers.length) {
-      parts.push(
-        `力量体系 · ${power.name}：\n` +
-          tiers.map((t) => `· ${t.name}：升级条件 ${t.condition}；能力 ${t.abilities}；代价 ${t.cost}`).join('\n')
-      );
+      parts.push(`力量体系 · ${power.name}：\n${tiers.map((t) => render(t, 0)).join('\n')}`);
     }
   }
   return parts.length ? parts.join('\n\n') : '（暂无世界观规则）';
@@ -282,12 +313,33 @@ export function formatVolumePlan(bundle: MemoryBundle): string {
   const { work, chapter, volume } = bundle;
   if (!volume) return '（尚未建立卷级计划）';
   const rows = getDb()
-    .prepare(`SELECT idx, title, task_card, status, word_count FROM chapters WHERE work_id = ? AND volume_id = ? ORDER BY idx`)
-    .all(work.id, volume.id) as { idx: number; title: string; task_card: string; status: string; word_count: number }[];
+    .prepare(
+      `SELECT idx, title, task_card, status, word_count, word_budget, "cast" AS cast, foreshadow
+       FROM chapters WHERE work_id = ? AND volume_id = ? ORDER BY idx`
+    )
+    .all(work.id, volume.id) as {
+    idx: number;
+    title: string;
+    task_card: string;
+    status: string;
+    word_count: number;
+    word_budget: number;
+    cast: string;
+    foreshadow: string;
+  }[];
   const currentIdx = chapter?.idx ?? 0;
   const lines = rows.slice(0, 40).map((c) => {
     const mark = c.idx === currentIdx ? '→ 当前' : c.status === 'final' ? '已定稿' : c.word_count > 0 ? '已有草稿' : '待写';
-    return `· 第 ${c.idx} 章《${c.title}》｜${mark}｜${(c.task_card || '任务卡待补').slice(0, 70)}`;
+    const extra = [
+      c.word_budget > 0 ? `预算 ${c.word_budget} 字` : '',
+      c.cast ? `人物 ${c.cast}` : '',
+      c.foreshadow ? `伏笔 ${c.foreshadow}` : '',
+    ]
+      .filter(Boolean)
+      .join('｜');
+    return `· 第 ${c.idx} 章《${c.title}》｜${mark}｜${(c.task_card || '任务卡待补').slice(0, 70)}${
+      extra ? `｜${extra}` : ''
+    }`;
   });
   return lines.join('\n') || '（本卷还没有章节计划）';
 }
@@ -323,17 +375,76 @@ export function formatPlanContext(bundle: MemoryBundle): string {
     `当前为第 ${idx} 章，处于全书 ${Math.min(100, Math.round((idx / plan.totalChapters) * 100))}% 位置｜阶段：${stage.label}。`,
     stage.guidance,
     mainline,
-    volume ? `当前卷《${volume.title}》｜${position}｜起点：${volume.start_state || '—'}|核心冲突：${volume.core_conflict || '—'}|终点：${volume.end_state || '—'}` : '',
+    volume
+      ? `当前卷《${volume.title}》｜${position}｜起点：${volume.start_state || '—'}|核心冲突：${volume.core_conflict || '—'}|终点：${
+          volume.end_state || '—'
+        }${volume.main_events ? `|主要事件：${volume.main_events}` : ''}${
+          volume.key_characters ? `|出场人物：${volume.key_characters}` : ''
+        }${volume.hook ? `|卷末钩子：${volume.hook}` : ''}${volume.target_words ? `|目标字数：${volume.target_words}` : ''}`
+      : '',
   ].filter(Boolean).join('\n');
 }
 
-export function assembleChapterBlocks(bundle: MemoryBundle) {
+/**
+ * 整章 prompt 的分块字数预算。
+ * 百万字后期真正的风险不是「记不住」，而是每个块都随章节数增长把 prompt 撑爆；
+ * 这里给每个块一个硬上限，超限保留开头并留下截断标记，取舍规则固定、可观测。
+ */
+export const CONTEXT_BUDGET = {
+  recap: 2600,
+  long_recap: 3900,
+  characters: 2600,
+  rules: 1400,
+  foreshadowings: 900,
+  plan: 1200,
+  volume_plan: 1600,
+  style: 900,
+  style_profile: 600,
+} as const;
+
+export interface ContextBudgetSection {
+  key: string;
+  label: string;
+  chars: number;
+  budget: number;
+  trimmed: boolean;
+}
+
+const BUDGET_LABEL: Record<string, string> = {
+  recap: '近章摘要与上一章结尾',
+  long_recap: '分层长线回放',
+  characters: '人物档案与状态轨迹',
+  rules: '世界观规则',
+  foreshadowings: '伏笔窗口',
+  plan: '全书进度与主线',
+  volume_plan: '本卷章节计划',
+  style: '风格样本',
+  style_profile: '文风画像',
+};
+
+/** 超过预算时保留开头（本章最相关的设定通常在前），末尾加统一标记 */
+export function truncateByBudget(text: string, budget: number): { text: string; trimmed: boolean } {
+  if (text.length <= budget) return { text, trimmed: false };
+  return { text: `${text.slice(0, Math.max(1, budget - 12))}\n…（已按预算截断）`, trimmed: true };
+}
+
+export interface ChapterBlocksDetail {
+  blocks: Record<string, string>;
+  budget: {
+    sections: ContextBudgetSection[];
+    totalChars: number;
+    totalTokens: number;
+    overBudget: boolean;
+  };
+}
+
+export function assembleChapterBlocksDetailed(bundle: MemoryBundle): ChapterBlocksDetail {
   const { work, chapter, volume } = bundle;
   const pw = bundle.power;
   const idx = chapter?.idx ?? 1;
   const layered = formatLayeredRecap(bundle.work.id, idx);
   const canonRows = listCanonFacts(bundle.work.id, 24);
-  return {
+  const raw: Record<string, string> = {
     characters: formatCharacters(bundle.characters, bundle.stateTrace),
     rules: formatRules(bundle.rules, pw),
     foreshadowings: formatForeshadowings(bundle.foreshadowings, idx),
@@ -354,7 +465,41 @@ export function assembleChapterBlocks(bundle: MemoryBundle) {
     pov: work.pov,
     words: String(work.chapter_words),
     style: bundle.style?.content?.slice(0, 900) || '（暂无风格样本）',
-  } as Record<string, string>;
+    // 文风画像是独立额度：没有挂载时为空，不进入预算区块，也不挤压风格样本
+    style_profile: bundle.styleProfile?.instruction?.slice(0, 600) || '',
+  };
+  const blocks: Record<string, string> = {};
+  const sections: ContextBudgetSection[] = [];
+  for (const key of Object.keys(raw)) {
+    const budget = (CONTEXT_BUDGET as Record<string, number>)[key];
+    if (!budget) {
+      blocks[key] = raw[key];
+      continue;
+    }
+    const fitted = truncateByBudget(raw[key], budget);
+    blocks[key] = fitted.text;
+    sections.push({
+      key,
+      label: BUDGET_LABEL[key] || key,
+      chars: fitted.text.length,
+      budget,
+      trimmed: fitted.trimmed,
+    });
+  }
+  const all = Object.values(blocks).join('\n');
+  return {
+    blocks,
+    budget: {
+      sections,
+      totalChars: all.length,
+      totalTokens: estimateTokens(all),
+      overBudget: sections.some((s) => s.trimmed),
+    },
+  };
+}
+
+export function assembleChapterBlocks(bundle: MemoryBundle): Record<string, string> {
+  return assembleChapterBlocksDetailed(bundle).blocks;
 }
 
 export function renderTemplate(template: string, vars: Record<string, string>): string {
@@ -387,9 +532,14 @@ export function buildChapterPrompt(bundle: MemoryBundle, extraVars: Record<strin
   const chain = /\{\{plan\}\}/.test(tpl.content)
     ? ''
     : `【五、全书长线连续性】\n${blocks.plan}\n\n【六、全书关键情节回放】\n${blocks.long_recap}\n\n【七、本卷章节计划】\n${blocks.volume_plan}\n\n${LONG_FORM_RULES}`;
+  // 文风画像：模板自带 {{style_profile}} 时已渲染；旧模板没有则独立追加，且不占 style 预算
+  const styleProfileBlock =
+    bundle.styleProfile && !/\{\{style_profile\}\}/.test(tpl.content) && blocks.style_profile
+      ? `【文风画像】\n${blocks.style_profile}`
+      : '';
   // 挂载的技能包以硬约束形式追加在提示词末尾，不改动可配置模板
   const extra = skillBlockFor(bundle.skills);
-  const prompt = [rendered, chain, extra].filter(Boolean).join('\n\n');
+  const prompt = [rendered, chain, styleProfileBlock, extra].filter(Boolean).join('\n\n');
   return { prompt, blocks, template: tpl };
 }
 
@@ -403,10 +553,12 @@ export interface MemoryStat {
   omitted: string[];
   /** 分层记忆各层的条目数，长线是否真的建起来了看这里 */
   layers?: { arc: number; volume: number; book: number; canon: number };
+  /** 分块字数预算与实际占用：超预算时哪一块被截断，前端据此展示 */
+  budget: ChapterBlocksDetail['budget'];
 }
 
 export function memoryStats(bundle: MemoryBundle): MemoryStat {
-  const blocks = assembleChapterBlocks(bundle);
+  const { blocks, budget } = assembleChapterBlocksDetailed(bundle);
   const skillText = skillBlockFor(bundle.skills);
   const arcs = listArcSummaries(bundle.work.id);
   const canonCount = listCanonFacts(bundle.work.id, 999).length;
@@ -416,13 +568,14 @@ export function memoryStats(bundle: MemoryBundle): MemoryStat {
     bundle.foreshadowings.length +
     bundle.allSummaries.length +
     (bundle.style ? 1 : 0) +
+    (bundle.styleProfile ? 1 : 0) +
     1 +
     bundle.skills.length +
     arcs.length +
     canonCount;
   const tokens = estimateTokens(
     // canon 已作为分层回放的第一段并入 long_recap，这里不重复计入，否则 token 会虚高
-    `${blocks.characters}\n${blocks.rules}\n${blocks.foreshadowings}\n${blocks.recap}\n${blocks.plan}\n${blocks.long_recap}\n${blocks.volume_plan}\n${blocks.chapter}\n${blocks.task}\n${blocks.volume}\n${blocks.style}\n${skillText}`
+    `${blocks.characters}\n${blocks.rules}\n${blocks.foreshadowings}\n${blocks.recap}\n${blocks.plan}\n${blocks.long_recap}\n${blocks.volume_plan}\n${blocks.chapter}\n${blocks.task}\n${blocks.volume}\n${blocks.style}\n${blocks.style_profile}\n${skillText}`
   );
   return {
     files,
@@ -438,5 +591,6 @@ export function memoryStats(bundle: MemoryBundle): MemoryStat {
       book: arcs.filter((a) => a.level === 'book').length,
       canon: canonCount,
     },
+    budget,
   };
 }

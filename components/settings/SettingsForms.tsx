@@ -4,11 +4,12 @@ import { Select } from '@/components/ui/Select';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Save, LockKeyhole } from 'lucide-react';
-import { saveProfile, changePasswordAction } from '@/lib/actions/billing';
+import { saveProfile, changePasswordAction, saveMemoryBudgetAction } from '@/lib/actions/billing';
 import { logoutAction } from '@/lib/actions/auth';
 import { updateWork } from '@/lib/actions/work';
 import { useToast } from '@/components/ui/Toast';
 import { Eye, EyeOff, LogOut } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 export function ProfileForm({ name, email }: { name: string; email: string }) {
   const [value, setValue] = useState(name);
@@ -40,6 +41,107 @@ export function ProfileForm({ name, email }: { name: string; email: string }) {
       >
         {pending ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
         保存
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 自动记忆花费护栏：单次 + 每日两层上限，任一触顶即停止自动扣费并转为待确认。
+ * 0 表示该层不限制；默认开启，避免后台自动压缩在用户不知情时持续花钱。
+ */
+export function MemoryBudgetForm({
+  enabled,
+  singleLimit,
+  dailyLimit,
+}: {
+  enabled: boolean;
+  singleLimit: number;
+  dailyLimit: number;
+}) {
+  const [on, setOn] = useState(enabled);
+  const [single, setSingle] = useState(String(singleLimit));
+  const [daily, setDaily] = useState(String(dailyLimit));
+  const [pending, start] = useTransition();
+  const { toast } = useToast();
+  const router = useRouter();
+
+  const submit = () => {
+    const s = Number(single);
+    const d = Number(daily);
+    if (!Number.isFinite(s) || s < 0 || !Number.isFinite(d) || d < 0) {
+      toast('上限必须是不小于 0 的数字', 'error');
+      return;
+    }
+    start(async () => {
+      const res = await saveMemoryBudgetAction({ enabled: on, singleLimit: s, dailyLimit: d });
+      if (res.ok) {
+        toast('自动记忆花费上限已保存', 'success');
+        router.refresh();
+      } else {
+        toast(res.error || '保存失败', 'error');
+      }
+    });
+  };
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex items-center justify-between gap-3 rounded-xl bg-white/55 px-3 py-2.5 hairline">
+        <div>
+          <p className="text-[12px] font-medium text-ink-700">摘要确认后自动压缩记忆</p>
+          <p className="mt-0.5 text-[10.5px] leading-relaxed text-ink-400">
+            关闭后不再自动扣费，材料齐的段落会全部转为「待确认」，在作品的长线页手动放行。
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          onClick={() => setOn((v) => !v)}
+          className={cn(
+            'relative h-[22px] w-[40px] shrink-0 rounded-full transition',
+            on ? 'bg-jade-500' : 'bg-ink-900/15'
+          )}
+        >
+          <span
+            className={cn(
+              'absolute top-[3px] h-4 w-4 rounded-full bg-white shadow transition-all',
+              on ? 'left-[23px]' : 'left-[3px]'
+            )}
+          />
+        </button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="label">单次自动任务上限（点）</label>
+          <input
+            className="field"
+            type="number"
+            min={0}
+            step={1}
+            value={single}
+            onChange={(e) => setSingle(e.target.value)}
+            disabled={!on}
+          />
+          <p className="mt-1 text-[10px] text-ink-400">一次自动压缩最多花多少点；0 = 不限制。</p>
+        </div>
+        <div>
+          <label className="label">每日上限（点）</label>
+          <input
+            className="field"
+            type="number"
+            min={0}
+            step={1}
+            value={daily}
+            onChange={(e) => setDaily(e.target.value)}
+            disabled={!on}
+          />
+          <p className="mt-1 text-[10px] text-ink-400">今日长线记忆累计消耗；任一触顶即停止自动扣费。</p>
+        </div>
+      </div>
+      <button className="btn-primary !py-2 !text-[12px]" disabled={pending} onClick={submit}>
+        {pending ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+        保存花费上限
       </button>
     </div>
   );

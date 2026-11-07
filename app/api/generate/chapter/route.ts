@@ -100,7 +100,13 @@ export async function POST(req: NextRequest) {
         }
         send({ type: 'done' });
       } catch (e) {
-        send({ type: 'error', message: e instanceof Error ? e.message : '生成失败' });
+        // 错误码用于前端给出可操作入口（充值 / 切换模型 / 重试），message 保持原样
+        const code = (e as { code?: string } | undefined)?.code;
+        send({
+          type: 'error',
+          message: e instanceof Error ? e.message : '生成失败',
+          ...(typeof code === 'string' ? { code } : {}),
+        });
       } finally {
         closed = true;
         try {

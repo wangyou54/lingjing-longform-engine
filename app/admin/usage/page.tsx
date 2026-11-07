@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowLeft, Cpu, Database, Download, Gauge, Sparkles, Tim
 import { getDb } from '@/lib/db';
 import { fmt, timeAgo } from '@/lib/utils';
 import { Badge, Card, PageHeader, Progress, SectionHeading } from '@/components/ui/primitives';
+import { PillNav } from '@/components/ui/PillNav';
 import { cn } from '@/lib/utils';
 
 const RANGES = [
@@ -97,20 +98,12 @@ export default async function AdminUsagePage({ searchParams }: { searchParams: P
         desc="按模块、模型与用户回看调用量、Token 与积分消耗，用于调路由、调倍率与定位异常。"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-full bg-ink-900/[0.04] p-0.5">
-              {RANGES.map((r) => (
-                <Link
-                  key={r.key}
-                  href={`/admin/usage?range=${r.key}`}
-                  className={cn(
-                    'rounded-full px-3 py-1.5 text-[11px] transition',
-                    rangeKey === r.key ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-500 hover:text-ink-800'
-                  )}
-                >
-                  {r.label}
-                </Link>
-              ))}
-            </div>
+            <PillNav
+              ariaLabel="算力统计时间范围"
+              size="sm"
+              value={rangeKey}
+              items={RANGES.map((r) => ({ key: r.key, label: r.label, href: `/admin/usage?range=${r.key}` }))}
+            />
             <a href={`/api/admin/usage?range=${rangeKey}`} className="btn-secondary !py-2 !text-[11.5px]">
               <Download size={12} /> 导出 CSV
             </a>

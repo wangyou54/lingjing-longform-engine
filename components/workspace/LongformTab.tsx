@@ -24,7 +24,13 @@ import type { WorkspaceData } from '@/lib/workspace';
 import { Badge, Card, EmptyState, Progress, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, parseJSON } from '@/lib/utils';
-import { buildLongMemoryAction, refreshCanonAction, syncCanonFactsAction } from '@/lib/actions/longform';
+import {
+  buildLongMemoryAction,
+  confirmMemoryGateAction,
+  refreshCanonAction,
+  summarizeMissingAction,
+  syncCanonFactsAction,
+} from '@/lib/actions/longform';
 import { setForeshadowingStatus } from '@/lib/actions/memory';
 
 const LEVEL_TONE: Record<string, 'red' | 'amber' | 'default'> = { error: 'red', warn: 'amber', info: 'default' };
@@ -36,9 +42,12 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
   const [openSection, setOpenSection] = useState<string | null>('layers');
   const { toast } = useToast();
   const router = useRouter();
-  const canEdit = data.workRole !== 'viewer';
+  const canEdit = data.workRole === 'owner' || data.workRole === 'editor';
+  // 缺摘要只报警不补偿是旧断点；这里把「补齐」入口直接挂到体检结果上
+  const missingSummary = longform.issues.find((it) => it.key === 'missing_summary');
 
   const layers = longformLayers;
+  const gate = layers.gate;
   const recap = layers.recap;
   const maxPartChars = Math.max(1, ...recap.parts.map((p) => p.chars));
 
@@ -63,6 +72,85 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
 
   return (
     <div className="space-y-5">
+      {/* ── 自动记忆花费护栏：触顶后转为待确认，用户手动放行 ── */}
+      <Card>
+        <SectionHeading
+          title="自动记忆花费护栏"
+          desc={
+            gate.pending.length
+              ? `自动压缩已暂停：${gate.pending[0]?.detail || '已达上限'}。剩余 ${gate.pending.length} 段转为待确认，手动确认后才会继续扣费执行。`
+              : '摘要确认后的自动压缩受单次与每日两层上限保护，任一触顶即停止自动扣费，剩余段转为待确认。'
+          }
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={gate.pending.length ? 'amber' : gate.budget.enabled ? 'green' : 'ink'}>
+                {gate.pending.length ? `待确认 ${gate.pending.length} 段` : gate.budget.enabled ? '护栏生效中' : '自动记忆已关闭'}
+              </Badge>
+              {gate.pending.length && canEdit ? (
+                <button
+                  className="btn-primary !py-1.5 !text-[11.5px]"
+                  disabled={pending}
+                  onClick={() =>
+                    run(
+                      'gate',
+                      () => confirmMemoryGateAction(work.id) as any,
+                      (r) =>
+                        r.built
+                          ? `已确认执行 ${r.built} 段记忆${r.failures?.length ? `，${r.failures.length} 段失败` : ''}`
+                          : '没有可执行的待确认项'
+                    )
+                  }
+                >
+                  {busy === 'gate' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  确认执行
+                </button>
+              ) : null}
+            </div>
+          }
+        />
+        <div className="grid grid-cols-2 gap-2 text-[11.5px] sm:grid-cols-4">
+          <div className="rounded-xl border border-ink-900/[0.07] bg-white/60 px-3 py-2">
+            <div className="text-[10.5px] text-ink-400">单次上限</div>
+            <div className="text-[15px] font-semibold text-ink-900">
+              {gate.budget.singleLimit > 0 ? `${gate.budget.singleLimit} 点` : '不限制'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-ink-900/[0.07] bg-white/60 px-3 py-2">
+            <div className="text-[10.5px] text-ink-400">每日上限</div>
+            <div className="text-[15px] font-semibold text-ink-900">
+              {gate.budget.dailyLimit > 0 ? `${gate.budget.dailyLimit} 点` : '不限制'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-ink-900/[0.07] bg-white/60 px-3 py-2">
+            <div className="text-[10.5px] text-ink-400">今日长线记忆已用</div>
+            <div className="text-[15px] font-semibold text-ink-900">{gate.budget.dailySpent} 点</div>
+          </div>
+          <div className="rounded-xl border border-ink-900/[0.07] bg-white/60 px-3 py-2">
+            <div className="text-[10.5px] text-ink-400">待确认</div>
+            <div className="text-[15px] font-semibold text-ink-900">{gate.pending.length} 段</div>
+          </div>
+        </div>
+        {gate.pending.length ? (
+          <div className="mt-3 space-y-1.5">
+            {gate.pending.slice(0, 6).map((g) => (
+              <div key={g.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/55 px-2.5 py-1.5 text-[11.5px]">
+                <span className="truncate text-ink-700">{g.title}</span>
+                <span className="shrink-0 text-ink-400">
+                  {g.level === 'arc' ? '段落' : g.level === 'volume' ? '卷级' : '总纲'} · 待确认
+                </span>
+              </div>
+            ))}
+            {gate.pending.length > 6 ? <div className="text-[10.5px] text-ink-400">另有 {gate.pending.length - 6} 段待确认</div> : null}
+          </div>
+        ) : null}
+        <div className="mt-2 text-[10.5px] text-ink-400">
+          <Link href="/app/settings" className="underline decoration-dotted underline-offset-2 hover:text-ink-600">
+            到设置页调整上限
+          </Link>
+          ；确认执行会按实际 token 扣费，适合在你明确知道要补记忆时手动放行。
+        </div>
+      </Card>
+
       {/* ── 总览：健康分 + 进度 ── */}
       <Card>
         <SectionHeading
@@ -101,6 +189,25 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
                   {busy === 'sync' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Database className="h-3.5 w-3.5" />}
                   同步台账
                 </button>
+                {missingSummary ? (
+                  <button
+                    className="btn-ghost !py-1.5 !text-[11.5px]"
+                    disabled={pending}
+                    onClick={() =>
+                      run(
+                        'summary',
+                        () => summarizeMissingAction(work.id, 5) as any,
+                        (r) =>
+                          r.summarized
+                            ? `已补齐 ${r.summarized} 章摘要${r.failed ? `，${r.failed} 章失败待重试` : ''}，还剩 ${r.remaining} 章`
+                            : '没有缺失摘要的已定稿章节；草稿定稿后会自动生成摘要'
+                      )
+                    }
+                  >
+                    {busy === 'summary' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScrollText className="h-3.5 w-3.5" />}
+                    补齐摘要
+                  </button>
+                ) : null}
               </div>
             ) : null
           }
@@ -151,6 +258,46 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
           </div>
         </div>
       </Card>
+
+      {/* ── 上下文预算：每块都有硬上限，超限可观测 ── */}
+      {data.memoryPreview.stats.budget.sections.length ? (
+        <Card>
+          <SectionHeading
+            title="下一章上下文预算"
+            desc="每个块都有固定字数上限，超限保留开头并标记截断。长篇后期先丢最旧的细节，近章回放与事实台账始终保留。"
+            action={
+              <Badge tone={data.memoryPreview.stats.budget.overBudget ? 'red' : 'ink'}>
+                {data.memoryPreview.stats.budget.overBudget ? '已触发截断' : '全部在预算内'}
+              </Badge>
+            }
+          />
+          <div className="mb-2 flex items-center gap-3 text-[11.5px] text-ink-400">
+            <span>
+              合计 <b className="text-ink-900">{data.memoryPreview.stats.budget.totalChars.toLocaleString('zh-CN')}</b> 字
+            </span>
+            <span>约 {data.memoryPreview.stats.budget.totalTokens.toLocaleString('zh-CN')} tokens</span>
+            <span>分层回放 {recap.text.length.toLocaleString('zh-CN')} 字</span>
+          </div>
+          <div className="space-y-1.5">
+            {data.memoryPreview.stats.budget.sections.map((s) => (
+              <div key={s.key} className="flex items-center gap-2 text-[11px]">
+                <span className="w-[130px] shrink-0 truncate text-ink-500" title={s.label}>
+                  {s.label}
+                </span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink-900/[0.06]">
+                  <div
+                    className={cn('h-full rounded-full', s.trimmed ? 'bg-seal-500' : 'bg-ink-900/60')}
+                    style={{ width: `${Math.min(100, (s.chars / Math.max(1, s.budget)) * 100)}%` }}
+                  />
+                </div>
+                <span className={cn('num w-[76px] shrink-0 text-right', s.trimmed ? 'text-seal-500' : 'text-ink-400')}>
+                  {s.chars}/{s.budget}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
 
       {/* ── 分层回放覆盖：证明长线记忆真的建起来了 ── */}
       <Card>

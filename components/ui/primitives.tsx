@@ -30,12 +30,12 @@ export function SectionHeading({
   className?: string;
 }) {
   return (
-    <div className={cn('mb-4 flex items-start justify-between gap-4', className)}>
-      <div>
+    <div className={cn('mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4', className)}>
+      <div className="min-w-0">
         <h2 className="text-[16px] font-semibold tracking-tight text-ink-900">{title}</h2>
         {desc && <p className="mt-1 max-w-2xl text-[12.5px] leading-relaxed text-ink-500">{desc}</p>}
       </div>
-      {action}
+      {action && <div className="flex shrink-0 flex-wrap items-center gap-2 max-sm:w-full">{action}</div>}
     </div>
   );
 }
@@ -57,9 +57,13 @@ export function Badge({ children, tone = 'default', className }: { children: Rea
 export function Progress({ value, max = 100, tone = 'dark', className }: { value: number; max?: number; tone?: 'dark' | 'jade' | 'seal'; className?: string }) {
   const p = max > 0 ? Math.max(2, Math.min(100, Math.round((value / max) * 100))) : 0;
   const colors = { dark: 'bg-ink-900', jade: 'bg-jade-500', seal: 'bg-seal-500' };
+  // 用 scaleX 推进，只走合成器，不触发布局
   return (
     <div className={cn('h-1.5 w-full overflow-hidden rounded-full bg-ink-900/[0.07]', className)}>
-      <div className={cn('h-full rounded-full transition-all duration-700', colors[tone])} style={{ width: `${p}%` }} />
+      <div
+        className={cn('h-full origin-left rounded-full transition-transform duration-500 ease-out', colors[tone])}
+        style={{ transform: `scaleX(${p / 100})` }}
+      />
     </div>
   );
 }

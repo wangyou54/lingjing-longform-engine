@@ -50,10 +50,10 @@ export async function aiFieldAction(field: string, input: WorkDraftInput) {
   }
 }
 
-export async function previewBookPlanAction(workId: number, requirement: string) {
+export async function previewBookPlanAction(workId: number, requirement: string, modelId: number | null = null) {
   try {
     const u = await user();
-    const res = await previewBookPlanAI(u, workId, requirement);
+    const res = await previewBookPlanAI(u, workId, requirement, modelId);
     return { ok: true, ...res };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '规划失败' };
@@ -71,10 +71,15 @@ export async function applyBookPlanAction(workId: number, plan: BookPlanDraft, f
   }
 }
 
-export async function planVolumeChaptersAction(workId: number, volumeId: number, requirement = '') {
+export async function planVolumeChaptersAction(
+  workId: number,
+  volumeId: number,
+  requirement = '',
+  modelId: number | null = null
+) {
   try {
     const u = await user();
-    const res = await planVolumeChaptersAI(u, workId, volumeId, requirement);
+    const res = await planVolumeChaptersAI(u, workId, volumeId, requirement, false, modelId);
     invalidate(workId);
     return { ok: true, ...res };
   } catch (e) {
@@ -82,10 +87,10 @@ export async function planVolumeChaptersAction(workId: number, volumeId: number,
   }
 }
 
-export async function aiMainlineAction(workId: number, requirement: string) {
+export async function aiMainlineAction(workId: number, requirement: string, modelId: number | null = null) {
   try {
     const u = await user();
-    const res = await mainlineAI(u, workId, requirement);
+    const res = await mainlineAI(u, workId, requirement, modelId);
     invalidate(workId);
     return { ok: true, ...res };
   } catch (e) {
@@ -93,10 +98,10 @@ export async function aiMainlineAction(workId: number, requirement: string) {
   }
 }
 
-export async function aiPowerAction(workId: number, requirement: string) {
+export async function aiPowerAction(workId: number, requirement: string, modelId: number | null = null) {
   try {
     const u = await user();
-    const res = await powerAI(u, workId, requirement);
+    const res = await powerAI(u, workId, requirement, modelId);
     invalidate(workId);
     return { ok: true, ...res };
   } catch (e) {
@@ -126,10 +131,10 @@ export async function aiPrepBundleAction(workId: number, requirement = '') {
   }
 }
 
-export async function aiChapterTaskAction(chapterId: number, requirement = '') {
+export async function aiChapterTaskAction(chapterId: number, requirement = '', modelId: number | null = null) {
   try {
     const u = await user();
-    const res = await chapterTaskAI(u, chapterId, requirement);
+    const res = await chapterTaskAI(u, chapterId, requirement, modelId);
     const row = getDb().prepare(`SELECT work_id FROM chapters WHERE id = ?`).get(chapterId) as { work_id: number };
     revalidatePath(`/app/works/${row.work_id}`);
     return { ok: true, ...res };
@@ -138,10 +143,10 @@ export async function aiChapterTaskAction(chapterId: number, requirement = '') {
   }
 }
 
-export async function aiNextVolumeAction(workId: number, requirement = '') {
+export async function aiNextVolumeAction(workId: number, requirement = '', modelId: number | null = null) {
   try {
     const u = await user();
-    const res = await nextVolumeAI(u, workId, requirement);
+    const res = await nextVolumeAI(u, workId, requirement, modelId);
     return { ok: true, ...res };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '生成失败' };

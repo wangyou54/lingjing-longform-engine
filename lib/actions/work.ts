@@ -201,19 +201,36 @@ export async function saveOutlineMainline(workId: number, data: Record<string, s
 
 export async function saveVolume(
   workId: number,
-  data: { id?: number; title: string; start_state?: string; core_conflict?: string; end_state?: string }
+  data: {
+    id?: number;
+    title: string;
+    start_state?: string;
+    core_conflict?: string;
+    end_state?: string;
+    main_events?: string;
+    key_characters?: string;
+    hook?: string;
+    target_words?: number;
+  }
 ) {
   try {
     const u = await user();
     assertWorkOwner(workId, u);
     const db = getDb();
+    const targetWords = Math.max(0, Math.round(Number(data.target_words) || 0));
     let volumeId = data.id || 0;
     if (data.id) {
-      db.prepare(`UPDATE volumes SET title = ?, start_state = ?, core_conflict = ?, end_state = ? WHERE id = ? AND work_id = ?`).run(
+      db.prepare(
+        `UPDATE volumes SET title = ?, start_state = ?, core_conflict = ?, end_state = ?, main_events = ?, key_characters = ?, hook = ?, target_words = ? WHERE id = ? AND work_id = ?`
+      ).run(
         data.title,
         data.start_state || '',
         data.core_conflict || '',
         data.end_state || '',
+        data.main_events || '',
+        data.key_characters || '',
+        data.hook || '',
+        targetWords,
         data.id,
         workId
       );
@@ -221,9 +238,22 @@ export async function saveVolume(
       const max = db.prepare(`SELECT MAX(idx) as m FROM volumes WHERE work_id = ?`).get(workId) as { m: number | null };
       volumeId = Number(
         db
-          .prepare(`INSERT INTO volumes (work_id, idx, title, start_state, core_conflict, end_state) VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(workId, (max.m ?? 0) + 1, data.title || '新卷', data.start_state || '', data.core_conflict || '', data.end_state || '')
-          .lastInsertRowid
+          .prepare(
+            `INSERT INTO volumes (work_id, idx, title, start_state, core_conflict, end_state, main_events, key_characters, hook, target_words)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            workId,
+            (max.m ?? 0) + 1,
+            data.title || '新卷',
+            data.start_state || '',
+            data.core_conflict || '',
+            data.end_state || '',
+            data.main_events || '',
+            data.key_characters || '',
+            data.hook || '',
+            targetWords
+          ).lastInsertRowid
       );
     }
     touch(workId);
@@ -292,17 +322,90 @@ export async function saveChapterMeta(
   }
 }
 
+/**
+ * 删除章节：先完整快照正文、版本、摘要、指派与记忆候选，再删除章节。
+ * chapter_versions / summaries 等仍会随 FK 级联清理，但数据已保存在 chapter_trash，可恢复。
+ */
 export async function deleteChapter(chapterId: number) {
   try {
     const u = await user();
     const db = getDb();
-    const ch = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as { work_id: number } | undefined;
+    const ch = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as
+      | { id: number; work_id: number; idx: number; title: string }
+      | undefined;
     if (!ch) return { ok: false, error: '章节不存在' };
     assertWorkManager(ch.work_id, u);
-    db.prepare(`DELETE FROM chapters WHERE id = ?`).run(chapterId);
+
+    const trashId = db.transaction(() => {
+      const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId);
+      const versions = db.prepare(`SELECT * FROM chapter_versions WHERE chapter_id = ? ORDER BY id`).all(chapterId);
+      const summaries = db.prepare(`SELECT * FROM summaries WHERE chapter_id = ?`).all(chapterId);
+      const assignments = db.prepare(`SELECT * FROM chapter_assignments WHERE chapter_id = ?`).all(chapterId);
+      const candidates = db.prepare(`SELECT * FROM memory_candidates WHERE chapter_id = ?`).all(chapterId);
+      const payload = JSON.stringify({ chapter, versions, summaries, assignments, candidates });
+      const info = db
+        .prepare(
+          `INSERT INTO chapter_trash (work_id, chapter_id, chapter_idx, title, payload, deleted_by)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(ch.work_id, chapterId, ch.idx, ch.title, payload, u.id);
+      db.prepare(`DELETE FROM chapters WHERE id = ?`).run(chapterId);
+      return Number(info.lastInsertRowid);
+    })();
+
+    logActivity(ch.work_id, u.id, 'chapter_delete', `删除第 ${ch.idx} 章《${ch.title}》，正文/版本/摘要已快照到回收站 #${trashId}`, {
+      chapterId,
+      trashId,
+      idx: ch.idx,
+    });
     touch(ch.work_id);
-    return { ok: true };
+    return { ok: true, trashId };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '删除失败' };
+  }
+}
+
+/** 从删除快照恢复章节；正文、版本、摘要、指派、记忆候选一并回到库里 */
+export async function restoreChapterFromTrash(trashId: number) {
+  try {
+    const u = await user();
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM chapter_trash WHERE id = ?`).get(trashId) as
+      | { work_id: number; chapter_id: number; payload: string; restored_at: string | null }
+      | undefined;
+    if (!row) return { ok: false, error: '回收站记录不存在' };
+    assertWorkManager(row.work_id, u);
+    if (row.restored_at) return { ok: false, error: '这一章已经恢复过' };
+
+    const payload = JSON.parse(row.payload) as {
+      chapter?: Record<string, unknown>;
+      versions?: Record<string, unknown>[];
+      summaries?: Record<string, unknown>[];
+      assignments?: Record<string, unknown>[];
+      candidates?: Record<string, unknown>[];
+    };
+    if (!payload.chapter) return { ok: false, error: '快照内容缺失' };
+
+    db.transaction(() => {
+      const insert = (table: string, obj: Record<string, unknown>) => {
+        const keys = Object.keys(obj);
+        if (!keys.length) return;
+        db.prepare(
+          `INSERT OR IGNORE INTO ${table} (${keys.map((k) => `"${k}"`).join(',')}) VALUES (${keys.map(() => '?').join(',')})`
+        ).run(...keys.map((k) => obj[k]));
+      };
+      insert('chapters', payload.chapter!);
+      for (const v of payload.versions ?? []) insert('chapter_versions', v);
+      for (const s of payload.summaries ?? []) insert('summaries', s);
+      for (const a of payload.assignments ?? []) insert('chapter_assignments', a);
+      for (const c of payload.candidates ?? []) insert('memory_candidates', c);
+      db.prepare(`UPDATE chapter_trash SET restored_at = datetime('now','localtime') WHERE id = ?`).run(trashId);
+    })();
+
+    logActivity(row.work_id, u.id, 'chapter_delete', `从回收站 #${trashId} 恢复章节`, { trashId, chapterId: row.chapter_id });
+    touch(row.work_id);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '恢复失败' };
   }
 }

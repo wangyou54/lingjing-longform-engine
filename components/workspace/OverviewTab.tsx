@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Cpu,
   Trash2,
+  Bell,
+  CheckCheck,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import { resolveBookPlan, wordLabel } from '@/lib/plan';
@@ -24,6 +26,7 @@ import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitive
 import { ConfirmButton } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { deleteWork } from '@/lib/actions/work';
+import { markNotificationsReadAction } from '@/lib/actions/notifications';
 import { countWords, fmt, timeAgo, parseJSON } from '@/lib/utils';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -36,11 +39,21 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function OverviewTab({ data }: { data: WorkspaceData }) {
   const { work, chapters, memoryPreview, pitfalls, stats, issues } = data;
+  const myAssignments = data.myAssignments ?? [];
+  const notifications = data.notifications ?? [];
+  const unreadNotifications = data.unreadNotifications ?? 0;
   const canManage = !!data.canManageMembers;
   const href = (tab: string) => `/app/works/${work.id}?tab=${tab}`;
   const router = useRouter();
   const { toast } = useToast();
   const [pending, start] = useTransition();
+  const [notifPending, startNotif] = useTransition();
+
+  const markRead = (ids?: number[]) =>
+    startNotif(async () => {
+      const res = await markNotificationsReadAction(ids, work.id);
+      if (!res.ok) toast(res.error || '操作失败', 'error');
+    });
 
   const steps = [
     { label: '补全故事梗概与作品设置', done: (work.synopsis || '').length >= 80, tab: 'publish' },
@@ -204,6 +217,87 @@ export default function OverviewTab({ data }: { data: WorkspaceData }) {
 
         <aside className="space-y-4">
           <Card>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <h3 className="section-title">协作待办与提醒</h3>
+                {unreadNotifications > 0 && <Badge tone="amber">{unreadNotifications} 未读</Badge>}
+              </div>
+              <Link href={href('team')} className="text-[10.5px] text-ink-400 hover:text-ink-700">
+                协作引擎
+              </Link>
+            </div>
+
+            {myAssignments.length > 0 ? (
+              <div className="mt-3 space-y-1.5">
+                {myAssignments.slice(0, 3).map((a) => (
+                  <Link
+                    key={a.id}
+                    href={href('team')}
+                    className="group flex items-start gap-2 rounded-lg bg-ink-900/[0.03] px-3 py-2 transition hover:bg-white"
+                  >
+                    <Circle size={11} className="mt-1 shrink-0 text-ink-300" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11px] font-medium text-ink-800">{a.title}</p>
+                      <p className="mt-0.5 text-[8.5px] text-ink-400">
+                        {a.status === 'todo' ? '待开始' : a.status === 'doing' ? '进行中' : '待审阅'}
+                        {a.due_date ? ` · 截止 ${a.due_date}` : ''}
+                        {a.chapter_idx ? ` · 第 ${a.chapter_idx} 章` : ''}
+                      </p>
+                    </div>
+                    {a.overdue && <Badge tone="amber">逾期</Badge>}
+                  </Link>
+                ))}
+                {myAssignments.length > 3 && (
+                  <Link href={href('team')} className="block px-3 text-[9px] text-ink-400 hover:text-ink-700">
+                    还有 {myAssignments.length - 3} 项待办
+                  </Link>
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-[10px] text-ink-400">暂时没有指派给你的任务。</p>
+            )}
+
+            {notifications.length > 0 && (
+              <div className="mt-3 border-t border-ink-900/[0.06] pt-2">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="flex items-center gap-1 text-[9px] uppercase tracking-wide text-ink-400">
+                    <Bell size={10} /> 提醒
+                  </span>
+                  {unreadNotifications > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => markRead()}
+                      disabled={notifPending}
+                      className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] text-ink-400 transition hover:text-ink-800 disabled:opacity-50"
+                    >
+                      <CheckCheck size={10} /> 全部已读
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-0.5">
+                  {notifications.slice(0, 4).map((n) => (
+                    <Link
+                      key={n.id}
+                      href={n.link || href('team')}
+                      onClick={() => {
+                        if (!n.read_at) void markRead([n.id]);
+                      }}
+                      className="flex items-start gap-2 rounded-lg px-1 py-1.5 transition hover:bg-white/60"
+                    >
+                      <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${n.read_at ? 'bg-ink-200' : 'bg-seal-500'}`} />
+                      <div className="min-w-0 flex-1">
+                        <p className={`truncate text-[10.5px] ${n.read_at ? 'text-ink-400' : 'font-medium text-ink-800'}`}>{n.title}</p>
+                        {n.body && <p className="mt-0.5 line-clamp-1 text-[8.5px] text-ink-400">{n.body}</p>}
+                      </div>
+                      <span className="shrink-0 text-[8.5px] text-ink-300">{timeAgo(n.created_at)}</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card>
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="section-title">外置记忆库</h3>
@@ -312,6 +406,8 @@ export default function OverviewTab({ data }: { data: WorkspaceData }) {
                 <>
                 <ConfirmButton
                   confirmText="再点一次确认删除"
+                  title="删除这本作品？"
+                  desc="作品会移入回收站，可随时恢复；彻底删除需要再进回收站操作。"
                   className="btn-ghost !py-2 !text-[11px] !text-seal-600 hover:!bg-seal-50"
                   onConfirm={() =>
                     start(async () => {

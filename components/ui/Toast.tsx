@@ -26,7 +26,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   // 极端情况下（例如某处请求失败 → toast → effect 重跑 → 再失败）会形成死循环。
   const toast = useCallback((message: string, kind: ToastKind = 'info') => {
     const id = Date.now() + Math.random();
-    setItems((prev) => [...prev, { id, message, kind }]);
+    // 最多同时显示 4 条，避免连续操作时提示堆满屏幕
+    setItems((prev) => [...prev, { id, message, kind }].slice(-4));
     setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 3600);
   }, []);
 
@@ -35,7 +36,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[80] flex flex-col items-center gap-2 px-4">
+      <div
+        className="pointer-events-none fixed inset-x-0 bottom-6 z-[80] flex flex-col items-center gap-2 px-4"
+        role="status"
+        aria-live="polite"
+      >
         {items.map((item) => (
           <div
             key={item.id}

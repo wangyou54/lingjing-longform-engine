@@ -416,6 +416,234 @@ ${src}
   return { id, parsed, cost: result.cost, model: result.modelLabel };
 }
 
+// ─────────────────────── 自动记忆花费护栏 ───────────────────────
+
+export type MemoryGateReason = 'disabled' | 'single' | 'daily';
+
+export interface MemoryBudget {
+  enabled: boolean;
+  /** 单次自动任务上限（点）；0 = 不限制 */
+  singleLimit: number;
+  /** 每日长线记忆上限（点）；0 = 不限制 */
+  dailyLimit: number;
+  /** 今日（本地自然日）长线记忆已消耗点数 */
+  dailySpent: number;
+}
+
+export interface MemoryGateRow {
+  id: number;
+  work_id: number;
+  user_id: number;
+  level: MemoryLevel;
+  start_idx: number;
+  end_idx: number;
+  volume_id: number | null;
+  title: string;
+  reason: string;
+  detail: string;
+  status: string;
+  created_at: string;
+}
+
+const DEFAULT_SINGLE_LIMIT = 20;
+const DEFAULT_DAILY_LIMIT = 100;
+
+/** 读取用户当前的自动记忆预算与今日已消耗（只统计长线记忆模块的真实流水） */
+export function memoryBudget(userId: number): MemoryBudget {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT auto_memory_enabled, auto_memory_single_limit, auto_memory_daily_limit FROM users WHERE id = ?`
+    )
+    .get(userId) as
+    | { auto_memory_enabled?: number; auto_memory_single_limit?: number; auto_memory_daily_limit?: number }
+    | undefined;
+  const spent = db
+    .prepare(
+      `SELECT COALESCE(SUM(points), 0) AS n FROM usage_logs
+       WHERE user_id = ? AND status = 'success' AND module = '长线记忆'
+         AND created_at >= datetime('now','localtime','start of day')`
+    )
+    .get(userId) as { n: number };
+  return {
+    enabled: row?.auto_memory_enabled !== 0,
+    singleLimit: Number(row?.auto_memory_single_limit ?? DEFAULT_SINGLE_LIMIT),
+    dailyLimit: Number(row?.auto_memory_daily_limit ?? DEFAULT_DAILY_LIMIT),
+    dailySpent: Math.round((spent?.n ?? 0) * 10) / 10,
+  };
+}
+
+export function listMemoryGatePending(workId: number): MemoryGateRow[] {
+  return getDb()
+    .prepare(`SELECT * FROM memory_gate_pending WHERE work_id = ? AND status = 'pending' ORDER BY id`)
+    .all(workId) as MemoryGateRow[];
+}
+
+export function markMemoryGateExecuted(ids: number[]) {
+  if (!ids.length) return;
+  const stmt = getDb().prepare(
+    `UPDATE memory_gate_pending SET status = 'executed', executed_at = datetime('now','localtime') WHERE id = ? AND status = 'pending'`
+  );
+  for (const id of ids) stmt.run(id);
+}
+
+function queueMemoryGate(
+  workId: number,
+  userId: number,
+  segs: PendingSegment[],
+  reason: MemoryGateReason,
+  detail: string
+): number {
+  const stmt = getDb().prepare(
+    `INSERT OR IGNORE INTO memory_gate_pending
+     (work_id, user_id, level, start_idx, end_idx, volume_id, title, reason, detail)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  let n = 0;
+  for (const s of segs) {
+    const r = stmt.run(workId, userId, s.level, s.startIdx, s.endIdx, s.volumeId, s.title, reason, detail);
+    if (r.changes) n++;
+  }
+  return n;
+}
+
+function gateDetail(reason: MemoryGateReason, budget: MemoryBudget, spent = 0): string {
+  if (reason === 'disabled') return '自动记忆开关已关闭';
+  if (reason === 'single') return `本次自动记忆已用 ${Math.round(spent * 10) / 10} 点，达到单次上限 ${budget.singleLimit} 点`;
+  return `今日长线记忆已用 ${budget.dailySpent} 点，达到每日上限 ${budget.dailyLimit} 点`;
+}
+
+function overBudget(budget: MemoryBudget, spent: number): MemoryGateReason | null {
+  if (budget.singleLimit > 0 && spent >= budget.singleLimit) return 'single';
+  if (budget.dailyLimit > 0 && budget.dailySpent + spent >= budget.dailyLimit) return 'daily';
+  return null;
+}
+
+/** 全书总纲的待确认占位段：确认后直接调用 refreshBookCanon，不需要 start/end */
+function bookSegment(): PendingSegment {
+  return { level: 'book', startIdx: 0, endIdx: 0, volumeId: null, title: '全书总纲', sourceCount: 0 };
+}
+
+// ─────────────────────────── 自动流水线 ───────────────────────────
+
+export interface AutoMemoryResult {
+  built: number;
+  volumeBuilt: number;
+  bookRefreshed: boolean;
+  cost: number;
+  remaining: number;
+  failures: string[];
+  /** 触顶原因；null 表示本次正常跑完 */
+  halted: MemoryGateReason | null;
+  /** 本次转为待确认的段数 */
+  queued: number;
+}
+
+/**
+ * 摘要确认后的自动压缩：先补段落（每 10 章），整卷齐了再补卷级，建出卷级后刷新全书总纲。
+ * 单次与每日两层预算，任一触顶立刻停止自动扣费，剩余段写入待确认队列；
+ * 用户在长线页手动确认后再执行，避免后台任务把积分烧光。
+ */
+export async function autoBuildPendingMemory(
+  user: User,
+  workId: number,
+  modelId?: number | null,
+  opts: { maxArcs?: number; maxVolumes?: number } = {}
+): Promise<AutoMemoryResult> {
+  const maxArcs = Math.max(0, opts.maxArcs ?? 2);
+  const maxVolumes = Math.max(0, opts.maxVolumes ?? 1);
+  const pending = pendingSegments(workId);
+  const todo = [
+    ...pending.filter((p) => p.level === 'arc').slice(0, maxArcs),
+    ...pending.filter((p) => p.level === 'volume').slice(0, maxVolumes),
+  ];
+  const budget = memoryBudget(user.id);
+  // 管理员不扣费，也就不需要护栏
+  const unlimited = user.role === 'admin';
+  let built = 0;
+  let volumeBuilt = 0;
+  let cost = 0;
+  let bookRefreshed = false;
+  let queued = 0;
+  const failures: string[] = [];
+
+  const initialReason: MemoryGateReason | null = unlimited
+    ? null
+    : !budget.enabled
+      ? 'disabled'
+      : budget.dailyLimit > 0 && budget.dailySpent >= budget.dailyLimit
+        ? 'daily'
+        : null;
+
+  if (initialReason) {
+    queued = queueMemoryGate(workId, user.id, todo, initialReason, gateDetail(initialReason, budget));
+    return {
+      built,
+      volumeBuilt,
+      bookRefreshed,
+      cost,
+      remaining: pending.length,
+      failures,
+      halted: initialReason,
+      queued,
+    };
+  }
+
+  let spent = 0;
+  let halted: MemoryGateReason | null = null;
+  let idx = 0;
+  for (; idx < todo.length; idx++) {
+    if (!unlimited) {
+      const reason = overBudget(budget, spent);
+      if (reason) {
+        halted = reason;
+        break;
+      }
+    }
+    const seg = todo[idx];
+    try {
+      const r = await buildSegment(user, workId, seg, modelId);
+      built++;
+      if (seg.level === 'volume') volumeBuilt++;
+      spent += r.cost || 0;
+      cost += r.cost || 0;
+    } catch (e) {
+      failures.push(`${seg.title}：${e instanceof Error ? e.message : '构建失败'}`);
+    }
+  }
+  if (halted) {
+    queued = queueMemoryGate(workId, user.id, todo.slice(idx), halted, gateDetail(halted, budget, spent));
+  }
+
+  if (volumeBuilt) {
+    const reason = unlimited ? null : overBudget(budget, spent);
+    if (reason) {
+      // 卷级已建好，但刷新总纲会继续扣费：同样转为待确认
+      queued += queueMemoryGate(workId, user.id, [bookSegment()], reason, gateDetail(reason, budget, spent));
+      halted = halted ?? reason;
+    } else {
+      try {
+        const r = await refreshBookCanon(user, workId, modelId);
+        bookRefreshed = true;
+        spent += r.cost || 0;
+        cost += r.cost || 0;
+      } catch (e) {
+        failures.push(`全书总纲：${e instanceof Error ? e.message : '刷新失败'}`);
+      }
+    }
+  }
+  return {
+    built,
+    volumeBuilt,
+    bookRefreshed,
+    cost: Math.round(cost * 10) / 10,
+    remaining: Math.max(0, pendingSegments(workId).length),
+    failures,
+    halted,
+    queued,
+  };
+}
+
 // ─────────────────────────── 事实台账（0 成本） ───────────────────────────
 
 /**

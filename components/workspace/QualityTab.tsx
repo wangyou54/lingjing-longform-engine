@@ -24,10 +24,10 @@ import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitive
 import { useToast } from '@/components/ui/Toast';
 import { cn, parseJSON, timeAgo } from '@/lib/utils';
 
-const SEVERITY: Record<string, { label: string; dot: string; badge: 'red' | 'amber' | 'default' }> = {
-  red: { label: '红色 · 当日必处理', dot: 'bg-seal-500', badge: 'red' },
-  yellow: { label: '黄色 · 本章处理', dot: 'bg-[#c9a14a]', badge: 'amber' },
-  green: { label: '绿色 · 卷末统一处理', dot: 'bg-jade-500', badge: 'default' },
+const SEVERITY: Record<string, { label: string; short: string; dot: string; badge: 'red' | 'amber' | 'default'; icon: typeof AlertTriangle }> = {
+  red: { label: '红色 · 当日必处理', short: '当日', dot: 'bg-seal-500', badge: 'red', icon: AlertTriangle },
+  yellow: { label: '黄色 · 本章处理', short: '本章', dot: 'bg-[#c9a14a]', badge: 'amber', icon: Clock3 },
+  green: { label: '绿色 · 卷末统一处理', short: '卷末', dot: 'bg-jade-500', badge: 'default', icon: ShieldCheck },
 };
 
 export default function QualityTab({ data }: { data: WorkspaceData }) {
@@ -80,21 +80,27 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-2.5 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-3">
         {[
           ['red', counts.red, '当日必处理', '影响后续章节：忘设定、世界观矛盾、剧情跑偏'],
           ['yellow', counts.yellow, '本章处理', '只影响本章：因果生硬、人物状态矛盾'],
           ['green', counts.green, '卷末统一处理', '只影响观感：伏笔漏收、内容水、开头平淡'],
         ].map(([key, count, label, desc]) => {
           const s = SEVERITY[key];
+          const Icon = s.icon;
           return (
-            <div key={key} className="card-flat bg-white/55 p-4">
-              <div className="flex items-center gap-2">
-                <span className={cn('h-2 w-2 rounded-full', s.dot)} />
-                <p className="text-[10px] font-medium text-ink-500">{label}</p>
-                <span className="num ml-auto text-[18px] font-light text-ink-900">{count}</span>
+            <div key={key} className={cn('card-flat flex items-center gap-3 p-3', count ? 'bg-white/70' : 'bg-white/45')}>
+              <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-lg', count ? 'bg-ink-900/[0.05]' : 'bg-ink-900/[0.03]')}>
+                <Icon size={13} className={count ? 'text-ink-700' : 'text-ink-400'} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 text-[10px] font-medium text-ink-600">
+                  <span className={cn('h-1.5 w-1.5 rounded-full', s.dot)} />
+                  {label}
+                </p>
+                <p className="mt-0.5 line-clamp-1 text-[9px] leading-relaxed text-ink-400" title={String(desc)}>{desc}</p>
               </div>
-              <p className="mt-2 text-[9.5px] leading-relaxed text-ink-400">{desc}</p>
+              <span className={cn('num shrink-0 text-[17px] font-light', count ? 'text-ink-900' : 'text-ink-300')}>{count}</span>
             </div>
           );
         })}
@@ -108,30 +114,61 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
           </div>
           <Badge tone={counts.red ? 'red' : 'green'}>{counts.red ? `${counts.red} 个红色问题` : '暂无红色阻断'}</Badge>
         </div>
-        <div className="grid gap-0 lg:grid-cols-4 divide-y lg:divide-x lg:divide-y-0 divide-ink-900/[0.06]">
+        <div className="grid gap-0 divide-y divide-ink-900/[0.06] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
           {groups.map((g) => {
             const items = (pitfalls as any)[g.key] as { key: string; title: string; pass: boolean; detail: string }[];
+            const failed = items.filter((i) => !i.pass);
+            const passed = items.filter((i) => i.pass);
             return (
               <div key={g.key} className="p-4">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-ink-900/[0.05] text-ink-600">
+                <div className="flex items-start gap-2">
+                  <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-lg', failed.length ? 'bg-seal-50 text-seal-500' : 'bg-jade-50 text-jade-600')}>
                     <g.icon size={13} />
                   </span>
-                  <div>
-                    <p className="text-[11.5px] font-medium text-ink-800">{g.title}</p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-[11.5px] font-medium text-ink-800">{g.title}</p>
+                      <span className={cn('num ml-auto shrink-0 text-[9px]', failed.length ? 'text-seal-600' : 'text-ink-400')}>
+                        {failed.length ? `${failed.length} 待处理` : '全部通过'}
+                      </span>
+                    </div>
                     <p className="text-[8.5px] text-ink-400">{g.desc}</p>
                   </div>
                 </div>
                 <div className="mt-3 space-y-1.5">
-                  {items.map((item) => (
-                    <div key={item.key} className="flex items-start gap-1.5">
-                      {item.pass ? <CheckCircle2 size={11} className="mt-0.5 shrink-0 text-jade-500" /> : <XCircle size={11} className="mt-0.5 shrink-0 text-seal-400" />}
-                      <div>
-                        <p className="text-[9.5px] text-ink-600">{item.title}</p>
-                        <p className="text-[8px] leading-relaxed text-ink-400">{item.detail}</p>
+                  {failed.map((item) => (
+                    <div key={item.key} className="flex items-start gap-1.5 rounded-lg bg-seal-50/40 px-2 py-1.5">
+                      <XCircle size={11} className="mt-0.5 shrink-0 text-seal-400" />
+                      <div className="min-w-0">
+                        <p className="text-[9.5px] font-medium text-ink-700">{item.title}</p>
+                        <p className="mt-0.5 text-[8px] leading-relaxed text-ink-400">{item.detail}</p>
                       </div>
                     </div>
                   ))}
+                  {!failed.length && (
+                    <div className="flex items-center gap-1.5 text-[9px] text-jade-700">
+                      <CheckCircle2 size={11} className="shrink-0 text-jade-500" />
+                      {items.length} 项全部通过
+                    </div>
+                  )}
+                  {passed.length > 0 && (
+                    <details className="group/pass">
+                      <summary className="cursor-pointer list-none text-[8.5px] text-ink-400 hover:text-ink-700">
+                        {failed.length ? `已通过 ${passed.length} 项，展开查看` : `展开 ${passed.length} 项明细`}
+                      </summary>
+                      <div className="mt-1.5 space-y-1 border-l border-jade-500/20 pl-2">
+                        {passed.map((item) => (
+                          <div key={item.key} className="flex items-start gap-1.5">
+                            <CheckCircle2 size={10} className="mt-0.5 shrink-0 text-jade-400" />
+                            <div className="min-w-0">
+                              <p className="text-[9px] text-ink-500">{item.title}</p>
+                              <p className="text-[8px] leading-relaxed text-ink-400">{item.detail}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
               </div>
             );
@@ -148,7 +185,7 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
               action={
                 <div className="flex items-center gap-2">
                   <Select
-                    className="!w-auto !py-1.5 !text-[11px]"
+                    className="!w-auto !max-w-[150px] !py-1.5 !text-[11px]"
                     value={volumeId ? String(volumeId) : ''}
                     onChange={(v) => setVolumeId(v ? Number(v) : null)}
                     menuWidth={200}
@@ -158,8 +195,8 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                       { value: '', label: '全书' },
                     ]}
                   />
-                  <button onClick={runCheck} disabled={pending} className="btn-primary !py-2 !text-[11.5px]">
-                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} 开始审查
+                  <button onClick={runCheck} disabled={pending} className="btn-primary shrink-0 whitespace-nowrap !py-2 !text-[11.5px]">
+                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} {pending ? '审查中' : '开始审查'}
                   </button>
                 </div>
               }
@@ -169,26 +206,34 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                 本次审查使用 {runInfo.model}，消耗 {runInfo.cost} 积分。AI 疑似问题 {aiIssues?.length ?? 0} 条，另附结构化规则审查。
               </div>
             )}
+            {pending && (
+              <div className="mb-2 flex items-center gap-2 rounded-lg bg-ink-900/[0.03] px-3 py-2 text-[9.5px] text-ink-500" role="status" aria-live="polite">
+                <Loader2 size={11} className="shrink-0 animate-spin" /> 正在全量审查，完成后下方结果会自动刷新（本次结果不会清空已存报告）。
+              </div>
+            )}
             {allIssues.length === 0 ? (
-              <div className="flex flex-col items-center py-8 text-center">
-                <ShieldCheck size={22} className="text-jade-400" />
+              <div className="flex flex-col items-center py-5 text-center">
+                <ShieldCheck size={20} className="text-jade-400" />
                 <p className="mt-2 text-[12px] text-ink-600">当前没有检出阻断性问题</p>
-                <p className="mt-1 text-[9.5px] text-ink-400">每写完一卷再跑一次全量审查；问题汇总成待修订清单，卷末统一处理。</p>
+                <p className="mt-1 max-w-md text-[9.5px] leading-relaxed text-ink-400">每写完一卷再跑一次全量审查；问题会汇总到右侧「待修订清单」，卷末统一处理。</p>
               </div>
             ) : (
               <div className="space-y-2">
                 {allIssues.map((issue, i) => {
                   const s = SEVERITY[issue.severity] || SEVERITY.green;
+                  const Icon = s.icon;
                   const target = chapters.find((c) => c.idx === Number(issue.chapter));
                   return (
                     <div key={i} className="rounded-xl bg-white/55 p-3 hairline">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={cn('h-1.5 w-1.5 rounded-full', s.dot)} />
+                        <span className={cn('flex items-center gap-1 text-[8.5px]', issue.severity === 'red' ? 'text-seal-600' : issue.severity === 'yellow' ? 'text-[#a07d2c]' : 'text-ink-400')}>
+                          <Icon size={10} />{s.short}
+                        </span>
                         <Badge tone={s.badge} className="!px-2 !py-0.5 !text-[8.5px]">{issue.type}</Badge>
                         <span className="text-[9px] text-ink-400">第 {issue.chapter} 章</span>
                         {target && (
-                          <Link href={`/app/works/${work.id}/chapters/${target.id}`} className="ml-auto text-[9px] text-ink-400 hover:text-ink-800">
-                            查看原文 <ArrowRight size={9} className="inline" />
+                          <Link href={`/app/works/${work.id}/chapters/${target.id}`} className="ml-auto whitespace-nowrap text-[9px] text-ink-500 hover:text-ink-900">
+                            打开第 {issue.chapter} 章 <ArrowRight size={9} className="inline" />
                           </Link>
                         )}
                       </div>
@@ -208,21 +253,29 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
           <Card>
             <SectionHeading title="黄金三章打磨" desc="第一章是否抛出冲突或悬念，第二章是否立住主角，第三章是否给出追读理由。" />
             <div className="space-y-2">
-              {golden.map((g) => (
-                <div key={g.title} className="flex items-center gap-2.5 rounded-xl bg-white/55 px-3 py-2.5 hairline">
-                  {g.pass ? <CheckCircle2 size={14} className="shrink-0 text-jade-500" /> : <XCircle size={14} className="shrink-0 text-seal-400" />}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[11px] text-ink-700">{g.title}</p>
-                    <p className="text-[9px] text-ink-400">{g.detail}</p>
+              {golden.map((g, i) => {
+                const target = chapters[i];
+                return (
+                  <div key={g.title} className={cn('flex items-center gap-2.5 rounded-xl px-3 py-2.5 hairline', g.pass ? 'bg-white/50' : 'bg-seal-50/25')}>
+                    {g.pass ? <CheckCircle2 size={14} className="shrink-0 text-jade-500" /> : <XCircle size={14} className="shrink-0 text-seal-400" />}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] text-ink-700">{g.title}</p>
+                      <p className="line-clamp-1 text-[9px] text-ink-400" title={g.detail}>{g.detail}</p>
+                    </div>
+                    {!g.pass && target && (
+                      <Link href={`/app/works/${work.id}/chapters/${target.id}`} className="shrink-0 whitespace-nowrap text-[9px] text-ink-500 hover:text-ink-900">
+                        去打磨 <ArrowRight size={9} className="inline" />
+                      </Link>
+                    )}
+                    <Badge tone={g.pass ? 'green' : 'amber'} className="shrink-0 !px-2 !py-0.5 !text-[8.5px]">{g.pass ? '已通过' : '待打磨'}</Badge>
                   </div>
-                  <Badge tone={g.pass ? 'green' : 'amber'} className="!px-2 !py-0.5 !text-[8.5px]">{g.pass ? '已通过' : '待打磨'}</Badge>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
         </div>
 
-        <aside className="space-y-4">
+        <aside className="space-y-4 lg:self-start">
           <Card>
             <SectionHeading title="节奏健康度" />
             <div className="space-y-3">
@@ -231,6 +284,12 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                 ['最长无小高潮间隔', `${rhythm.climaxGap} 章`, rhythm.climaxGap >= 5],
                 ['缺钩子章节', `${rhythm.missingHooks.length} 章`, rhythm.missingHooks.length > 0],
                 ['超期未回应钩子', `${rhythm.overdueHooks.length} 章`, rhythm.overdueHooks.length > 0],
+                ['对话占比', `${Math.round((rhythm.dialogueRatio || 0) * 100)}%`, (rhythm.dialogueRatio || 0) < 0.15 || (rhythm.dialogueRatio || 0) > 0.75],
+                [
+                  '场景切换',
+                  `${(rhythm.sceneSwitchRate || 0).toFixed(1)} 次/千字`,
+                  (rhythm.sceneSwitchRate || 0) > 4,
+                ],
               ].map(([label, value, warn]) => (
                 <div key={label as string}>
                   <div className="flex justify-between text-[10px]">
@@ -258,19 +317,30 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                   <p className="line-clamp-2 text-[9px] leading-relaxed text-ink-500">第 {issue.chapter} 章 · {issue.issue}</p>
                 </div>
               ))}
-              {!allIssues.length && <p className="py-4 text-center text-[10px] text-ink-400">清单为空。</p>}
+              {!allIssues.length && (
+                <p className="rounded-lg bg-ink-900/[0.03] px-2.5 py-3 text-center text-[9px] leading-relaxed text-ink-400">
+                  暂无待修订项。审查发现的问题会先汇总到这里，卷末统一处理。
+                </p>
+              )}
             </div>
           </Card>
 
-          <Card className="!bg-ink-900 !text-white">
+          <Card className="!bg-white/55">
             <div className="flex items-center gap-2">
-              <Sparkles size={14} className="text-white/60" />
-              <p className="text-[12px] font-medium">处置优先级</p>
+              <Sparkles size={13} className="text-ink-400" />
+              <p className="text-[11.5px] font-medium text-ink-700">处置优先级</p>
             </div>
-            <div className="mt-3 space-y-2 text-[9.5px] text-white/55">
-              <p><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-seal-400" />影响后续章节：忘设定、世界观矛盾、剧情跑偏 → 当日必处理</p>
-              <p><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#c9a14a]" />只影响本章：因果生硬、时间线冲突 → 本章处理</p>
-              <p><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-jade-400" />只影响观感：伏笔漏收、内容水、开头平淡 → 卷末统一处理</p>
+            <div className="mt-2.5 space-y-1.5 text-[9px] leading-relaxed text-ink-500">
+              {(['red', 'yellow', 'green'] as const).map((k) => {
+                const s = SEVERITY[k];
+                const Icon = s.icon;
+                return (
+                  <p key={k} className="flex items-start gap-1.5">
+                    <Icon size={10} className={cn('mt-0.5 shrink-0', k === 'red' ? 'text-seal-500' : k === 'yellow' ? 'text-[#a07d2c]' : 'text-jade-600')} />
+                    <span><span className="font-medium text-ink-700">{s.label.split(' · ')[1]}</span>：{k === 'red' ? '忘设定、世界观矛盾、剧情跑偏' : k === 'yellow' ? '因果生硬、时间线冲突' : '伏笔漏收、内容水、开头平淡'}</span>
+                  </p>
+                );
+              })}
             </div>
           </Card>
         </aside>

@@ -152,9 +152,41 @@ export default function SkillReviewPanel({ pending }: { pending: SkillRecord[] }
                 {preview.description}
               </p>
             )}
-            <pre className="max-h-[46vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-3 text-[10px] leading-[1.85] text-ink-600">
-              {preview.content || '（SKILL.md 为空）'}
-            </pre>
+            {preview.files.length > 0 && (
+              <div>
+                <p className="mb-1.5 text-[10px] text-ink-400">
+                  包内文件清单与内容摘要（{preview.files.length} 个文件，文本文件可展开预览）
+                </p>
+                <div className="max-h-[220px] space-y-1 overflow-y-auto rounded-xl border border-ink-900/[0.06] p-2">
+                  {preview.files.map((f) => (
+                    <div key={f.path}>
+                      {f.content ? (
+                        <details className="rounded-lg bg-ink-900/[0.02] px-2 py-1.5">
+                          <summary className="cursor-pointer text-[9.5px] text-ink-600">
+                            {f.path} · {fmtBytes(f.size)}
+                          </summary>
+                          <pre className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-[9px] leading-relaxed text-ink-500">
+                            {f.content.slice(0, 1200)}
+                            {f.content.length > 1200 ? '\n…（已截断）' : ''}
+                          </pre>
+                        </details>
+                      ) : (
+                        <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[9.5px] text-ink-500">
+                          <span className="min-w-0 flex-1 truncate">{f.path}</span>
+                          <span className="shrink-0 text-[8.5px] text-ink-300">{fmtBytes(f.size)} · 二进制</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div>
+              <p className="mb-1.5 text-[10px] text-ink-400">SKILL.md（挂载后会注入生成提示词的内容）</p>
+              <pre className="max-h-[46vh] overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-3 text-[10px] leading-[1.85] text-ink-600">
+                {preview.content || '（SKILL.md 为空）'}
+              </pre>
+            </div>
             <div className="flex justify-end gap-2">
               <button onClick={() => setPreview(null)} className="btn-secondary !py-1.5 !text-[10.5px]">
                 关闭

@@ -21,6 +21,7 @@ import {
   Trash2,
   ChevronRight,
   Palette,
+  Coins,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import {
@@ -75,6 +76,34 @@ const TOOLS: ToolDef[] = [
 
 const GROUPS = ['创意', '结构', '包装', '对标'] as const;
 
+/** 卡片底部「输入 → 产出」用的人话标签，避免把 tag 当产出看 */
+const OUTPUT_LABEL: Record<string, string> = {
+  brainstorm: '备选素材',
+  goldenfinger: '金手指方案',
+  names: '名字清单',
+  entry: '词条条目',
+  characters: '人物初稿',
+  world: '规则条目',
+  volume: '卷级大纲',
+  detail: '逐场景细纲',
+  opening: '三版开头',
+  titles: '书名候选',
+  cover: '三版封面',
+  titleTest: '合成预览',
+  synopsis: '平台简介',
+  benchIdea: '原创脑洞',
+  benchTitle: '新书名',
+  benchSynopsis: '新简介',
+};
+const INPUT_FALLBACK: Record<string, string> = {
+  characters: '一句话人设',
+  world: '题材关键词',
+  volume: '故事梗概',
+  detail: '章节任务卡',
+  cover: '书名与题材',
+  titleTest: '已有书名',
+};
+
 export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData; initialTool?: string }) {
   const { work, assets } = data;
   const [active, setActive] = useState<ToolDef | null>(TOOLS.find((t) => t.key === initialTool) || null);
@@ -106,6 +135,13 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
   const titleAssets = assets.filter((a) => a.kind === 'title');
   const synopsisAssets = assets.filter((a) => a.kind === 'synopsis');
   const otherAssets = assets.filter((a) => !['cover', 'title', 'synopsis'].includes(a.kind));
+
+  /** 工具定义里 actionKey 与计费任务名不完全同名，这里只做展示用的参考价映射 */
+  const toolPrice = (tool: ToolDef) => {
+    if (tool.link || !tool.actionKey) return null;
+    const taskKey = tool.actionKey === 'opening' ? 'golden_opening' : tool.actionKey;
+    return data.taskPrices?.find((p) => p.task_key === taskKey)?.points ?? null;
+  };
 
   const openTool = (tool: ToolDef) => {
     if (tool.link) {
@@ -192,7 +228,8 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
 
   return (
     <div>
-      <Card className="mb-6">
+      <div className="mb-6 grid items-start gap-4 lg:grid-cols-2">
+      <Card>
         <SectionHeading
           title="前情提要"
           desc="只用已确认的章节摘要，不重读正文，成本极低。隔几天回来写时先看这个。"
@@ -243,12 +280,12 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
         )}
       </Card>
 
-      <Card className="mb-6">
+      <Card>
         <SectionHeading
           title="双模型对比生成"
           desc="同一章、同一套记忆，两个模型各出一版，挑更好的那版写入草稿。两版都不会自动覆盖正文。"
           action={
-            <button onClick={openCompare} className="btn-secondary !py-2 !text-[11.5px]">
+            <button onClick={openCompare} className="btn-secondary whitespace-nowrap !py-2 !text-[11.5px]">
               <Sparkles size={12} /> 开始对比
             </button>
           }
@@ -257,6 +294,7 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
           各按一章正文计费，两版并排展示。适合不确定哪个模型更贴合本书文风时做一次横向比较。
         </p>
       </Card>
+      </div>
 
       <Modal
         open={compareOpen}
@@ -339,20 +377,37 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
             </div>
           </div>
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {TOOLS.filter((t) => t.group === group).map((tool) => (
-              <button key={tool.key} onClick={() => openTool(tool)} className="card group flex items-start gap-3 p-4 text-left transition duration-300 hover:-translate-y-0.5 hover:shadow-lift">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ink-900/[0.05] text-ink-600 transition group-hover:bg-ink-900 group-hover:text-white">
-                  <tool.icon size={16} strokeWidth={1.7} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="text-[12.5px] font-medium text-ink-900">{tool.title}</span>
-                    <span className="rounded bg-ink-900/[0.04] px-1.5 py-0.5 text-[8px] text-ink-400">{tool.tag}</span>
+            {TOOLS.filter((t) => t.group === group).map((tool) => {
+              const price = toolPrice(tool);
+              return (
+                <button key={tool.key} onClick={() => openTool(tool)} className="card group flex items-start gap-3 p-4 text-left transition duration-300 hover:-translate-y-0.5 hover:shadow-lift">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ink-900/[0.05] text-ink-600 transition group-hover:bg-ink-900 group-hover:text-white">
+                    <tool.icon size={16} strokeWidth={1.7} />
                   </span>
-                  <span className="mt-1 block text-[10px] leading-relaxed text-ink-400">{tool.desc}</span>
-                </span>
-              </button>
-            ))}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-[12.5px] font-medium text-ink-900">{tool.title}</span>
+                      <span className="shrink-0 whitespace-nowrap rounded bg-ink-900/[0.04] px-1.5 py-0.5 text-[8px] text-ink-400">{tool.tag}</span>
+                    </span>
+                    <span className="mt-1 line-clamp-2 text-left text-[10px] leading-relaxed text-ink-400">{tool.desc}</span>
+                    <span className="mt-2.5 flex items-end justify-between gap-2 border-t border-ink-900/[0.06] pt-2">
+                      <span className="min-w-0 truncate text-left text-[8.5px] text-ink-400">
+                        输入：{tool.inputLabel || INPUT_FALLBACK[tool.key] || '关键词'} · 产出：{OUTPUT_LABEL[tool.key] || tool.tag}
+                      </span>
+                      {tool.link ? (
+                        <span className="shrink-0 whitespace-nowrap text-[8.5px] text-ink-400">前往对应页 →</span>
+                      ) : price != null ? (
+                        <span className="flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[8.5px] text-ink-500" title="参考价，按所选模型的实际用量结算">
+                          <Coins size={9} className="text-ink-400" /> 参考 {price} 积分起
+                        </span>
+                      ) : (
+                        <span className="shrink-0 whitespace-nowrap text-[8.5px] text-ink-400">按用量计费</span>
+                      )}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
       ))}
@@ -640,6 +695,8 @@ function CoverCard({ asset, workId, onDeleted }: { asset: any; workId: number; o
       <ConfirmButton
         className="absolute right-1 top-1 hidden rounded-full bg-white/80 p-1 text-seal-500 group-hover:block"
         confirmText="再点"
+        title="删除这张封面？"
+        desc="删除后该封面候选会从作品资产中移除，已应用的自定义封面不受影响。"
         onConfirm={() =>
           start(async () => {
             const res = await deleteAsset(workId, asset.id);

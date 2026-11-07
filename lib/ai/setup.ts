@@ -187,7 +187,7 @@ function memoryBrief(workId: number) {
   };
 }
 
-export async function previewBookPlanAI(user: User, workId: number, requirement: string) {
+export async function previewBookPlanAI(user: User, workId: number, requirement: string, modelId: number | null = null) {
   assertWorkOwner(workId, user);
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -224,6 +224,7 @@ ${memory.volumes}
     taskKey: 'book_plan',
     prompt,
     user,
+    modelId,
     module: '大纲规划',
     workId,
     expectedOutputTokens: 3200,
@@ -353,7 +354,8 @@ export async function planVolumeChaptersAI(
   workId: number,
   volumeId: number,
   requirement: string,
-  skipAuth = false
+  skipAuth = false,
+  modelId: number | null = null
 ) {
   if (!skipAuth) assertWorkOwner(workId, user);
   const db = getDb();
@@ -402,9 +404,10 @@ ${workBrief(work, config)}
 3. 每 5—6 章安排一次小高潮；卷末必须兑现核心冲突并留下下一卷钩子。
 4. 开头前三章承接上一卷结尾，人物状态连续；不得引入与已定死规则冲突的新设定。`;
   const result = await generate({
-    taskKey: 'volume_chapters',
+    taskKey: 'outline.chapters',
     prompt,
     user,
+    modelId,
     module: '大纲规划',
     workId,
     expectedOutputTokens: 2400,
@@ -442,7 +445,7 @@ ${workBrief(work, config)}
   };
 }
 
-export async function mainlineAI(user: User, workId: number, requirement: string) {
+export async function mainlineAI(user: User, workId: number, requirement: string, modelId: number | null = null) {
   assertWorkOwner(workId, user);
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -460,6 +463,7 @@ export async function mainlineAI(user: User, workId: number, requirement: string
     taskKey: 'outline_mainline',
     prompt,
     user,
+    modelId,
     module: '大纲规划',
     workId,
     expectedOutputTokens: 500,
@@ -475,7 +479,7 @@ export async function mainlineAI(user: User, workId: number, requirement: string
   };
 }
 
-export async function powerAI(user: User, workId: number, requirement: string) {
+export async function powerAI(user: User, workId: number, requirement: string, modelId: number | null = null) {
   assertWorkOwner(workId, user);
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -487,9 +491,10 @@ export async function powerAI(user: User, workId: number, requirement: string) {
 输出严格 JSON：{"name":"体系名","tiers":[{"name":"阶名","condition":"升级条件","abilities":"能力边界","cost":"不可逆代价"}],"note":"一句设计说明"}
 硬约束：4—6 阶；每阶必须有可验证的升级条件与不可逆代价；不得出现无成本开挂；能力边界要具体。`;
   const result = await generate({
-    taskKey: 'generate_power',
+    taskKey: 'setup.power',
     prompt,
     user,
+    modelId,
     module: '前期准备',
     workId,
     expectedOutputTokens: 700,
@@ -649,7 +654,12 @@ ${workBrief(work, config)}
 }
 
 /** AI 为单章生成标题与任务卡，结果先返回给作者确认 */
-export async function chapterTaskAI(user: User, chapterId: number, requirement: string) {
+export async function chapterTaskAI(
+  user: User,
+  chapterId: number,
+  requirement: string,
+  modelId: number | null = null
+) {
   const db = getDb();
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
@@ -678,6 +688,7 @@ ${workBrief(work, config)}
     taskKey: 'chapter_task',
     prompt,
     user,
+    modelId,
     module: '大纲规划',
     workId: chapter.work_id,
     chapterId,
@@ -701,7 +712,7 @@ ${workBrief(work, config)}
 }
 
 /** AI 建议下一卷的卷纲与章节数 */
-export async function nextVolumeAI(user: User, workId: number, requirement: string) {
+export async function nextVolumeAI(user: User, workId: number, requirement: string, modelId: number | null = null) {
   assertWorkOwner(workId, user);
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
@@ -723,9 +734,10 @@ ${memory.volumes || '（暂无）'}
 输出严格 JSON：{"title":"第 ${nextIdx} 卷 · 卷名","start_state":"","core_conflict":"","end_state":"","chapter_count":数字,"reason":"一句规划说明"}
 硬约束：起点必须承接上一卷终点；核心冲突必须升级而不是重复；终点必须留下下一卷钩子；章节数不超过剩余额度。`;
   const result = await generate({
-    taskKey: 'outline_volume',
+    taskKey: 'outline.volume',
     prompt,
     user,
+    modelId,
     module: '大纲规划',
     workId,
     expectedOutputTokens: 500,

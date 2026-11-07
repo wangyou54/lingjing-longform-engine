@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
 import { getCurrentUser, workRoleFor } from '../auth';
-import { getSkill, getSkillAnyStatus, listMySubmissions, listPendingSkills, listSkills, type SkillRecord } from '../skills';
+import { applySkillReview, getSkillAnyStatus, listMySubmissions, listPendingSkills, listSkills } from '../skills';
 
 /** 广场详情：SKILL.md 与参考资料体量较大，列表页不带，点开时按需取 */
 export async function loadSkillAction(key: string) {
@@ -52,19 +52,14 @@ export async function reviewSkillAction(key: string, decision: 'approve' | 'reje
     if (!u) return { ok: false as const, error: '请先登录' };
     if (u.role !== 'admin') return { ok: false as const, error: '仅管理员可审核' };
     const db = getDb();
-    const row = db.prepare(`SELECT id, status FROM skills WHERE key = ?`).get(key) as
-      | { id: number; status: string }
-      | undefined;
-    if (!row) return { ok: false as const, error: '技能包不存在' };
-    if (decision === 'reject' && !note.trim()) return { ok: false as const, error: '拒绝时请填写原因' };
-    const status = decision === 'approve' ? 'published' : 'rejected';
-    db.prepare(
-      `UPDATE skills SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = datetime('now','localtime'),
-                         updated_at = datetime('now','localtime') WHERE id = ?`
-    ).run(status, note.trim().slice(0, 300), u.id, row.id);
+    const result = applySkillReview(db, key, decision, note, u.id);
+    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '审核技能包', ?)`).run(
+      u.id,
+      `${key} · ${decision === 'approve' ? '通过并上架' : '驳回'}${result.note ? `：${result.note}` : ''}`
+    );
     revalidatePath('/admin/skills');
     revalidatePath('/app/skills');
-    return { ok: true as const, status };
+    return { ok: true as const, status: result.status };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '审核失败' };
   }
@@ -95,6 +90,7 @@ export async function deleteSkillAction(key: string) {
     db.prepare(`DELETE FROM skills WHERE id = ?`).run(row.id);
     // 挂载关系一并清掉，避免作品里残留指向已删除技能的记录
     db.prepare(`DELETE FROM work_skills WHERE skill_key = ?`).run(key);
+    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '删除技能包', ?)`).run(u.id, key);
     revalidatePath('/app/skills');
     return { ok: true as const };
   } catch (e) {
@@ -109,7 +105,8 @@ export async function mountSkillAction(workId: number, key: string, mount: boole
     if (!u) return { ok: false as const, error: '请先登录' };
     const role = workRoleFor(workId, u);
     if (!role) return { ok: false as const, error: '无权访问该作品' };
-    if (role === 'viewer') return { ok: false as const, error: '只读成员不能修改技能挂载' };
+    if (role !== 'owner' && role !== 'editor')
+      return { ok: false as const, error: role === 'reviewer' ? '审阅成员不能修改技能挂载' : '只读成员不能修改技能挂载' };
     const db = getDb();
     const skill = db.prepare(`SELECT id FROM skills WHERE key = ? AND status = 'published'`).get(key) as
       | { id: number }

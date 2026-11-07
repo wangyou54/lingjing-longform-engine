@@ -65,7 +65,7 @@ export async function previewChapterContent(user: User, chapterId: number, model
   if (!chapter) throw new Error('章节不存在');
   const role = workRoleFor(chapter.work_id, user);
   if (!role) throw new Error('无权访问该作品');
-  if (role === 'viewer') throw new Error('只读成员不能使用 AI 生成');
+  if (role !== 'owner' && role !== 'editor') throw new Error(role === 'reviewer' ? '审阅成员不能使用 AI 生成' : '只读成员不能使用 AI 生成');
   const bundle = buildMemoryBundle(chapter.work_id, chapterId);
   const { prompt } = buildChapterPrompt(bundle);
   const result = await generate({
@@ -556,7 +556,7 @@ export async function generateRecap(
   if (!work) throw new Error('作品不存在');
   const role = workRoleFor(workId, user);
   if (!role) throw new Error('无权访问该作品');
-  if (role === 'viewer') throw new Error('只读成员不能使用 AI 生成');
+  if (role !== 'owner' && role !== 'editor') throw new Error(role === 'reviewer' ? '审阅成员不能使用 AI 生成' : '只读成员不能使用 AI 生成');
 
   const scope = opts.scope ?? 'recent';
   const voice = opts.voice ?? 'author';

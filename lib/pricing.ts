@@ -7,6 +7,12 @@ export const RECHARGE_PACKAGES = [
   { key: 'p20000', points: 20000, price: 158, bonus: 3000, name: '工作室包' },
 ];
 
+/** 算力点与人民币的统一换算：1000 点 = ¥10，即 1 元 = 100 点 */
+export const POINTS_PER_YUAN = 100;
+
+/** 缓存命中折扣：只对输入 token 计费，并按输入单价的 30% 结算（输出不计费） */
+export const CACHE_HIT_INPUT_RATIO = 0.3;
+
 export const PLAN_INFO: Record<
   Plan,
   {
@@ -56,6 +62,77 @@ export function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+/** 计费最小粒度 0.001 点，避免低价模型的小请求被抹成 0 */
+export function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+export function yuanToPoints(yuan: number): number {
+  return round3(yuan * POINTS_PER_YUAN);
+}
+
+/** 文本模型输入价（元 / 1M tokens），兼容旧模型未写新字段的情况 */
+export function modelPriceIn(model: ModelConfig): number {
+  if (model.price_in > 0) return model.price_in;
+  return round3((model.input_rate ?? 0) * 10);
+}
+
+/** 文本模型输出价（元 / 1M tokens） */
+export function modelPriceOut(model: ModelConfig): number {
+  if (model.price_out > 0) return model.price_out;
+  return round3((model.output_rate ?? 0) * 10);
+}
+
+/**
+ * 文本结算公式：
+ *   元 = 输入 tokens / 1M × 输入单价 + 输出 tokens / 1M × 输出单价
+ *   算力点 = 元 × 100 × 会员折扣
+ */
+export function textCostPoints(
+  model: ModelConfig | undefined,
+  inputTokens: number,
+  outputTokens: number,
+  plan: Plan
+): number {
+  if (!model) return 0;
+  const yuan =
+    (Math.max(0, inputTokens) / 1_000_000) * modelPriceIn(model) +
+    (Math.max(0, outputTokens) / 1_000_000) * modelPriceOut(model);
+  return round3(yuanToPoints(yuan) * planDiscount(plan));
+}
+
+/**
+ * 图片结算公式：
+ *  - 按张：元 = 张数 × 每张单价；
+ *  - 按 token（渠道按 1M tokens 报价的图片模型）：元 = 输入 / 1M × 输入价 + 输出 / 1M × 输出价。
+ */
+export function imageCostPoints(
+  model: ModelConfig | undefined,
+  opts: { count: number; inputTokens?: number; outputTokens?: number },
+  plan: Plan
+): number {
+  if (!model) return 0;
+  const count = Math.max(1, Number(opts.count) || 1);
+  const yuan =
+    model.price_unit === 'per_image'
+      ? modelPriceIn(model) * count
+      : ((Math.max(0, opts.inputTokens ?? 0) / 1_000_000) * modelPriceIn(model) +
+        (Math.max(0, opts.outputTokens ?? 0) / 1_000_000) * modelPriceOut(model));
+  return round3(yuanToPoints(yuan) * planDiscount(plan));
+}
+
+/**
+ * 缓存命中结算：只对输入 token 计费，输入单价打 30%，输出 token 不计费。
+ */
+export function cachedCostPoints(model: ModelConfig | undefined, inputTokens: number, plan: Plan): number {
+  if (!model) return 0;
+  const inputPoints = yuanToPoints((Math.max(0, inputTokens) / 1_000_000) * modelPriceIn(model));
+  return round3(inputPoints * CACHE_HIT_INPUT_RATIO * planDiscount(plan));
+}
+
+/**
+ * 兼容旧调用方：文本按单价 × 实际 token；图片模型按张；没有模型时只回退到历史任务价。
+ */
 export function estimateCost(
   task: TaskPrice | undefined,
   model: ModelConfig | undefined,
@@ -63,13 +140,12 @@ export function estimateCost(
   inputTokens: number,
   outputTokens: number
 ): number {
-  if (!task) return 0;
-  const discount = planDiscount(plan);
-  if (task.pricing_mode === 'task' || !model) {
-    return round1(task.points * discount);
+  if (!model) return round1((task?.points ?? 0) * planDiscount(plan));
+  if (model.kind === 'image') {
+    if (model.price_unit === 'per_image') return imageCostPoints(model, { count: 1 }, plan);
+    return imageCostPoints(model, { count: 1, inputTokens, outputTokens }, plan);
   }
-  const raw = (inputTokens / 1000) * model.input_rate + (outputTokens / 1000) * model.output_rate;
-  return round1(raw * discount);
+  return textCostPoints(model, inputTokens, outputTokens, plan);
 }
 
 export function estimateTokens(text: string): number {

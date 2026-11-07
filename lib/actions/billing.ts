@@ -92,6 +92,27 @@ export async function subscribeAction(plan: 'vip' | 'svip') {
   }
 }
 
+/**
+ * 自动记忆花费护栏：单次与每日两层上限。
+ * 0 表示该层不限制；任何一层触顶都会让自动压缩停止并转为待确认。
+ */
+export async function saveMemoryBudgetAction(input: { enabled: boolean; singleLimit: number; dailyLimit: number }) {
+  try {
+    const u = await user();
+    const single = Math.max(0, Math.min(5000, Math.round((Number(input.singleLimit) || 0) * 10) / 10));
+    const daily = Math.max(0, Math.min(50000, Math.round((Number(input.dailyLimit) || 0) * 10) / 10));
+    getDb()
+      .prepare(
+        `UPDATE users SET auto_memory_enabled = ?, auto_memory_single_limit = ?, auto_memory_daily_limit = ? WHERE id = ?`
+      )
+      .run(input.enabled ? 1 : 0, single, daily, u.id);
+    revalidatePath('/app/settings');
+    return { ok: true, single, daily };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
 export async function saveProfile(name: string) {
   try {
     const u = await user();

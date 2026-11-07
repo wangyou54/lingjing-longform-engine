@@ -30,11 +30,11 @@ export function LoginForm() {
         }}
       >
         <div>
-          <label className="label">邮箱</label>
+          <label className="label">邮箱 <span className="text-seal-500">*</span></label>
           <input name="email" type="email" className="field" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </div>
         <div>
-          <label className="label">密码</label>
+          <label className="label">密码 <span className="text-seal-500">*</span></label>
           <div className="relative">
             <input
               name="password"
@@ -93,15 +93,15 @@ export function RegisterForm() {
         }}
       >
         <div>
-          <label className="label">昵称</label>
+          <label className="label">昵称 <span className="text-seal-500">*</span></label>
           <input name="name" className="field" placeholder="你希望被怎么称呼" required maxLength={20} />
         </div>
         <div>
-          <label className="label">邮箱</label>
+          <label className="label">邮箱 <span className="text-seal-500">*</span></label>
           <input name="email" type="email" className="field" placeholder="you@example.com" required />
         </div>
         <div>
-          <label className="label">密码</label>
+          <label className="label">密码 <span className="text-seal-500">*</span></label>
           <input name="password" type="password" className="field" placeholder="至少 6 位" required minLength={6} />
         </div>
         {error && <p className="rounded-xl bg-seal-50 px-3 py-2 text-[11.5px] text-seal-600">{error}</p>}

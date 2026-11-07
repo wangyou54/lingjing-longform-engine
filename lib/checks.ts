@@ -148,7 +148,32 @@ export interface RhythmHealth {
   missingHooks: number[];
   overdueHooks: number[];
   volumeClimax: boolean;
+  /** 全卷对话字数占比（0–1） */
+  dialogueRatio: number;
+  /** 每千字约多少次场景切换 */
+  sceneSwitchRate: number;
+  /** 对话过少 / 过多 / 切场景过碎的章节 */
+  lowDialogue: number[];
+  highDialogue: number[];
+  rapidSwitch: number[];
   issues: string[];
+}
+
+/** 本地可算的节奏指标：对话字数占比 + 场景切换频率，不调用模型 */
+function rhythmMetrics(text: string) {
+  const chars = text.length;
+  const quoted = text.match(/[“「『][^”」』]{1,500}[”」』]/g) ?? [];
+  const dialogueChars = quoted.reduce((n, q) => n + q.replace(/[“”「」『』]/g, '').length, 0);
+  const markers =
+    (text.match(/(?:^|\n)\s*(?:[*※#◆]{2,}|[—\-]{3,})\s*(?:\n|$)/g) ?? []).length +
+    (text.match(/与此同时|半个时辰后|次日|翌日|夜幕|天亮|转场/g) ?? []).length;
+  return {
+    chars,
+    dialogueRatio: chars ? dialogueChars / chars : 0,
+    // 至少 1 个场景；标记越多，切得越碎
+    scenes: markers + 1,
+    switchesPerKChar: chars ? ((markers / chars) * 1000) : 0,
+  };
 }
 
 export function rhythmHealth(workId: number, volumeId?: number): RhythmHealth {
@@ -162,7 +187,23 @@ export function rhythmHealth(workId: number, volumeId?: number): RhythmHealth {
   let maxClimaxGap = 0;
   const missingHooks: number[] = [];
   const overdueHooks: number[] = [];
+  const lowDialogue: number[] = [];
+  const highDialogue: number[] = [];
+  const rapidSwitch: number[] = [];
+  let totalChars = 0;
+  let totalDialogue = 0;
+  let totalSwitches = 0;
   for (const c of chapters) {
+    const text = c.final || c.draft || '';
+    const m = rhythmMetrics(text);
+    if (m.chars >= 800) {
+      totalChars += m.chars;
+      totalDialogue += m.dialogueRatio * m.chars;
+      totalSwitches += Math.max(0, m.scenes - 1);
+      if (m.dialogueRatio < 0.15) lowDialogue.push(c.idx);
+      if (m.dialogueRatio > 0.75) highDialogue.push(c.idx);
+      if (m.switchesPerKChar > 4) rapidSwitch.push(c.idx);
+    }
     if (c.rhythm === '日常铺垫') {
       dailyStreak++;
       maxDaily = Math.max(maxDaily, dailyStreak);
@@ -182,7 +223,24 @@ export function rhythmHealth(workId: number, volumeId?: number): RhythmHealth {
   if (!volumeClimax) issues.push('本卷还没有安排任何小高潮章。');
   if (missingHooks.length) issues.push(`第 ${missingHooks.join('、')} 章没有挂钩子。`);
   if (overdueHooks.length) issues.push(`第 ${overdueHooks.join('、')} 章的钩子超期未回应。`);
-  return { dailyStreak: maxDaily, climaxGap: maxClimaxGap, missingHooks, overdueHooks, volumeClimax, issues };
+  const dialogueRatio = totalChars ? totalDialogue / totalChars : 0;
+  const sceneSwitchRate = totalChars ? (totalSwitches / totalChars) * 1000 : 0;
+  if (lowDialogue.length) issues.push(`第 ${lowDialogue.join('、')} 章对话占比低于 15%，人物关系容易显得干。`);
+  if (highDialogue.length) issues.push(`第 ${highDialogue.join('、')} 章对话占比高于 75%，叙述与场景支撑可能不足。`);
+  if (rapidSwitch.length) issues.push(`第 ${rapidSwitch.join('、')} 章每千字场景切换超过 4 次，读起来容易跳。`);
+  return {
+    dailyStreak: maxDaily,
+    climaxGap: maxClimaxGap,
+    missingHooks,
+    overdueHooks,
+    volumeClimax,
+    dialogueRatio,
+    sceneSwitchRate,
+    lowDialogue,
+    highDialogue,
+    rapidSwitch,
+    issues,
+  };
 }
 
 export interface PitfallState {

@@ -10,6 +10,7 @@ import { aiDraftWorkAction, aiFieldAction, autoPlanWorkAction } from '@/lib/acti
 import { resolveBookPlan, planSummaryText, wordLabel } from '@/lib/plan';
 import { cn, coverStyle } from '@/lib/utils';
 import { Select } from '@/components/ui/Select';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 
 const GENRES = ['古风悬疑', '玄幻', '仙侠', '都市', '科幻', '悬疑', '历史', '言情', '无限流', '其他'];
 const PLATFORMS = ['起点中文网', '番茄小说', '晋江文学城', '七猫中文网', '出版向'];
@@ -23,7 +24,7 @@ export function NewWorkWizard({
 }: {
   autoOpen?: boolean;
   trigger?: 'button' | 'card';
-  models?: { id: number; label: string; whitelist_only: number; is_default: number }[];
+  models?: { id: number; label: string; whitelist_only: number; is_default: number; group_name?: string }[];
 }) {
   const [open, setOpen] = useState(autoOpen);
   const [step, setStep] = useState(1);
@@ -239,7 +240,7 @@ export function NewWorkWizard({
                           label: m.label,
                           hint: m.whitelist_only ? 'VIP' : undefined,
                         }))
-                      : [{ value: '', label: '暂无可用模型' }]
+                      : [{ value: '', label: '管理员尚未配置模型' }]
                   }
                 />
                 <span>创建后作品会自动锁定该模型，全部 AI 功能都可切换。</span>
@@ -323,16 +324,13 @@ export function NewWorkWizard({
                     value={form.total_words}
                     onChange={(e) => update({ total_words: Number(e.target.value) })}
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {[300000, 600000, 1000000, 2000000].map((n) => (
-                      <button
-                        key={n}
-                        onClick={() => update({ total_words: n })}
-                        className={cn('chip !py-0.5 !text-[9.5px]', form.total_words === n ? 'bg-ink-900 text-white' : 'hover:bg-white')}
-                      >
-                        {wordLabel(n)}字
-                      </button>
-                    ))}
+                  <div className="mt-1.5">
+                    <ChipGroup
+                      ariaLabel="总字数预设"
+                      value={String(form.total_words)}
+                      onChange={(v) => update({ total_words: Number(v) })}
+                      options={[300000, 600000, 1000000, 2000000].map((n) => ({ value: String(n), label: `${wordLabel(n)}字` }))}
+                    />
                   </div>
                 </div>
                 <div>
@@ -346,16 +344,13 @@ export function NewWorkWizard({
                     value={form.chapter_words}
                     onChange={(e) => update({ chapter_words: Number(e.target.value) })}
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {[2000, 2500, 3000, 4000].map((n) => (
-                      <button
-                        key={n}
-                        onClick={() => update({ chapter_words: n })}
-                        className={cn('chip !py-0.5 !text-[9.5px]', form.chapter_words === n ? 'bg-ink-900 text-white' : 'hover:bg-white')}
-                      >
-                        {n} 字
-                      </button>
-                    ))}
+                  <div className="mt-1.5">
+                    <ChipGroup
+                      ariaLabel="每章字数预设"
+                      value={String(form.chapter_words)}
+                      onChange={(v) => update({ chapter_words: Number(v) })}
+                      options={[2000, 2500, 3000, 4000].map((n) => ({ value: String(n), label: `${n} 字` }))}
+                    />
                   </div>
                 </div>
               </div>

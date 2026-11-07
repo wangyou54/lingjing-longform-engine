@@ -21,6 +21,7 @@ import {
   ChevronDown,
   FileText,
   Gauge,
+  Copy,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import {
@@ -177,6 +178,10 @@ export default function ContinuationTab({ data }: { data: WorkspaceData }) {
 
   return (
     <div>
+      <div className="mb-2 flex items-center justify-between px-1 sm:hidden">
+        <span className="num text-[9.5px] text-ink-400">第 {stage} / {STEPS.length} 步</span>
+        <span className="text-[10.5px] font-medium text-ink-800">{STEPS[stage - 1]}</span>
+      </div>
       <div className="mb-5 overflow-x-auto rounded-2xl p-3 glass no-scrollbar">
         <div className="flex min-w-[640px] items-center gap-1">
           {STEPS.map((s, i) => {
@@ -369,11 +374,32 @@ export default function ContinuationTab({ data }: { data: WorkspaceData }) {
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button onClick={doPlan} disabled={pending} className="btn-primary !py-2 !text-[11px]">
-                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Target size={12} />} 生成续写规划
+                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Target size={12} />} {plan ? '重新生成规划' : '生成续写规划'}
                   </button>
-                  {plan && <button onClick={doCreate} disabled={pending} className="btn-secondary !py-2 !text-[11px]"><Play size={12} /> 创建续写章节</button>}
                 </div>
-                {plan && <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-4 text-[10.5px] leading-[1.9] text-ink-600">{plan}</pre>}
+                {plan && (
+                  <div className="mt-3 overflow-hidden rounded-xl border border-ink-900/[0.08] bg-white/55">
+                    <div className="flex items-center justify-between gap-2 border-b border-ink-900/[0.06] px-3 py-2">
+                      <span className="text-[9px] text-ink-400">生成结果 · 可先复制留档，再决定是否开写</span>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(plan);
+                          toast('规划已复制', 'success');
+                        }}
+                        className="btn-ghost shrink-0 whitespace-nowrap !px-2 !py-1 !text-[9.5px]"
+                      >
+                        <Copy size={10} /> 复制
+                      </button>
+                    </div>
+                    <pre className="max-h-[40vh] overflow-y-auto whitespace-pre-wrap px-3.5 py-3 text-[10.5px] leading-[1.9] text-ink-600">{plan}</pre>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-900/[0.06] px-3 py-2">
+                      <span className="text-[9px] text-ink-400">采纳后会按规划创建一个新章节草稿，不改动已有正文。</span>
+                      <button onClick={doCreate} disabled={pending} className="btn-primary shrink-0 whitespace-nowrap !py-1.5 !text-[10.5px]">
+                        {pending ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />} 采纳规划并开写
+                      </button>
+                    </div>
+                  </div>
+                )}
               </Card>
             )}
 
@@ -460,15 +486,15 @@ export default function ContinuationTab({ data }: { data: WorkspaceData }) {
               </div>
             </Card>
 
-            <Card className="!bg-ink-900 !text-white">
+            <Card className="!bg-white/55">
               <div className="flex items-center gap-2">
-                <BookOpen size={14} className="text-white/60" />
-                <p className="text-[11.5px] font-medium">续写与从零写共用一套记忆</p>
+                <BookOpen size={13} className="text-ink-400" />
+                <p className="text-[11.5px] font-medium text-ink-700">续写与从零写共用一套记忆</p>
               </div>
-              <p className="mt-2 text-[9.5px] leading-relaxed text-white/50">
+              <p className="mt-2 text-[9.5px] leading-relaxed text-ink-500">
                 落库后，人物、规则、时间线与文风样本会进入同一个记忆库。从轻量续写切换到深度续写不会割裂。
               </p>
-              <Link href={`/app/works/${work.id}?tab=memory`} className="mt-3 flex items-center justify-between rounded-lg bg-white/[0.06] px-3 py-2 text-[10px] text-white/70 hover:bg-white/10">
+              <Link href={`/app/works/${work.id}?tab=memory`} className="mt-3 flex items-center justify-between rounded-lg bg-ink-900/[0.04] px-3 py-2 text-[10px] text-ink-600 hover:bg-ink-900/[0.07]">
                 查看续写记忆库 <ArrowRight size={10} />
               </Link>
             </Card>

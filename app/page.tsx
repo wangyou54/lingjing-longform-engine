@@ -15,10 +15,12 @@ import {
   Clock3,
   Repeat2,
 } from 'lucide-react';
+import { getCurrentUser } from '@/lib/auth';
 import { Logo } from '@/components/Logo';
 import { PLAN_INFO } from '@/lib/pricing';
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  const user = await getCurrentUser();
   return (
     <div className="relative min-h-screen overflow-hidden">
       <div className="ambient" aria-hidden />
@@ -34,37 +36,45 @@ export default function LandingPage() {
           <a href="#pricing" className="rounded-full px-3 py-1.5 transition hover:bg-white/70 hover:text-ink-900">会员</a>
         </nav>
         <div className="flex items-center gap-2">
-          <Link href="/login" className="hidden rounded-full px-3 py-1.5 text-[12.5px] text-ink-500 transition hover:text-ink-900 sm:block">
-            登录
-          </Link>
+          {user ? (
+            <Link
+              href="/app"
+              className="rounded-full bg-ink-900 px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-ink-800"
+            >
+              进入工作台
+            </Link>
+          ) : (
+            <Link href="/login" className="rounded-full px-2.5 py-1.5 text-[12.5px] text-ink-500 transition hover:text-ink-900 sm:px-3">
+              登录
+            </Link>
+          )}
         </div>
       </header>
 
       <main>
         <section className="relative px-5 pb-16 pt-32 sm:pt-40">
           <div className="mx-auto max-w-4xl text-center">
-            <div className="animate-fadeUp inline-flex items-center gap-2 rounded-full bg-white/60 px-3.5 py-1.5 text-[11.5px] text-ink-500 hairline backdrop-blur">
+            <div className="animate-riseIn inline-flex items-center gap-2 rounded-full bg-white/60 px-3.5 py-1.5 text-[11.5px] text-ink-500 hairline backdrop-blur">
               <span className="h-1.5 w-1.5 rounded-full bg-jade-500" />
               外置记忆库驱动的 AI 长篇小说工作台
               <span className="text-ink-300">/</span>
               <span className="text-ink-400">v2.1</span>
             </div>
-            <h1 className="animate-fadeUp mt-7 text-balance text-[42px] font-light leading-[1.08] tracking-[-0.045em] text-ink-900 sm:text-[68px]" style={{ animationDelay: '80ms' }}>
+            <h1 className="animate-riseIn mt-7 text-balance text-[clamp(32px,10.2vw,42px)] font-light leading-[1.08] tracking-[-0.045em] text-ink-900 sm:text-[68px]" style={{ animationDelay: '40ms' }}>
               让 AI 记住
               <br />
               你写的五十万字。
             </h1>
-            <p className="animate-fadeUp mx-auto mt-6 max-w-2xl text-[14.5px] leading-[1.9] text-ink-500 sm:text-[15.5px]" style={{ animationDelay: '160ms' }}>
-              不是一句话吐全文的玩具。灵境把人物、世界观、时间线与伏笔搬进外置记忆库，
-              写前按需检索，写后自动回写。人定方向，AI 出力，写到第五十章的夜里也不崩。
+            <p className="animate-riseIn mx-auto mt-6 max-w-2xl text-[14.5px] leading-[1.9] text-ink-500 sm:text-[15.5px]" style={{ animationDelay: '80ms' }}>
+              不是一句话吐全文的玩具。灵境把人物、世界观、时间线与伏笔搬进外置记忆库，写前按需检索，写后自动回写。人定方向，AI 出力，写到第五十章的夜里也不崩。
             </p>
-            <div className="animate-fadeUp mt-9 flex flex-wrap items-center justify-center gap-3" style={{ animationDelay: '240ms' }}>
-              <Link href="/register" className="btn-primary !px-6 !py-3 !text-[14px]">
-                免费开始写书 <ArrowRight size={15} />
+            <div className="animate-riseIn mt-9 flex flex-wrap items-center justify-center gap-3" style={{ animationDelay: '120ms' }}>
+              <Link href={user ? '/app' : '/register'} className="btn-primary !px-6 !py-3 !text-[14px]">
+                {user ? '进入工作台' : '免费开始写书'} <ArrowRight size={15} />
               </Link>
             </div>
-            <div className="animate-fadeIn mt-5 text-[11px] text-ink-400" style={{ animationDelay: '320ms' }}>
-              注册即赠 8000 积分 · 无需配置模型 Key 即可体验完整流程
+            <div className="animate-fadeIn mt-5 text-[11px] text-ink-400" style={{ animationDelay: '180ms' }}>
+              {user ? '继续上次的进度 · 或在作品库新建一本' : '注册即赠 8000 积分 · 无需配置模型 Key 即可体验完整流程'}
             </div>
           </div>
 
@@ -295,8 +305,8 @@ export default function LandingPage() {
                 不用整理设定文档，不用回翻三十章找伏笔。打开一本书，从一句梗概开始。
               </p>
               <div className="mt-8 flex flex-wrap justify-center gap-3">
-                <Link href="/register" className="btn-primary !px-7 !py-3">
-                  免费开始写书 <ArrowRight size={15} />
+                <Link href={user ? '/app' : '/register'} className="btn-primary !px-7 !py-3">
+                  {user ? '进入工作台' : '免费开始写书'} <ArrowRight size={15} />
                 </Link>
               </div>
             </div>
@@ -311,8 +321,14 @@ export default function LandingPage() {
             <span className="hidden text-[11px] text-ink-400 sm:block">做能让作者写到五十章的工具。</span>
           </div>
           <div className="flex flex-wrap gap-5 text-[11.5px] text-ink-400">
-            <Link href="/login" className="hover:text-ink-700">登录</Link>
-            <Link href="/register" className="hover:text-ink-700">注册</Link>
+            {user ? (
+              <Link href="/app" className="hover:text-ink-700">工作台</Link>
+            ) : (
+              <>
+                <Link href="/login" className="hover:text-ink-700">登录</Link>
+                <Link href="/register" className="hover:text-ink-700">注册</Link>
+              </>
+            )}
             <span>本地优先 · 数据在 SQLite</span>
             <span>© 2026 灵境</span>
           </div>
@@ -324,7 +340,7 @@ export default function LandingPage() {
 
 function HeroWorkbench() {
   return (
-    <div className="relative mx-auto mt-16 max-w-6xl animate-fadeUp" style={{ animationDelay: '420ms' }}>
+    <div className="relative mx-auto mt-16 max-w-6xl animate-riseIn" style={{ animationDelay: '160ms' }}>
       <div className="absolute -inset-x-8 -top-10 h-40 rounded-full bg-white/40 blur-3xl" aria-hidden />
       <div className="glass relative rounded-[1.7rem] p-2.5 shadow-lift">
         <div className="overflow-hidden rounded-[1.35rem] bg-[#fdfdfc]">

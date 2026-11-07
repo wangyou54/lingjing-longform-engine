@@ -33,7 +33,8 @@ export async function assistWriteAction(
     if (!MODES.includes(mode)) throw new Error('未知辅助模式');
     const role = workRoleFor(workId, u);
     if (!role) throw new Error('无权访问该作品');
-    if (role === 'viewer') throw new Error('只读成员不能使用辅助写作');
+    if (role !== 'owner' && role !== 'editor')
+      throw new Error(role === 'reviewer' ? '审阅成员不能使用辅助写作' : '只读成员不能使用辅助写作');
     const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction, skillKeys);
     return { ok: true, ...res };
   } catch (e) {

@@ -1,3 +1,4 @@
+import type Database from 'better-sqlite3';
 import { getDb } from './db';
 import { BUILTIN_SKILLS } from './skills-data';
 
@@ -39,7 +40,7 @@ export interface SkillRecord {
   source: 'builtin' | 'upload';
   owner_id: number | null;
   content: string;
-  files: { path: string; size: number }[];
+  files: { path: string; size: number; content?: string }[];
   file_count: number;
   total_bytes: number;
   usage_count: number;
@@ -174,4 +175,39 @@ export function skillBlockFor(keys: string[]): string {
   }
   if (!parts.length) return '';
   return `【专项技能约束】\n${parts.join('\n')}`;
+}
+
+export type SkillReviewDecision = 'approve' | 'reject';
+
+export interface SkillReviewResult {
+  key: string;
+  status: 'published' | 'rejected';
+  note: string;
+}
+
+/**
+ * 管理端审核流转：通过→上架；驳回→必须填写原因，并保留给作者看。
+ * 提取成纯函数便于测试状态机，服务端动作只负责权限与审计。
+ */
+export function applySkillReview(
+  db: Database.Database,
+  key: string,
+  decision: SkillReviewDecision,
+  note: string,
+  reviewerId: number
+): SkillReviewResult {
+  const row = db.prepare(`SELECT id, key, status FROM skills WHERE key = ?`).get(key) as
+    | { id: number; key: string; status: string }
+    | undefined;
+  if (!row) throw new Error('技能包不存在或已被删除');
+  const reason = String(note || '').trim().slice(0, 300);
+  if (decision === 'reject' && !reason) throw new Error('驳回必须填写原因，作者会看到这段说明');
+
+  const status: SkillReviewResult['status'] = decision === 'approve' ? 'published' : 'rejected';
+  db.prepare(
+    `UPDATE skills SET status = ?, review_note = ?, reviewed_by = ?, reviewed_at = datetime('now','localtime'),
+       updated_at = datetime('now','localtime')
+     WHERE id = ?`
+  ).run(status, decision === 'reject' ? reason : '', reviewerId, row.id);
+  return { key: row.key, status, note: decision === 'reject' ? reason : '' };
 }

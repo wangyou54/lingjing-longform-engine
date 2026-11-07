@@ -76,12 +76,14 @@ function assertWorkManager(workId: number, u: { id: number; role: string }) {
   if (work.user_id !== u.id && u.role !== 'admin') throw new Error('只有作品所有者可以管理协作成员');
 }
 
+const ROLE_LABEL: Record<string, string> = { owner: '所有者', editor: '可编辑', reviewer: '可审阅', viewer: '只读' };
+
 /** 邀请协作成员：按邮箱添加已有用户，成员可进入作品并参与编辑 */
-export async function addWorkMember(workId: number, email: string, role: 'editor' | 'viewer' = 'editor') {
+export async function addWorkMember(workId: number, email: string, role: 'editor' | 'reviewer' | 'viewer' = 'editor') {
   try {
     const u = await user();
     assertWorkManager(workId, u);
-    if (!['editor', 'viewer'].includes(role)) return { ok: false, error: '未知成员角色' };
+    if (!['editor', 'reviewer', 'viewer'].includes(role)) return { ok: false, error: '未知成员角色' };
     const trimmed = email.trim().toLowerCase();
     if (!trimmed) return { ok: false, error: '请填写成员邮箱' };
     const db = getDb();
@@ -95,9 +97,9 @@ export async function addWorkMember(workId: number, email: string, role: 'editor
     db.prepare(`INSERT INTO work_members (work_id, user_id, role) VALUES (?, ?, ?)`).run(workId, target.id, role);
     db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '添加协作成员', ?)`).run(
       u.id,
-      `作品 #${workId} · ${target.email} · ${role === 'viewer' ? '只读' : '可编辑'}`
+      `作品 #${workId} · ${target.email} · ${ROLE_LABEL[role]}`
     );
-    logActivity(workId, u.id, 'member_add', `邀请 ${target.name || target.email} 加入协作（${role === 'viewer' ? '只读' : '可编辑'}）`, {
+    logActivity(workId, u.id, 'member_add', `邀请 ${target.name || target.email} 加入协作（${ROLE_LABEL[role]}）`, {
       memberId: target.id,
       role,
     });
@@ -105,31 +107,6 @@ export async function addWorkMember(workId: number, email: string, role: 'editor
     return { ok: true, name: target.name };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '邀请失败' };
-  }
-}
-
-/** 切换成员角色：可编辑 / 只读 */
-export async function updateWorkMemberRole(workId: number, userId: number, role: string) {
-  try {
-    const u = await user();
-    assertWorkManager(workId, u);
-    if (!['editor', 'viewer'].includes(role)) return { ok: false, error: '未知成员角色' };
-    const db = getDb();
-    const target = db.prepare(`SELECT email FROM users WHERE id = ?`).get(userId) as { email: string } | undefined;
-    if (!target) return { ok: false, error: '成员不存在' };
-    db.prepare(`UPDATE work_members SET role = ? WHERE work_id = ? AND user_id = ?`).run(role, workId, userId);
-    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '调整协作成员角色', ?)`).run(
-      u.id,
-      `作品 #${workId} · ${target.email} → ${role === 'viewer' ? '只读' : '可编辑'}`
-    );
-    logActivity(workId, u.id, 'member_role', `${target.email} 的权限改为${role === 'viewer' ? '只读' : '可编辑'}`, {
-      memberId: userId,
-      role,
-    });
-    invalidate(workId);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '调整失败' };
   }
 }
 

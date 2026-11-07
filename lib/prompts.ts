@@ -55,6 +55,24 @@ export function chatPrompt(message: string, context: string) {
   return renderTemplate(tpl.content, { context, message });
 }
 
+/** 长对话压缩：把旧消息压成一份可复用的上下文摘要 */
+export function chatSummaryPrompt(history: string) {
+  const tpl = getPromptTemplate('chat_context_summary');
+  return renderTemplate(tpl.content, { history });
+}
+
+/** 设定冲突与缺漏检查：只出问题与可执行修复，不直接改库 */
+export function setupCheckPrompt(ctx: { outline: string; rules: string; characters: string; power: string }) {
+  const tpl = getPromptTemplate('setup_check');
+  return renderTemplate(tpl.content, ctx);
+}
+
+/** AI 建议分派：把卷纲、待分派章节、成员范围与既有任务交给排期助手 */
+export function collabAssignPrompt(ctx: { chapters: string; members: string; existing: string }) {
+  const tpl = getPromptTemplate('collab_assign');
+  return renderTemplate(tpl.content, ctx);
+}
+
 export function brainstormPrompt(topic: string) {
   const tpl = getPromptTemplate('brainstorm');
   return renderTemplate(tpl.content, { topic });
@@ -78,8 +96,12 @@ export function toolPrompt(kind: string, work: Work, extra: Record<string, strin
   return prompts[kind] || prompts.characters;
 }
 
-export function memoryContextForChat(workId: number, recentMessages?: { role: string; content: string }[]) {
-  const bundle = buildMemoryBundle(workId);
+export function memoryContextForChat(
+  workId: number,
+  recentMessages?: { role: string; content: string }[],
+  opts?: { summary?: string; chapterId?: number | null }
+) {
+  const bundle = buildMemoryBundle(workId, opts?.chapterId ?? null);
   // 角色带关键档案：AI 才能引用真实设定生成 profilePatch，而不是凭名字瞎编
   const characters = bundle.allCharacters
     .slice(0, 8)
@@ -112,9 +134,24 @@ export function memoryContextForChat(workId: number, recentMessages?: { role: st
     .map((m) => `${m.role === 'user' ? '作者' : 'AI'}：${m.content.slice(0, 150)}`)
     .join('\n');
 
+  // 章节索引只给「开头 / 结尾 / 当前章附近」：长篇全书 300+ 章，全量塞进 prompt 会稳定烧钱
+  const chapterRows = getDb()
+    .prepare(`SELECT idx, title, status FROM chapters WHERE work_id = ? ORDER BY idx`)
+    .all(workId) as { idx: number; title: string; status: string }[];
+  const currentIdx = bundle.chapter?.idx ?? null;
+  const digest = chapterRows
+    .filter((c) => c.idx <= 6 || c.idx >= chapterRows.length - 5 || (currentIdx !== null && Math.abs(c.idx - currentIdx) <= 5))
+    .map((c) => `第${c.idx}章《${c.title}》${c.status === 'final' ? '已定稿' : ''}`)
+    .join('；');
+  const chapterLine = chapterRows.length
+    ? `全书 ${chapterRows.length} 章。${digest || '暂无章节'}`
+    : '暂无章节';
+
   return `作品《${bundle.work.title}》，当前章节：${
     bundle.chapter ? `第${bundle.chapter.idx}章《${bundle.chapter.title}》，任务：${bundle.chapter.task_card}` : '无'
   }
+【章节索引】${chapterLine}
+【历史摘要】${opts?.summary || '（暂无，最近对话见下）'}
 【角色】${characters || '（暂无）'}
 【世界观规则】${rules || '（暂无）'}
 【伏笔】${foreshadowings || '（暂无）'}

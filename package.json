@@ -5,12 +5,16 @@
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
+    "postbuild": "node scripts/restart.mjs --check",
     "start": "next start",
+    "restart": "node scripts/restart.mjs",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --import ./tests/setup.ts --test tests/*.test.ts",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
-    "bench": "node scripts/bench-workspace.mjs"
+    "bench": "node scripts/bench-workspace.mjs",
+    "bench:longform": "node --import tsx scripts/bench-longform.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.4.1",
@@ -25,8 +29,11 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "autoprefixer": "^10.4.20",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^15.5.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }
 }

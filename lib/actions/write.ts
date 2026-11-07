@@ -1,8 +1,9 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { after } from 'next/server';
 import { getDb } from '../db';
-import { assertWorkOwner, getCurrentUser, workRoleFor } from '../auth';
+import { assertWorkOwner, canFinalizeWork, getCurrentUser, workRoleFor } from '../auth';
 import { fiveStandardCheck } from '../checks';
 import { logActivity, logSaveActivity } from '../activity';
 import { queueMemoryCandidates } from '../memory-extract';
@@ -15,7 +16,7 @@ import {
 } from '../ai/chapter';
 import type { Chapter, User, Work } from '../types';
 import { countWords, parseJSON } from '../utils';
-import { syncCanonFacts } from '../longform';
+import { autoBuildPendingMemory, syncCanonFacts } from '../longform';
 
 async function user() {
   const u = await getCurrentUser();
@@ -31,7 +32,7 @@ function chapterFor(chapterId: number, user: User) {
   if (!work) throw new Error('作品不存在');
   const role = workRoleFor(chapter.work_id, user);
   if (!role) throw new Error('无权访问该作品');
-  if (role === 'viewer') throw new Error('只读成员不能修改内容');
+  if (role !== 'owner' && role !== 'editor') throw new Error(role === 'reviewer' ? '审阅成员不能修改内容' : '只读成员不能修改内容');
   return { db, chapter, work };
 }
 
@@ -43,6 +44,9 @@ function invalidate(workId: number) {
 export async function saveChapterContentAction(chapterId: number, content: string, asFinal = false) {
   try {
     const u = await user();
+    const workRow = getDb().prepare(`SELECT work_id FROM chapters WHERE id = ?`).get(chapterId) as { work_id: number } | undefined;
+    if (!workRow) return { ok: false, error: '章节不存在' };
+    if (asFinal && !canFinalizeWork(workRow.work_id, u)) return { ok: false, error: '只有作品所有者可以定稿' };
     const { db, chapter, work } = chapterFor(chapterId, u);
     const words = countWords(content);
     let extracted = 0;
@@ -71,33 +75,77 @@ export async function saveChapterContentAction(chapterId: number, content: strin
   }
 }
 
-/** 随身审阅：通过 = 直接定稿；打回 = 存档当前草稿后回到待写 */
+/** 审阅：所有者通过 = 直接定稿；审阅成员通过 = 标记任务已通过，等所有者定稿；打回 = 回到待写 */
 export async function reviewChapterAction(chapterId: number, decision: 'pass' | 'rework') {
   try {
     const u = await user();
-    const { db, chapter, work } = chapterFor(chapterId, u);
+    const db = getDb();
+    const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+    if (!chapter) return { ok: false, error: '章节不存在' };
+    const role = workRoleFor(chapter.work_id, u);
+    if (!role) return { ok: false, error: '无权访问该作品' };
+    if (role === 'viewer') return { ok: false, error: '只读成员不能审阅' };
     const content = (chapter.draft || chapter.final || '').trim();
     if (!content) return { ok: false, error: '本章还没有正文' };
+
+    // 审阅成员：只推进任务状态，不定稿
+    if (role === 'reviewer') {
+      const assignment = db
+        .prepare(`SELECT id FROM chapter_assignments WHERE work_id = ? AND chapter_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(chapter.work_id, chapterId) as { id: number } | undefined;
+      if (!assignment) return { ok: false, error: '本章还没有指派任务，无法审阅' };
+      if (decision === 'pass') {
+        db.prepare(
+          `UPDATE chapter_assignments SET status = 'approved', reviewed_at = datetime('now','localtime'), review_note = '', updated_at = datetime('now','localtime') WHERE id = ?`
+        ).run(assignment.id);
+        logActivity(chapter.work_id, u.id, 'chapter_review_pass', `第 ${chapter.idx} 章《${chapter.title}》审阅通过，待所有者定稿`, {
+          chapterId,
+          assignmentId: assignment.id,
+        });
+      } else {
+        db.prepare(
+          `UPDATE chapter_assignments SET status = 'doing', reviewed_at = datetime('now','localtime'), updated_at = datetime('now','localtime') WHERE id = ?`
+        ).run(assignment.id);
+        logActivity(chapter.work_id, u.id, 'chapter_review_rework', `第 ${chapter.idx} 章《${chapter.title}》审阅打回`, {
+          chapterId,
+          assignmentId: assignment.id,
+        });
+      }
+      invalidate(chapter.work_id);
+      return { ok: true };
+    }
+
+    // 所有者 / 管理员：保持原行为，通过即定稿
+    if (role !== 'owner') return { ok: false, error: '只有作品所有者可以定稿' };
     if (decision === 'pass') {
       if (chapter.status === 'final') return { ok: false, error: '本章已经定稿' };
       db.prepare(
         `UPDATE chapters SET final = ?, draft = '', word_count = ?, status = 'final', updated_at = datetime('now','localtime') WHERE id = ?`
       ).run(content, countWords(content), chapterId);
       db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, '定稿', ?)`).run(chapterId, content);
-      logActivity(work.id, u.id, 'chapter_final', `第 ${chapter.idx} 章《${chapter.title}》审阅通过 · ${countWords(content)} 字`, {
+      logActivity(chapter.work_id, u.id, 'chapter_final', `第 ${chapter.idx} 章《${chapter.title}》审阅通过 · ${countWords(content)} 字`, {
         chapterId,
         via: 'review',
       });
-      queueMemoryCandidates(work.id, chapter, content);
+      queueMemoryCandidates(chapter.work_id, chapter, content);
+      // 审阅通过即触发 L0 摘要：后台执行，不阻塞定稿；失败不改变定稿状态，可手动重试
+      after(async () => {
+        try {
+          await summarizeChapter(u, chapterId, null);
+          revalidatePath(`/app/works/${chapter.work_id}`);
+        } catch (e) {
+          console.error('[memory] 审阅通过后自动生成摘要失败', e);
+        }
+      });
     } else {
       db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, '打回重写前草稿', ?)`).run(chapterId, content);
       db.prepare(
         `UPDATE chapters SET draft = '', final = '', word_count = 0, status = 'outline', updated_at = datetime('now','localtime') WHERE id = ?`
       ).run(chapterId);
-      logActivity(work.id, u.id, 'chapter_reopen', `第 ${chapter.idx} 章《${chapter.title}》审阅打回`, { chapterId, via: 'review' });
+      logActivity(chapter.work_id, u.id, 'chapter_reopen', `第 ${chapter.idx} 章《${chapter.title}》审阅打回`, { chapterId, via: 'review' });
     }
     db.prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(chapter.work_id);
-    invalidate(work.id);
+    invalidate(chapter.work_id);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '审阅操作失败' };
@@ -220,11 +268,14 @@ export async function confirmSummaryAction(
     foreshadowing_in: { title: string; content?: string; due_chapter?: number }[];
     foreshadowing_out: string[];
     time_span?: string;
-  }
+  },
+  /** 后台任务（无请求上下文）可显式传入操作者，避免依赖会话与 after() */
+  actingUser?: User
 ) {
   try {
-    const u = await user();
+    const u = actingUser ?? (await user());
     assertWorkOwner(workId, u);
+    const detached = !!actingUser;
     const db = getDb();
     const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ? AND work_id = ?`).get(chapterId, workId) as Chapter;
     if (!chapter) return { ok: false, error: '章节不存在' };
@@ -326,7 +377,27 @@ export async function confirmSummaryAction(
       `第 ${chapter.idx} 章摘要已确认并回写记忆库${canonAdded ? `，新增 ${canonAdded} 条已坐实事实` : ''}`,
       { chapterId }
     );
-    invalidate(workId);
+    if (!detached) {
+      invalidate(workId);
+      // 摘要确认后自动向前压缩：段落 → 卷 → 全书总纲，单次限流，失败保留待重试
+      after(async () => {
+        try {
+          const r = await autoBuildPendingMemory(u, workId, null);
+          if (r.built) {
+            logActivity(
+              workId,
+              u.id,
+              'long_memory',
+              `确认摘要后自动压缩 ${r.built} 段记忆${r.bookRefreshed ? '，全书总纲已刷新' : ''}${r.failures.length ? `，${r.failures.length} 段失败待重试` : ''}`,
+              { auto: true, cost: r.cost, remaining: r.remaining }
+            );
+            revalidatePath(`/app/works/${workId}`);
+          }
+        } catch (e) {
+          console.error('[memory] 摘要确认后自动压缩失败', e);
+        }
+      });
+    }
     return { ok: true, canonAdded };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '回写失败' };

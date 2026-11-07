@@ -12,6 +12,12 @@ export interface User {
   quota_points: number;
   checkin_at: string | null;
   onboarding_done: number;
+  /** 用户上次选择的模型，供各生成入口默认选中 */
+  default_model_id?: number | null;
+  /** 自动记忆花费护栏：开关、单次上限（点）、每日上限（点）；0 表示该层不限制 */
+  auto_memory_enabled?: number;
+  auto_memory_single_limit?: number;
+  auto_memory_daily_limit?: number;
   created_at: string;
 }
 
@@ -37,6 +43,10 @@ export interface Work {
 
 export interface CharacterCard {
   basic?: string;
+  /** 外貌（五官、体态、标志性特征） */
+  appearance?: string;
+  /** 当前境界，与力量体系联动 */
+  realm?: string;
   outer?: string;
   inner?: string;
   situation?: string;
@@ -68,8 +78,11 @@ export interface WorldRule {
   id: number;
   work_id: number;
   category: string;
+  /** 规则名称（短标题） */
+  name: string;
   content: string;
-  rule_type: 'fixed' | 'blank';
+  /** fixed=硬约束，soft=软约束，blank=留白 */
+  rule_type: 'fixed' | 'soft' | 'blank';
   referenced: number;
   created_at: string;
 }
@@ -113,6 +126,14 @@ export interface Volume {
   start_state: string;
   core_conflict: string;
   end_state: string;
+  /** 主要事件 */
+  main_events: string;
+  /** 出场人物 */
+  key_characters: string;
+  /** 卷末钩子 */
+  hook: string;
+  /** 本卷目标字数 */
+  target_words: number;
   created_at: string;
 }
 
@@ -129,6 +150,12 @@ export interface Chapter {
   hook_status: 'planted' | 'resolved';
   hook_due_idx: number | null;
   outline: string;
+  /** 本章字数预算 */
+  word_budget: number;
+  /** 涉及人物 */
+  cast: string;
+  /** 本章伏笔 */
+  foreshadow: string;
   draft: string;
   final: string;
   word_count: number;
@@ -155,6 +182,9 @@ export interface ChapterMeta {
   hook_status: Chapter['hook_status'];
   hook_due_idx: number | null;
   outline: string;
+  word_budget: number;
+  cast: string;
+  foreshadow: string;
   word_count: number;
   status: Chapter['status'];
   created_at: string;
@@ -261,6 +291,11 @@ export interface Continuation {
   updated_at: string;
 }
 
+export type ModelKind = 'text' | 'image' | 'unsupported' | 'legacy';
+export type ModelStatus = 'pending' | 'active' | 'retired';
+export type ModelSource = 'manual' | 'sync';
+export type PriceUnit = 'per_1m_tokens' | 'per_image';
+
 export interface ModelConfig {
   id: number;
   /** 保留旧字段以兼容历史数据，模型已不再按任务分类 */
@@ -268,7 +303,9 @@ export interface ModelConfig {
   provider: string;
   model_id: string;
   label: string;
+  /** 旧字段：算力点 / 1K tokens，由 price_in / price_out 派生，仅用于旧页面兼容 */
   input_rate: number;
+  /** 旧字段：算力点 / 1K tokens，由 price_in / price_out 派生 */
   output_rate: number;
   per1000: number;
   enabled: number;
@@ -277,6 +314,40 @@ export interface ModelConfig {
   api_base: string | null;
   api_key: string | null;
   notes: string;
+  /** 'text' | 'image' | 'unsupported' | 'legacy'（后两类不参与展示与计费） */
+  kind: ModelKind;
+  /** 文本：元 / 1M tokens；图片：元 / 张 */
+  price_in: number;
+  /** 文本：元 / 1M tokens；图片按张计价时通常为 0 */
+  price_out: number;
+  price_unit: PriceUnit;
+  currency: string;
+  group_name: string;
+  vendor: string;
+  official_ref: string;
+  recharge_price: string;
+  subscription_price: string;
+  multiplier_in: number;
+  multiplier_out: number;
+  tags: string;
+  image_tiers: string;
+  image_tokens: number;
+  pricing_note: string;
+  /** manual：管理员手动接入；sync：从上游模型接口同步 */
+  source: ModelSource;
+  /** pending：待配置；active：已配置；retired：上游已下线 */
+  status: ModelStatus;
+  /** 最近一次从上游发现的时间（手动模型为空） */
+  discovered_at: string | null;
+  /** 标记为已下线的时间 */
+  retired_at: string | null;
+  /** 上游/推断的能力标记，JSON 数组，例如 ["text","vision"] */
+  capabilities: string;
+  /** 1=允许传 temperature，0=推理型模型裁剪该参数 */
+  supports_temperature: number;
+  /** max_tokens 或 max_completion_tokens */
+  token_field: 'max_tokens' | 'max_completion_tokens';
+  updated_at?: string;
 }
 
 export interface TaskPrice {
@@ -309,6 +380,8 @@ export interface UsageLog {
   tier: string;
   input_tokens: number;
   output_tokens: number;
+  /** 图片生成张数；文本调用为 0 */
+  image_count: number;
   points: number;
   status: string;
   cache_hit: number;
@@ -356,6 +429,9 @@ export interface Comment {
   quote: string;
   content: string;
   resolved: number;
+  addressed_at: string | null;
+  addressed_by: number | null;
+  addressed_version_id: number | null;
   created_at: string;
 }
 
@@ -382,8 +458,12 @@ export interface ChapterAssignment {
   assignee_id: number;
   title: string;
   note: string;
-  status: 'todo' | 'doing' | 'done';
+  status: 'todo' | 'doing' | 'review' | 'approved' | 'done';
   due_date: string | null;
+  reviewer_id?: number | null;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string;
   created_by: number | null;
   created_at: string;
   updated_at: string;
@@ -404,5 +484,70 @@ export interface MemoryCandidate {
   status: 'pending' | 'accepted' | 'ignored';
   created_at: string;
   chapter_idx?: number | null;
+}
+
+export type ChatIntent = 'chat' | 'request' | 'revise' | 'continue' | 'setup';
+
+export interface ChatMessage {
+  id: number;
+  work_id: number;
+  user_id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  actions: string;
+  intent: ChatIntent;
+  model_id: number | null;
+  chapter_id: number | null;
+  proposal: string;
+  proposal_status: '' | 'applied' | 'drafted' | 'discarded';
+  meta: string;
+  created_at: string;
+}
+
+export interface ChatSummary {
+  id: number;
+  work_id: number;
+  user_id: number;
+  through_message_id: number;
+  covered_count: number;
+  summary: string;
+  model_id: number | null;
+  created_at: string;
+}
+
+export interface AiDraft {
+  id: number;
+  work_id: number;
+  chapter_id: number | null;
+  message_id: number | null;
+  content: string;
+  kind: string;
+  status: 'draft' | 'applied' | 'discarded';
+  created_at: string;
+}
+
+export interface WorkGroup {
+  id: number;
+  work_id: number;
+  name: string;
+  duty: string;
+  scope_volumes: string;
+  scope_chapters: string;
+  lead_user_id: number | null;
+  sort: number;
+  created_at: string;
+}
+
+export interface SetupPreview {
+  id: number;
+  work_id: number;
+  user_id: number | null;
+  kind: string;
+  payload: string;
+  status: 'pending' | 'partial' | 'adopted' | 'discarded';
+  model_id: number | null;
+  cost: number;
+  created_at: string;
+  updated_at: string;
 }
 

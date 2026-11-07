@@ -1,12 +1,13 @@
 import Link from 'next/link';
-import { ArrowRight, Check, Database, Sparkles, ReceiptText, Cpu } from 'lucide-react';
+import { ArrowRight, Check, Database, ReceiptText, Cpu } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
+import { MODEL_USABLE_SQL } from '@/lib/billing';
 import { PLAN_INFO, RECHARGE_PACKAGES, planDiscount, wordsRemaining } from '@/lib/pricing';
-import { fmt, timeAgo, localDate } from '@/lib/utils';
+import { fmt, fmtPrice, timeAgo, localDate } from '@/lib/utils';
 import { PurchaseButton, SubscribeButton, BillingCheckIn } from '@/components/billing/BillingActions';
-import { Badge, Card, PageHeader, Progress, SectionHeading } from '@/components/ui/primitives';
-import type { ModelConfig, TaskPrice } from '@/lib/types';
+import { Badge, Card, PageHeader, SectionHeading } from '@/components/ui/primitives';
+import type { ModelConfig } from '@/lib/types';
 
 function daysLeft(date: string | null | undefined) {
   if (!date) return null;
@@ -30,13 +31,14 @@ export default async function BillingPage() {
     .all(user.id) as any[];
   const models = db
     .prepare(
-      `SELECT id, label, input_rate, output_rate, per1000, enabled, is_default
-       FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`
+      `SELECT id, label, kind, price_in, price_out, price_unit, group_name, enabled, is_default
+       FROM models WHERE kind IN ('text', 'image') AND ${MODEL_USABLE_SQL} ORDER BY kind, is_default DESC, id`
     )
     .all() as ModelConfig[];
-  const tasks = db.prepare(`SELECT * FROM task_prices WHERE enabled = 1 ORDER BY points DESC`).all() as TaskPrice[];
+  const textModels = models.filter((m) => m.kind === 'text');
+  const imageModels = models.filter((m) => m.kind === 'image');
   const plan = PLAN_INFO[user.plan];
-  const defaultModel = models.find((m) => m.is_default === 1) ?? models[0];
+  const defaultModel = textModels.find((m) => m.is_default === 1) ?? textModels[0];
   const remaining = wordsRemaining(user, defaultModel);
   const totalSpent = grouped.reduce((s, g) => s + Number(g.points || 0), 0);
   const today = localDate();
@@ -55,7 +57,7 @@ export default async function BillingPage() {
       <PageHeader
         eyebrow="Compute & Billing"
         title="算力与计费"
-        desc="三层混合计费：订阅、按次一口价、按量精算。所有消耗按任务、章节与模型可回看。"
+        desc="文本按「元 / 1M tokens」分别结算输入与输出，图片按张或实际 token 结算；预扣、结算、失败退款全程可回看。"
         actions={
           <>
             <BillingCheckIn checkedIn={checkedIn} />
@@ -220,49 +222,83 @@ export default async function BillingPage() {
 
       <div className="mb-8 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
         <Card>
-          <SectionHeading title="模型速率与路由" desc="全部 AI 功能共用同一模型池，输入与输出分开计价，点生成前即可看到预估。" />
-          <div className="overflow-hidden rounded-xl border border-ink-900/[0.07]">
+          <SectionHeading
+            title="文本模型价格"
+            desc="输入与输出分别按实际 token 结算，单位统一为「元 / 1M tokens」。"
+            action={<Badge tone="ink">{textModels.length} 个</Badge>}
+          />
+          <div className="max-h-[360px] overflow-y-auto overflow-hidden rounded-xl border border-ink-900/[0.07]">
             <table className="w-full text-left text-[11px]">
-              <thead className="bg-ink-900/[0.03] text-[10px] uppercase tracking-wide text-ink-400">
+              <thead className="sticky top-0 bg-[#f6f3ec] text-[10px] uppercase tracking-wide text-ink-400">
                 <tr>
                   <th className="px-3 py-2 font-medium">模型</th>
-                  <th className="px-2 py-2 text-right font-medium">输入 / 1K</th>
-                  <th className="px-2 py-2 text-right font-medium">输出 / 1K</th>
-                  <th className="px-3 py-2 text-right font-medium">每千字</th>
+                  <th className="px-2 py-2 text-right font-medium">输入价</th>
+                  <th className="px-2 py-2 text-right font-medium">输出价</th>
+                  <th className="px-3 py-2 text-right font-medium">单位</th>
                 </tr>
               </thead>
               <tbody>
-                {models.map((m) => (
+                {textModels.map((m) => (
                   <tr key={m.id} className="border-t border-ink-900/[0.05]">
                     <td className="px-3 py-2 text-ink-800">
                       {m.label}
                       {m.is_default === 1 && <span className="ml-1.5 rounded bg-jade-50 px-1 py-0.5 text-[8.5px] text-jade-700">默认</span>}
+                      {m.group_name ? <p className="text-[8.5px] text-ink-300">{m.group_name}</p> : null}
                     </td>
-                    <td className="num px-2 py-2 text-right text-ink-500">{m.input_rate}</td>
-                    <td className="num px-2 py-2 text-right text-ink-500">{m.output_rate}</td>
-                    <td className="num px-3 py-2 text-right font-medium text-ink-800">{m.per1000}</td>
+                    <td className="num px-2 py-2 text-right text-ink-600">¥{fmtPrice(m.price_in)}</td>
+                    <td className="num px-2 py-2 text-right text-ink-600">¥{fmtPrice(m.price_out)}</td>
+                    <td className="px-3 py-2 text-right text-[9px] text-ink-400">元 / 1M tokens</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <p className="mt-3 text-[10px] leading-relaxed text-ink-400">
-            公式：输入 token × 输入单价 + 输出 token × 输出单价；会员折扣在最后一步折算。失败、超时与内容审核拒绝一律不扣费。
+            结算：输入 tokens / 1M × 输入价 + 输出 tokens / 1M × 输出价，再按 1 元 = 100 点折算，最后叠加会员折扣。缓存命中只按输入 tokens × 输入单价 × 30% 计费，输出不计费。
           </p>
         </Card>
 
         <Card>
-          <SectionHeading title="任务一口价" desc="常用任务价格固定，与所选模型和 token 用量无关。" />
-          <div className="max-h-[300px] space-y-1 overflow-y-auto pr-1">
-            {tasks.map((t) => (
-              <div key={t.id} className="flex items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] hover:bg-ink-900/[0.03]">
-                <span className="text-ink-600">{t.name}</span>
-                <span className="num font-medium text-ink-800">{fmt(t.points)} 积分</span>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-ink-900/[0.03] px-3 py-2 text-[10px] text-ink-500">
-            <Database size={11} /> 缓存命中的记忆片段只计增量成本
+          <SectionHeading
+            title="图片模型价格"
+            desc="按张计价为主；渠道按 token 报价的模型会读取实际 usage。"
+            action={<Badge tone="ink">{imageModels.length} 个</Badge>}
+          />
+          {imageModels.length === 0 ? (
+            <p className="py-6 text-center text-[11px] text-ink-400">暂未上架图片模型。</p>
+          ) : (
+            <div className="space-y-2">
+              {imageModels.map((m) => (
+                <div key={m.id} className="rounded-xl bg-white/55 px-3.5 py-3 hairline">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11.5px] font-medium text-ink-800">
+                        {m.label}
+                        {m.is_default === 1 && <span className="ml-1.5 rounded bg-jade-50 px-1 py-0.5 text-[8.5px] text-jade-700">默认</span>}
+                      </p>
+                      {m.group_name ? <p className="mt-0.5 text-[9px] text-ink-300">{m.group_name}</p> : null}
+                    </div>
+                    <div className="shrink-0 text-right">
+                      {m.price_unit === 'per_image' ? (
+                        <>
+                          <p className="num text-[13px] font-medium text-ink-800">¥{fmtPrice(m.price_in)}</p>
+                          <p className="text-[8.5px] text-ink-400">元 / 张</p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="num text-[10.5px] text-ink-600">入 ¥{fmtPrice(m.price_in)} / 出 ¥{fmtPrice(m.price_out)}</p>
+                          <p className="text-[8.5px] text-ink-400">元 / 1M tokens</p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-3 flex items-start gap-1.5 rounded-lg bg-ink-900/[0.03] px-3 py-2 text-[10px] leading-relaxed text-ink-500">
+            <Database size={11} className="mt-0.5 shrink-0" />
+            图片按张时：张数 × 每张价；按 token 报价时：实际输入/输出 tokens 精算，缺少 usage 时使用后台配置的每张估算 tokens。失败全额退款。
           </div>
         </Card>
       </div>
@@ -294,6 +330,15 @@ export default async function BillingPage() {
                       <div className="mt-0.5 flex flex-wrap gap-x-3 text-[9.5px] text-ink-400">
                         <span>{u.module}</span>
                         <span className="num">in {fmt(u.input_tokens)} / out {fmt(u.output_tokens)} tokens</span>
+                        {Number(u.image_count) > 0 && <span className="num">{u.image_count} 张</span>}
+                        {Number(u.price_in) > 0 && (
+                          <span className="num">
+                            当时单价 ¥{fmt(Number(u.price_in), 3)}
+                            {u.price_unit === 'per_image'
+                              ? ' / 张'
+                              : ` / ¥${fmt(Number(u.price_out), 3)} · 1M tokens`}
+                          </span>
+                        )}
                         <span>{timeAgo(u.created_at)}</span>
                       </div>
                     </div>
@@ -334,7 +379,7 @@ export default async function BillingPage() {
       </div>
 
       <p className="mt-6 text-[10px] leading-relaxed text-ink-400">
-        演示环境说明：充值、订阅与签到均为本地模拟，不产生真实支付；接入真实模型后，费用按上表速率从积分账户结算。
+        支付说明：微信 / 支付宝商户通道尚未接入，充值暂由运营在后台人工加款；加款后积分即时到账，流水可在右侧查看。生成失败、中断或内容审核拒绝一律全额退还预扣积分。
       </p>
     </div>
   );

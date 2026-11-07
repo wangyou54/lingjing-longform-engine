@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -45,7 +46,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
   const [pending, start] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
-  const canEdit = data.workRole !== 'viewer';
+  const canEdit = data.workRole === 'owner' || data.workRole === 'editor';
   const latestIdx = Math.max(0, ...data.chapters.map((c) => c.idx));
   const overdue = foreshadowings.filter((f) => f.status === 'pending' && f.due_chapter <= latestIdx);
   const staleRules = rules.filter((r) => r.rule_type === 'fixed' && r.referenced === 0);
@@ -452,6 +453,8 @@ function TimelineArchive({ data }: { data: WorkspaceData }) {
                 <ConfirmButton
                   className="rounded p-1 text-ink-300 opacity-0 transition hover:text-seal-500 group-hover:opacity-100"
                   confirmText="删除？"
+                  title="删除这条时间线事件？"
+                  desc="删除后该事件不再参与后续章节的记忆召回，已有正文不受影响。"
                   onConfirm={() =>
                     start(async () => {
                       const res = await deleteTimelineEntry(data.work.id, t.id);
@@ -556,29 +559,20 @@ function ForeshadowArchive({ data }: { data: WorkspaceData }) {
         desc="每条记录内容、埋设章节、计划回收章节、回收方式与状态。临近回收期主动提醒，超期给出处置建议。"
         action={<button onClick={openNew} className="btn-secondary !py-2 !text-[12px]"><Plus size={13} /> 登记伏笔</button>}
       />
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        {(
-          [
-            ['all', '全部', counts.all],
-            ['pending', '待回收', counts.pending],
-            ['near', '临近', counts.near],
-            ['overdue', '超期', counts.overdue],
-            ['resolved', '已回收', counts.resolved],
-            ['void', '已作废', counts.void],
-          ] as const
-        ).map(([key, label, count]) => (
-          <button
-            key={key}
-            onClick={() => setFilter(key)}
-            className={cn(
-              'rounded-full px-2.5 py-1 text-[9.5px] transition hairline',
-              filter === key ? 'bg-ink-900 text-white' : 'bg-white/55 text-ink-500 hover:bg-white',
-              key === 'overdue' && count > 0 && filter !== key && 'text-seal-600'
-            )}
-          >
-            {label} <span className="num opacity-70">{count}</span>
-          </button>
-        ))}
+      <div className="mb-3">
+        <ChipGroup
+          ariaLabel="伏笔状态筛选"
+          value={filter}
+          onChange={(v) => setFilter(v as typeof filter)}
+          options={[
+            { value: 'all', label: '全部', hint: String(counts.all) },
+            { value: 'pending', label: '待回收', hint: String(counts.pending) },
+            { value: 'near', label: '临近', hint: String(counts.near) },
+            { value: 'overdue', label: '超期', hint: String(counts.overdue) },
+            { value: 'resolved', label: '已回收', hint: String(counts.resolved) },
+            { value: 'void', label: '已作废', hint: String(counts.void) },
+          ]}
+        />
       </div>
       <div className="space-y-2">
         {list.map((f) => {

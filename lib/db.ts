@@ -1,11 +1,12 @@
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
-import { hashPassword } from './crypto';
+import { hashPassword, randomToken, verifyPassword } from './crypto';
+import { encryptSecret, getEncryptionKey, isEncryptedSecret } from './secrets';
 import { BUILTIN_SKILLS } from './skills-data';
 
-const DB_DIR = path.join(process.cwd(), 'data');
-const DB_PATH = path.join(DB_DIR, 'lingjing.db');
+const DB_PATH = process.env.LJ_DB_PATH?.trim() || path.join(process.cwd(), 'data', 'lingjing.db');
+const DB_DIR = path.dirname(DB_PATH);
 
 const globalForDb = globalThis as unknown as { __ljDb?: Database.Database };
 
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
   quota_points REAL NOT NULL DEFAULT 0,
   checkin_at TEXT,
   onboarding_done INTEGER NOT NULL DEFAULT 0,
+  default_model_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -72,6 +74,7 @@ CREATE TABLE IF NOT EXISTS world_rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
   category TEXT NOT NULL DEFAULT '其他',
+  name TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
   rule_type TEXT NOT NULL DEFAULT 'fixed',
   referenced INTEGER NOT NULL DEFAULT 0,
@@ -117,6 +120,10 @@ CREATE TABLE IF NOT EXISTS volumes (
   start_state TEXT NOT NULL DEFAULT '',
   core_conflict TEXT NOT NULL DEFAULT '',
   end_state TEXT NOT NULL DEFAULT '',
+  main_events TEXT NOT NULL DEFAULT '',
+  key_characters TEXT NOT NULL DEFAULT '',
+  hook TEXT NOT NULL DEFAULT '',
+  target_words INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -133,6 +140,9 @@ CREATE TABLE IF NOT EXISTS chapters (
   hook_status TEXT NOT NULL DEFAULT 'planted',
   hook_due_idx INTEGER,
   outline TEXT NOT NULL DEFAULT '',
+  word_budget INTEGER NOT NULL DEFAULT 0,
+  cast TEXT NOT NULL DEFAULT '',
+  foreshadow TEXT NOT NULL DEFAULT '',
   draft TEXT NOT NULL DEFAULT '',
   final TEXT NOT NULL DEFAULT '',
   word_count INTEGER NOT NULL DEFAULT 0,
@@ -302,6 +312,61 @@ CREATE TABLE IF NOT EXISTS skills (
 );
 CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(status, usage_count DESC);
 
+-- 文风画像：从样本蒸馏出的结构化文风，可私有、可先审后发进入文风广场
+CREATE TABLE IF NOT EXISTS style_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  intro TEXT NOT NULL DEFAULT '',
+  source_type TEXT NOT NULL DEFAULT 'text',
+  source_meta TEXT NOT NULL DEFAULT '{}',
+  stats TEXT NOT NULL DEFAULT '{}',
+  profile TEXT NOT NULL DEFAULT '{}',
+  instruction TEXT NOT NULL DEFAULT '',
+  examples TEXT NOT NULL DEFAULT '[]',
+  visibility TEXT NOT NULL DEFAULT 'private',
+  status TEXT NOT NULL DEFAULT 'draft',
+  review_note TEXT NOT NULL DEFAULT '',
+  reviewed_by INTEGER,
+  reviewed_at TEXT,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_style_profiles_owner ON style_profiles(owner_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_style_profiles_public ON style_profiles(visibility, status, usage_count DESC);
+
+CREATE TABLE IF NOT EXISTS style_profile_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_id INTEGER NOT NULL REFERENCES style_profiles(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  chars INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_style_samples_profile ON style_profile_samples(profile_id, idx);
+
+-- 作品挂载的文风画像：同一作品只保留一条 active，注入只有 600 字独立预算
+CREATE TABLE IF NOT EXISTS work_style_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  profile_id INTEGER NOT NULL REFERENCES style_profiles(id) ON DELETE CASCADE,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(work_id, profile_id)
+);
+CREATE INDEX IF NOT EXISTS idx_work_style_active ON work_style_profiles(work_id, active);
+
+CREATE TABLE IF NOT EXISTS style_favorites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  profile_id INTEGER NOT NULL REFERENCES style_profiles(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(user_id, profile_id)
+);
+CREATE INDEX IF NOT EXISTS idx_style_favorites_user ON style_favorites(user_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS agent_tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
@@ -312,6 +377,23 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   steps TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS model_providers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  api_base TEXT NOT NULL DEFAULT '',
+  api_key TEXT,
+  protocol TEXT NOT NULL DEFAULT 'openai',
+  group_name TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(provider, api_base)
 );
 
 CREATE TABLE IF NOT EXISTS models (
@@ -328,7 +410,31 @@ CREATE TABLE IF NOT EXISTS models (
   whitelist_only INTEGER NOT NULL DEFAULT 0,
   api_base TEXT,
   api_key TEXT,
-  notes TEXT NOT NULL DEFAULT ''
+  notes TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'text',
+  price_in REAL NOT NULL DEFAULT 0,
+  price_out REAL NOT NULL DEFAULT 0,
+  price_unit TEXT NOT NULL DEFAULT 'per_1m_tokens',
+  currency TEXT NOT NULL DEFAULT 'CNY',
+  group_name TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  official_ref TEXT NOT NULL DEFAULT '',
+  recharge_price TEXT NOT NULL DEFAULT '',
+  subscription_price TEXT NOT NULL DEFAULT '',
+  multiplier_in REAL NOT NULL DEFAULT 1,
+  multiplier_out REAL NOT NULL DEFAULT 1,
+  tags TEXT NOT NULL DEFAULT '',
+  image_tiers TEXT NOT NULL DEFAULT '[]',
+  image_tokens INTEGER NOT NULL DEFAULT 0,
+  pricing_note TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'active',
+  discovered_at TEXT,
+  retired_at TEXT,
+  capabilities TEXT NOT NULL DEFAULT '[]',
+  supports_temperature INTEGER NOT NULL DEFAULT 1,
+  token_field TEXT NOT NULL DEFAULT 'max_tokens',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS task_prices (
@@ -358,9 +464,14 @@ CREATE TABLE IF NOT EXISTS usage_logs (
   module TEXT NOT NULL,
   task_key TEXT NOT NULL,
   model_label TEXT NOT NULL,
+  model_id TEXT,
+  price_in REAL NOT NULL DEFAULT 0,
+  price_out REAL NOT NULL DEFAULT 0,
+  price_unit TEXT NOT NULL DEFAULT 'per_1m_tokens',
   tier TEXT NOT NULL,
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
+  image_count INTEGER NOT NULL DEFAULT 0,
   points REAL NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'success',
   cache_hit INTEGER NOT NULL DEFAULT 0,
@@ -398,11 +509,27 @@ CREATE TABLE IF NOT EXISTS feedback (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS work_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  duty TEXT NOT NULL DEFAULT '',
+  scope_volumes TEXT NOT NULL DEFAULT '[]',
+  scope_chapters TEXT NOT NULL DEFAULT '[]',
+  lead_user_id INTEGER,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS work_members (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role TEXT NOT NULL DEFAULT 'editor',
+  scope_volumes TEXT NOT NULL DEFAULT '[]',
+  scope_chapters TEXT NOT NULL DEFAULT '[]',
+  group_id INTEGER,
+  style_profile_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   UNIQUE(work_id, user_id)
 );
@@ -432,7 +559,48 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   actions TEXT NOT NULL DEFAULT '[]',
+  intent TEXT NOT NULL DEFAULT 'chat',
+  model_id INTEGER,
+  chapter_id INTEGER,
+  proposal TEXT NOT NULL DEFAULT '',
+  proposal_status TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS chat_summaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  through_message_id INTEGER NOT NULL DEFAULT 0,
+  covered_count INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  model_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS ai_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  chapter_id INTEGER REFERENCES chapters(id) ON DELETE CASCADE,
+  message_id INTEGER,
+  content TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'proposal',
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS setup_previews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  model_id INTEGER,
+  cost REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS audits (
@@ -460,6 +628,9 @@ CREATE TABLE IF NOT EXISTS comments (
   quote TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
   resolved INTEGER NOT NULL DEFAULT 0,
+  addressed_at TEXT,
+  addressed_by INTEGER,
+  addressed_version_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -482,6 +653,10 @@ CREATE TABLE IF NOT EXISTS chapter_assignments (
   note TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'todo',
   due_date TEXT,
+  reviewer_id INTEGER,
+  submitted_at TEXT,
+  reviewed_at TEXT,
+  review_note TEXT NOT NULL DEFAULT '',
   created_by INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
@@ -497,6 +672,72 @@ CREATE TABLE IF NOT EXISTS memory_candidates (
   payload TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'pending',
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS memory_gate_pending (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  level TEXT NOT NULL,
+  start_idx INTEGER NOT NULL DEFAULT 0,
+  end_idx INTEGER NOT NULL DEFAULT 0,
+  volume_id INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  executed_at TEXT
+);
+
+-- 站内提醒：协作任务指派、提交审阅、审阅结论
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  work_id INTEGER REFERENCES works(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  read_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 章节删除前的完整快照：正文、版本、摘要、指派、记忆候选都留在这里，避免级联硬删后不可恢复
+CREATE TABLE IF NOT EXISTS chapter_trash (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL,
+  chapter_id INTEGER NOT NULL,
+  chapter_idx INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL DEFAULT '{}',
+  deleted_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  restored_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS batch_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  model_id INTEGER,
+  auto_finalize INTEGER NOT NULL DEFAULT 0,
+  overwrite INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  cursor INTEGER NOT NULL DEFAULT 0,
+  done INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  check_fail INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'running',
+  stop_requested INTEGER NOT NULL DEFAULT 0,
+  current_idx INTEGER,
+  current_title TEXT NOT NULL DEFAULT '',
+  chapter_ids TEXT NOT NULL DEFAULT '[]',
+  last_error TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_id, chapter_id, id);
@@ -516,11 +757,24 @@ CREATE INDEX IF NOT EXISTS idx_chapters_status ON chapters(work_id, status);
 CREATE INDEX IF NOT EXISTS idx_works_status ON works(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_work_members_user ON work_members(user_id, work_id);
 CREATE INDEX IF NOT EXISTS idx_work_members_work ON work_members(work_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_work_groups_work ON work_groups(work_id, sort);
+CREATE INDEX IF NOT EXISTS idx_chat_summaries_user ON chat_summaries(work_id, user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_drafts_work ON ai_drafts(work_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_setup_previews_work ON setup_previews(work_id, status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_feedback_work ON feedback(work_id, id);
 CREATE INDEX IF NOT EXISTS idx_skill_usage_work ON skill_usage(work_id, skill_key);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_announcements_active ON announcements(active, id);
 CREATE INDEX IF NOT EXISTS idx_audits_created ON audits(created_at);
+-- 自动记忆触顶后的待确认项：同一段只保留一条未处理记录
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_gate_open
+  ON memory_gate_pending(work_id, level, start_idx, end_idx)
+  WHERE status = 'pending';
+-- 同一作品同时只允许一个批量任务，避免重复扣费
+CREATE UNIQUE INDEX IF NOT EXISTS idx_batch_jobs_running
+  ON batch_jobs(work_id)
+  WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at);
 `;
 
 function ensureColumn(db: Database.Database, table: string, column: string, ddl: string) {
@@ -528,15 +782,249 @@ function ensureColumn(db: Database.Database, table: string, column: string, ddl:
   if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
 }
 
+/**
+ * 改表前备份：只在「老库还没有模型生命周期列」时执行一次。
+ * 用 VACUUM INTO 拿到包含 WAL 的一致快照；失败则退回文件复制，至少留一份可回滚副本。
+ */
+function backupBeforeModelMigration(db: Database.Database) {
+  const cols = db.prepare(`PRAGMA table_info(models)`).all() as { name: string }[];
+  if (cols.some((c) => c.name === 'status')) return;
+  const dir = path.join(DB_DIR, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(dir) && fs.readdirSync(dir).some((f) => f.startsWith('lingjing-pre-model-sync-'))) return;
+  const dest = createDatabaseBackup(db, 'lingjing-pre-model-sync');
+  if (!dest) return;
+}
+
+/**
+ * 显式备份入口：VACUUM INTO 生成包含 WAL 的一致快照，失败退回文件复制。
+ * 只由管理员清空等显式操作调用，不在启动流程里自动执行。
+ */
+export function createDatabaseBackup(db: Database.Database, prefix = 'lingjing-backup'): string {
+  const dir = path.join(DB_DIR, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${String(d.getMilliseconds()).padStart(3, '0')}`;
+  const dest = path.join(dir, `${prefix}-${stamp}.db`);
+  try {
+    db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}'`);
+  } catch {
+    fs.copyFileSync(DB_PATH, dest);
+  }
+  console.warn(`[灵境安全] 数据库已备份：${dest}`);
+  return dest;
+}
+
+/**
+ * 新增文风表前的备份：只在老库里还没有 style_profiles 时执行一次。
+ * 备份必须发生在建表之前，且本迁移只新增表，不改任何既有表结构。
+ */
+function backupBeforeStyleProfiles(db: Database.Database) {
+  const hasNewTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'style_profiles'`).get();
+  if (hasNewTable) return;
+  const hasLegacy = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'`).get();
+  if (!hasLegacy) return; // 全新库没有可备份的历史数据
+  const dir = path.join(DB_DIR, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.readdirSync(dir).some((f) => f.startsWith('lingjing-pre-style-profiles-'))) return;
+  createDatabaseBackup(db, 'lingjing-pre-style-profiles');
+}
+
+function migrateStyleProfiles(db: Database.Database) {
+  db.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('style_profiles_v1', datetime('now','localtime'))`).run();
+  // 已存在同名价目则复用，不重复插入、不改运营已配置的价格
+  db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled)
+           VALUES ('style.distill', '文风蒸馏', 30, 'token', 1);`);
+  const tpl = db.prepare(`SELECT 1 FROM prompt_templates WHERE key = 'style_distill' LIMIT 1`).get();
+  if (!tpl) {
+    db.prepare(
+      `INSERT INTO prompt_templates (key, name, version, content, active) VALUES ('style_distill', ?, 1, ?, 1)`
+    ).run(TEMPLATES.style_distill.name, TEMPLATES.style_distill.content);
+  }
+}
+
+/** 前期准备 AI 新增列前的备份：只在老库还没扩展这些字段时执行一次 */
+function backupBeforePrepAI(db: Database.Database) {
+  const hasTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'world_rules'`).get();
+  if (!hasTable) return;
+  const cols = db.prepare(`PRAGMA table_info(world_rules)`).all() as { name: string }[];
+  if (cols.some((c) => c.name === 'name')) return;
+  const dir = path.join(DB_DIR, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.readdirSync(dir).some((f) => f.startsWith('lingjing-pre-prep-ai-'))) return;
+  createDatabaseBackup(db, 'lingjing-pre-prep-ai');
+}
+
+/**
+ * 前期准备 AI v1：
+ * - 只新增列 / 价目 / 提示词，不改任何既有行内容；
+ * - world_rules 增加名称，volumes / chapters 增加卷纲与拆章字段；
+ * - 新任务用独立计价 key，旧 key 停用但保留历史。
+ */
+function migratePrepAI(db: Database.Database) {
+  ensureColumn(db, 'users', 'default_model_id', 'default_model_id INTEGER');
+  ensureColumn(db, 'world_rules', 'name', "name TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'volumes', 'main_events', "main_events TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'volumes', 'key_characters', "key_characters TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'volumes', 'hook', "hook TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'volumes', 'target_words', 'target_words INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'chapters', 'word_budget', 'word_budget INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'chapters', 'cast', "cast TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'chapters', 'foreshadow', "foreshadow TEXT NOT NULL DEFAULT ''");
+
+  db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled) VALUES
+    ('setup.world', '世界观规则生成', 50, 'token', 1),
+    ('setup.characters', '人物卡生成', 50, 'token', 1),
+    ('setup.power', '力量体系生成', 40, 'token', 1),
+    ('outline.volume', 'AI 卷纲生成/补全', 40, 'token', 1),
+    ('outline.chapters', 'AI 拆章', 60, 'token', 1);`);
+  db.exec(`UPDATE task_prices SET enabled = 0
+           WHERE task_key IN ('generate_characters', 'generate_rules', 'generate_power', 'volume_chapters')`);
+
+  for (const key of ['setup_world', 'setup_characters', 'setup_power', 'outline_volume', 'outline_chapters']) {
+    const tpl = db.prepare(`SELECT 1 FROM prompt_templates WHERE key = ? LIMIT 1`).get(key);
+    if (!tpl) {
+      const t = TEMPLATES[key];
+      db.prepare(`INSERT INTO prompt_templates (key, name, version, content, active) VALUES (?, ?, 1, ?, 1)`).run(
+        key,
+        t.name,
+        t.content
+      );
+    }
+  }
+}
+
+/** 对话 / 协作新增列前的备份：只在老库还没扩展这些字段时执行一次 */
+function backupBeforeChatCollab(db: Database.Database) {
+  const hasTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_messages'`).get();
+  if (!hasTable) return;
+  const cols = db.prepare(`PRAGMA table_info(chat_messages)`).all() as { name: string }[];
+  if (cols.some((c) => c.name === 'intent')) return;
+  const dir = path.join(DB_DIR, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.readdirSync(dir).some((f) => f.startsWith('lingjing-pre-chat-collab-'))) return;
+  createDatabaseBackup(db, 'lingjing-pre-chat-collab');
+}
+
+/**
+ * 对话 / 协作 v1：
+ * - 只加列与建表，不删除、不改写任何既有记录；
+ * - 对话按用户隔离所需字段、摘要、草稿、预览全部保留；
+ * - 新任务使用独立计价 key；提示词缺失才插入，旧对话模板低版本才升级。
+ */
+function migrateChatCollab(db: Database.Database) {
+  ensureColumn(db, 'chat_messages', 'intent', "intent TEXT NOT NULL DEFAULT 'chat'");
+  ensureColumn(db, 'chat_messages', 'model_id', 'model_id INTEGER');
+  ensureColumn(db, 'chat_messages', 'chapter_id', 'chapter_id INTEGER');
+  ensureColumn(db, 'chat_messages', 'proposal', "proposal TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'chat_messages', 'proposal_status', "proposal_status TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'chat_messages', 'meta', "meta TEXT NOT NULL DEFAULT '{}'");
+
+  ensureColumn(db, 'work_members', 'scope_volumes', "scope_volumes TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'work_members', 'scope_chapters', "scope_chapters TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'work_members', 'group_id', 'group_id INTEGER');
+  ensureColumn(db, 'work_members', 'style_profile_id', 'style_profile_id INTEGER');
+
+  ensureColumn(db, 'chapter_assignments', 'reviewer_id', 'reviewer_id INTEGER');
+  ensureColumn(db, 'chapter_assignments', 'submitted_at', 'submitted_at TEXT');
+  ensureColumn(db, 'chapter_assignments', 'reviewed_at', 'reviewed_at TEXT');
+  ensureColumn(db, 'chapter_assignments', 'review_note', "review_note TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn(db, 'comments', 'addressed_at', 'addressed_at TEXT');
+  ensureColumn(db, 'comments', 'addressed_by', 'addressed_by INTEGER');
+  ensureColumn(db, 'comments', 'addressed_version_id', 'addressed_version_id INTEGER');
+
+  db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled) VALUES
+    ('chat.summary', '对话上下文压缩', 10, 'token', 1),
+    ('setup.check', '设定冲突与缺漏检查', 30, 'token', 1),
+    ('collab.assign', 'AI 建议分派', 20, 'token', 1),
+    ('cover_prompt', '封面提示词生成', 20, 'token', 1);`);
+
+  for (const key of ['chat_context_summary', 'setup_check', 'collab_assign', 'cover_prompt']) {
+    const tpl = db.prepare(`SELECT 1 FROM prompt_templates WHERE key = ? LIMIT 1`).get(key);
+    if (!tpl) {
+      const t = TEMPLATES[key];
+      db.prepare(`INSERT INTO prompt_templates (key, name, version, content, active) VALUES (?, ?, 1, ?, 1)`).run(
+        key,
+        t.name,
+        t.content
+      );
+    }
+  }
+
+  // 对话模板 v3：加入意图、定位与文本提案。只在「仍是旧版」时升级，避免覆盖后台手工修改。
+  const chatTpl = db
+    .prepare(`SELECT id, version, length(content) AS len FROM prompt_templates WHERE key = 'chat_command'`)
+    .get() as { id: number; version: number; len: number } | undefined;
+  if (chatTpl && chatTpl.version < 3 && chatTpl.len < 4000) {
+    db.prepare(`UPDATE prompt_templates SET content = ?, version = 3 WHERE id = ?`).run(
+      TEMPLATES.chat_command.content,
+      chatTpl.id
+    );
+  }
+}
+
 function migrate(db: Database.Database) {
+  // 先备份再建表：老库升级到文风画像 v1 时留一份可直接回滚的副本
+  backupBeforeStyleProfiles(db);
+  // 前期准备 AI 新增列前也留一份可回滚副本
+  backupBeforePrepAI(db);
+  // 对话 / 协作新增列前留一份可回滚副本
+  backupBeforeChatCollab(db);
   db.exec(SCHEMA);
+  migrateStyleProfiles(db);
+  migratePrepAI(db);
+  migrateChatCollab(db);
+  // 模型清单改为从上游同步后，先给老库留一份可直接回滚的备份，再补列。
+  backupBeforeModelMigration(db);
   // 旧库补列：新手引导完成标记、全书目标字数
   ensureColumn(db, 'users', 'onboarding_done', 'onboarding_done INTEGER NOT NULL DEFAULT 0');
+  // 自动记忆花费护栏：默认开启，单次 20 点、每日 100 点；0 表示该层不限制
+  ensureColumn(db, 'users', 'auto_memory_enabled', 'auto_memory_enabled INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'users', 'auto_memory_single_limit', 'auto_memory_single_limit REAL NOT NULL DEFAULT 20');
+  ensureColumn(db, 'users', 'auto_memory_daily_limit', 'auto_memory_daily_limit REAL NOT NULL DEFAULT 100');
   ensureColumn(db, 'works', 'total_words', 'total_words INTEGER NOT NULL DEFAULT 300000');
   // 封面图：AI 生成或本地上传后存相对路径，空则由 CSS 主题封面兜底
   ensureColumn(db, 'works', 'cover_url', 'cover_url TEXT');
   // 模型区分对话与图像，封面生成要用图像模型
   ensureColumn(db, 'models', 'kind', "kind TEXT NOT NULL DEFAULT 'chat'");
+  // 计费口径 v2：文本按「元 / 1M tokens」、图片按「元 / 张」落库。
+  // 旧字段 input_rate / output_rate 保留并派生同步，避免旧页面与历史查询报错。
+  ensureColumn(db, 'models', 'price_in', 'price_in REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_out', 'price_out REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_unit', "price_unit TEXT NOT NULL DEFAULT 'per_1m_tokens'");
+  ensureColumn(db, 'models', 'currency', "currency TEXT NOT NULL DEFAULT 'CNY'");
+  ensureColumn(db, 'models', 'group_name', "group_name TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'vendor', "vendor TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'official_ref', "official_ref TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'recharge_price', "recharge_price TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'subscription_price', "subscription_price TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'multiplier_in', 'multiplier_in REAL NOT NULL DEFAULT 1');
+  ensureColumn(db, 'models', 'multiplier_out', 'multiplier_out REAL NOT NULL DEFAULT 1');
+  ensureColumn(db, 'models', 'tags', "tags TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'image_tiers', "image_tiers TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'models', 'image_tokens', 'image_tokens INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'pricing_note', "pricing_note TEXT NOT NULL DEFAULT ''");
+  // 模型生命周期：不再由代码写入清单，改为管理员从上游同步后确认
+  ensureColumn(db, 'models', 'source', "source TEXT NOT NULL DEFAULT 'manual'");
+  ensureColumn(db, 'models', 'status', "status TEXT NOT NULL DEFAULT 'active'");
+  ensureColumn(db, 'models', 'discovered_at', 'discovered_at TEXT');
+  ensureColumn(db, 'models', 'retired_at', 'retired_at TEXT');
+  ensureColumn(db, 'models', 'capabilities', "capabilities TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'models', 'supports_temperature', 'supports_temperature INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'models', 'token_field', "token_field TEXT NOT NULL DEFAULT 'max_tokens'");
+  // 供应商档案：显示名与协议类型由管理员维护，Key 仍然只存密文
+  ensureColumn(db, 'model_providers', 'display_name', "display_name TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'model_providers', 'protocol', "protocol TEXT NOT NULL DEFAULT 'openai'");
+  // 用量流水保存当时的模型 ID 与单价快照，模型配置被清空后旧账仍可读
+  ensureColumn(db, 'usage_logs', 'model_id', 'model_id TEXT');
+  ensureColumn(db, 'usage_logs', 'price_in', 'price_in REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'usage_logs', 'price_out', 'price_out REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'usage_logs', 'price_unit', "price_unit TEXT NOT NULL DEFAULT 'per_1m_tokens'");
+  ensureColumn(db, 'models', 'updated_at', "updated_at TEXT NOT NULL DEFAULT ''");
+  // 图片按张结算后，用量需要单独记录张数
+  ensureColumn(db, 'usage_logs', 'image_count', 'image_count INTEGER NOT NULL DEFAULT 0');
   // 用户端 API Key 字段彻底移除：密钥只允许在运营后台按模型配置，
   // 用户侧历史上写过的东西（包括误存的明文 key）随列一起清掉，避免误用与泄露。
   const userCols = db.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
@@ -580,6 +1068,8 @@ function migrate(db: Database.Database) {
            WHERE task_key = 'write_chapter_seg' AND pricing_mode <> 'task';`);
   // 双模型对比实际按「write_chapter × 2」计费，这条占位价目会造成困惑，清掉
   db.exec(`DELETE FROM task_prices WHERE task_key = 'compare_generate';`);
+  // 文本任务统一改为按 token 结算；固定一口价只保留在历史价目表里做展示与追溯。
+  db.exec(`UPDATE task_prices SET pricing_mode = 'token' WHERE task_key <> 'cover_image'`);
   // 对话指令模板 v2：补全 payload 结构、去掉服务端并不支持的 outline_update。
   // 只在「仍是旧版且长度对得上」时升级，避免覆盖运营在后台手动改过的内容。
   const chatTpl = db
@@ -604,20 +1094,184 @@ function migrate(db: Database.Database) {
   ensureColumn(db, 'skills', 'reviewed_at', 'reviewed_at TEXT');
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
+  // 安全迁移：Key 加密、默认管理员口令作废、图像模型兜底配置
+  migrateModelKeys(db);
+  rotateDefaultAdminPassword(db);
+  normalizeModelPricing(db);
+  migrateModelLifecycle(db);
+  cleanupPendingPlaceholderPrices(db);
+  migrateProviderProfiles(db);
 }
 
-function pickDefaultModels() {
-  return [
-    ['unified', 'deepseek', 'deepseek-chat', 'DeepSeek V3.2', 0.9, 1.8, 6.2, 1, 1, 0],
-    ['unified', 'openai', 'gpt-4.1', 'GPT-4.1', 2.4, 4.8, 14.0, 1, 0, 0],
-    ['unified', 'anthropic', 'claude-sonnet-4-5', 'Claude Sonnet 4.5', 3.0, 6.0, 18.0, 1, 0, 1],
-    ['unified', 'qwen', 'qwen3-8b', 'Qwen3 8B', 0.3, 0.6, 2.2, 1, 1, 0],
-    ['unified', 'gemini', 'gemini-2.5-flash', 'Gemini 2.5 Flash', 0.6, 1.2, 4.0, 1, 0, 0],
-    ['unified', 'qwen', 'qwen3-32b', 'Qwen3 32B', 0.8, 1.6, 5.4, 1, 0, 0],
-    ['unified', 'gemini', 'gemini-2.5-pro', 'Gemini 2.5 Pro', 1.6, 3.2, 9.6, 1, 1, 0],
-    ['unified', 'deepseek', 'deepseek-chat-lite', 'DeepSeek V3.2 Lite', 0.2, 0.4, 1.4, 1, 0, 0],
-    ['unified', 'qwen', 'qwen3-4b', 'Qwen3 4B', 0.15, 0.3, 1.0, 1, 1, 0],
-  ] as const;
+/** 老供应商档案补显示名与协议：只跑一次，不覆盖管理员后续的修改 */
+function migrateProviderProfiles(db: Database.Database) {
+  const done = db.prepare(`SELECT v FROM meta WHERE k = 'model_provider_profiles_v1'`).get();
+  if (done) return;
+  db.exec(`UPDATE model_providers SET display_name = provider WHERE display_name = ''`);
+  db.exec(`UPDATE model_providers SET protocol = 'anthropic' WHERE provider = 'anthropic'`);
+  db.prepare(`INSERT INTO meta (k, v) VALUES ('model_provider_profiles_v1', datetime('now','localtime'))`).run();
+}
+
+/**
+ * 待配置图片模型的占位价清理：按 token 报价却未填「每张 tokens」的图片模型无法启用，
+ * 旧库里遗留的占位单价在这里清零，避免管理员误把占位价当成已确认价格。
+ */
+function cleanupPendingPlaceholderPrices(db: Database.Database) {
+  const done = db.prepare(`SELECT v FROM meta WHERE k = 'model_placeholder_cleanup_v1'`).get();
+  if (done) return;
+  db.exec(`UPDATE models SET price_in = 0, price_out = 0, input_rate = 0, output_rate = 0, per1000 = 0,
+           pricing_note = '占位价已清空，等待管理员确认'
+           WHERE kind = 'image' AND status = 'pending' AND price_unit = 'per_1m_tokens'
+             AND image_tokens = 0 AND price_in > 0`);
+  db.prepare(`INSERT INTO meta (k, v) VALUES ('model_placeholder_cleanup_v1', datetime('now','localtime'))`).run();
+}
+
+/**
+ * 旧数据兼容：
+ *  - 分类归一：chat → text，其余未知类型标记 legacy 并停用；
+ *  - 没有新价格字段的历史模型，从旧「算力点 / 1K tokens」按 1 元 = 100 点反推「元 / 1M tokens」；
+ *  - 不按模型名补任何价格；反写 input_rate / output_rate，保证旧页面与历史查询仍可用。
+ */
+function normalizeModelPricing(db: Database.Database) {
+  db.exec(`UPDATE models SET kind = 'text' WHERE kind IN ('chat', 'text')`);
+  db.exec(`UPDATE models SET kind = 'legacy', enabled = 0 WHERE kind NOT IN ('text', 'image', 'unsupported', 'legacy')`);
+
+  const rows = db.prepare(`SELECT id, kind, price_in, price_out, price_unit, input_rate, output_rate FROM models`).all() as {
+    id: number;
+    kind: string;
+    price_in: number;
+    price_out: number;
+    price_unit: string;
+    input_rate: number;
+    output_rate: number;
+  }[];
+  const update = db.prepare(
+    `UPDATE models SET price_in = ?, price_out = ?, price_unit = ?, input_rate = ?, output_rate = ?, per1000 = ?
+     WHERE id = ?`
+  );
+  for (const row of rows) {
+    // 只做通用换算，不再按模型名补任何价格：没有历史单价就保持 0，等待管理员定价。
+    if (row.kind !== 'text') continue;
+    const priceIn = row.price_in > 0 ? row.price_in : Math.round(row.input_rate * 10 * 1000) / 1000;
+    const priceOut = row.price_out > 0 ? row.price_out : Math.round(row.output_rate * 10 * 1000) / 1000;
+    update.run(
+      priceIn,
+      priceOut,
+      'per_1m_tokens',
+      Math.round(priceIn * 0.1 * 1000) / 1000,
+      Math.round(priceOut * 0.1 * 1000) / 1000,
+      Math.round(priceOut * 0.09 * 100) / 100,
+      row.id
+    );
+  }
+}
+
+/**
+ * 模型生命周期一次性迁移：
+ *  - 现有记录全部视为管理员手动接入，保留已确认价格与启用状态；
+ *  - 10/20 占位价、缺输出价、按 token 报价却没填「每张 tokens」的一律转待配置，
+ *    并清掉占位价，避免继续按臆测数字扣费；
+ *  - 历史记录与流水不删除。
+ */
+function migrateModelLifecycle(db: Database.Database) {
+  const done = db.prepare(`SELECT v FROM meta WHERE k = 'model_lifecycle_v1'`).get() as { v: string } | undefined;
+  if (done) return;
+
+  db.exec(`UPDATE models SET source = 'manual' WHERE source IS NULL OR source = ''`);
+  // 11 个停用模型的 10/20 占位价：清空价格与旧算力点字段，交给管理员重新定价
+  db.exec(`UPDATE models SET price_in = 0, price_out = 0, input_rate = 0, output_rate = 0, per1000 = 0,
+           enabled = 0, pricing_note = '占位价已清空，等待管理员确认'
+           WHERE kind = 'text' AND enabled = 0 AND price_in = 10 AND price_out = 20`);
+  db.exec(`UPDATE models SET status = 'retired', enabled = 0 WHERE kind NOT IN ('text', 'image', 'unsupported')`);
+  db.exec(`UPDATE models SET status = 'pending', enabled = 0 WHERE kind = 'unsupported'`);
+  // 已配价格：文本必须输入/输出双价，图片必须按张价或补充每张 tokens
+  db.exec(`UPDATE models SET status = 'active'
+           WHERE (kind = 'text' AND price_in > 0 AND price_out > 0)
+              OR (kind = 'image' AND price_in > 0 AND (price_unit = 'per_image' OR image_tokens > 0))`);
+  db.exec(`UPDATE models SET status = 'pending', enabled = 0
+           WHERE kind IN ('text', 'image') AND NOT (
+             (kind = 'text' AND price_in > 0 AND price_out > 0)
+             OR (kind = 'image' AND price_in > 0 AND (price_unit = 'per_image' OR image_tokens > 0))
+           )`);
+
+  db.prepare(`INSERT INTO meta (k, v) VALUES ('model_lifecycle_v1', datetime('now','localtime'))`).run();
+  const pending = db.prepare(`SELECT COUNT(*) AS n FROM models WHERE status = 'pending'`).get() as { n: number };
+  if (pending.n > 0) console.warn(`[灵境模型] 有 ${pending.n} 个模型处于待配置状态，请在运营后台确认类型与价格后再启用。`);
+}
+
+
+/** 把历史明文 Key 迁移为密文；已加密但密钥源缺失时直接报错，绝不静默降级 */
+function migrateModelKeys(db: Database.Database) {
+  const rows = db.prepare(`SELECT id, api_key FROM models WHERE api_key IS NOT NULL AND api_key <> ''`).all() as {
+    id: number;
+    api_key: string;
+  }[];
+  if (!rows.length) return;
+  const hasEncrypted = rows.some((r) => isEncryptedSecret(r.api_key));
+  if (hasEncrypted) {
+    // 先验证密钥源可用，缺失时启动即报明确错误
+    getEncryptionKey(false);
+  }
+  let migrated = 0;
+  for (const row of rows) {
+    if (isEncryptedSecret(row.api_key)) continue;
+    db.prepare(`UPDATE models SET api_key = ? WHERE id = ?`).run(encryptSecret(row.api_key), row.id);
+    migrated += 1;
+  }
+  if (migrated > 0) console.warn(`[灵境安全] 已将 ${migrated} 条历史明文模型 Key 迁移为加密存储。`);
+}
+
+function initialAdminPassword(): { password: string; generated: boolean } {
+  const fromEnv = process.env.LJ_ADMIN_PASSWORD?.trim();
+  if (fromEnv && fromEnv !== 'admin1234' && fromEnv.length >= 8) {
+    return { password: fromEnv, generated: false };
+  }
+  if (fromEnv) {
+    console.warn('[灵境安全] LJ_ADMIN_PASSWORD 被设置为默认口令或过短，已忽略并改用随机口令。');
+  }
+  return { password: randomToken(12), generated: true };
+}
+
+function warnInitialPassword(password: string) {
+  console.warn(
+    [
+      '',
+      '[灵境安全] 管理员初始口令已生成（仅本次提示，请立即记录并在首次登录后修改）：',
+      `  账号: admin@lingjing.ai`,
+      `  口令: ${password}`,
+      '  也可通过环境变量 LJ_ADMIN_PASSWORD 指定初始口令。',
+      '',
+    ].join('\n')
+  );
+}
+
+/** 老库若仍在使用 admin1234，启动时强制轮换，避免改了种子逻辑但旧账号仍可用 */
+function rotateDefaultAdminPassword(db: Database.Database) {
+  const admins = db.prepare(`SELECT id, email, password_hash FROM users WHERE role = 'admin'`).all() as {
+    id: number;
+    email: string;
+    password_hash: string;
+  }[];
+  if (!admins.length) return;
+  const weak = admins.filter((a) => {
+    try {
+      return verifyPassword('admin1234', a.password_hash);
+    } catch {
+      return false;
+    }
+  });
+  if (!weak.length) return;
+
+  const initial = initialAdminPassword();
+  const update = db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`);
+  const audit = db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '停用默认管理员口令', ?)`);
+  const tx = db.transaction(() => {
+    for (const admin of weak) update.run(hashPassword(initial.password), admin.id);
+    audit.run(weak[0].id, `已将 ${weak.map((a) => a.email).join('、')} 的默认口令 admin1234 轮换`);
+  });
+  tx();
+  if (initial.generated) warnInitialPassword(initial.password);
+  else console.warn('[灵境安全] 已按 LJ_ADMIN_PASSWORD 轮换管理员口令，默认口令 admin1234 不再可用。');
 }
 
 const TASKS: [string, string, number, string][] = [
@@ -649,6 +1303,9 @@ const TASKS: [string, string, number, string][] = [
   ['generate_style', '生成风格样本', 30, 'task'],
   ['prep_bundle', '一键生成开书材料', 80, 'task'],
   ['chapter_task', 'AI 生成章节任务卡', 15, 'task'],
+  ['chat.summary', '对话上下文压缩', 10, 'token'],
+  ['setup.check', '设定冲突与缺漏检查', 30, 'token'],
+  ['collab.assign', 'AI 建议分派', 20, 'token'],
 ];
 
 const TEMPLATES: Record<string, { name: string; content: string }> = {
@@ -732,42 +1389,214 @@ const TEMPLATES: Record<string, { name: string; content: string }> = {
   },
   chat_command: {
     name: '对话指令解析',
-    content: `你是小说工作台的操作智能体。作者会用自然语言下达对小说文件的修改指令，你把它翻译成可执行的文件操作。
+    content: `你是小说工作台的创作对话智能体。作者会用自然语言聊天、提要求、要求改稿或要求续写，你要先分清意图，再给出可执行结果。
 
 只输出严格 JSON，不要代码块、不要任何解释：
-{"reply":"一句话回应作者","actions":[{"type":"动作类型","target":"对象","summary":"改动摘要","payload":{}}]}
+{"intent":"chat|request|revise|continue","reply":"一到三句回应作者","locus":{"chapter_idx":章节号,"quote":"定位到的原文短句"}|null,"proposal":"可直接写入正文的文本，没有则为空字符串","actions":[{"type":"动作类型","target":"对象","summary":"改动摘要","payload":{}}]}
 
-支持的动作类型只有下面四种，其他愿望一律 actions 返回空数组：
+意图判定：
+- chat：闲聊、询问设定、讨论思路，不需要改动文件。
+- request：要求新增/修改设定、角色、章节任务卡。
+- revise：要求改稿（润色、扩写、缩写、改写、调整语气）。
+- continue：要求从某处往下续写。
 
+只有 request 才输出 actions，支持的动作类型只有下面四种：
 1. rule_add —— 新增一条世界观规则（进入留白区，不覆盖已定死的规则）
    payload: {"category":"分类，如 地理/势力/规则/物品","content":"规则原文，写清可判定的内容"}
-
 2. character_update —— 修改已有角色的档案
    target: 角色名，必须与「作品现状」里出现的名字完全一致
    payload: {"profilePatch":{"字段":"新内容"}}
    可用字段：outer 外在 / inner 内在 / situation 处境 / motive 动机 / fear 恐惧 / abilities 能力 / voice 说话习惯 / arc 成长弧线 / rules 行为铁律
-
 3. chapter_update —— 给某章追加写作要求（写进该章任务卡）
    target: "第N章"
    payload: {"instruction":"一句话写清追加要求"}
-
 4. chapter_generate —— 生成某章正文初稿（系统会转交写作台执行，不在这里写正文）
    target: "第N章"
    payload: {}
+
+定位规则：
+- 如果这句话指向某一章或某一段，给出 locus；chapter_idx 必须是「作品现状」里真实存在的章节号。
+- quote 必须是正文中能逐字匹配的短句（不超过 40 字），匹配不到就整个 locus 返回 null。
+- revise / continue 时 proposal 放改写或续写后的正文，只写正文，不加标题、解释与引号。
 
 硬性规则：
 - target 必须来自「作品现状」中真实存在的人物名或章节，不许虚构。
 - 不要输出 before / after，由系统自己计算。
 - 一次最多 3 个动作，且必须都与作者这句话直接相关。
-- 无法翻译成上述动作时，actions 返回 []，reply 里给一句可执行的改写建议（说明要改谁、改什么）。
+- chat 意图下 actions 必须为空数组。
+- 无法完成时在 reply 里说明原因，并给一句可执行的建议。
 
 作品现状：{{context}}
 作者指令：{{message}}`,
+  },
+  chat_context_summary: {
+    name: '对话上下文压缩',
+    content: `你是长篇小说创作对话的压缩器。把下面的历史对话压成一份给下一轮 AI 使用的上下文摘要。
+
+要求：
+1. 输出纯文本，200—400 字，不要 JSON、不要标题、不要解释；
+2. 必须保留：作者明确提出的要求、已采纳的改动、尚未决定的事项、当前章节与写作意图、作者对文风或人物的偏好；
+3. 忽略寒暄、重复确认与已经作废的提议；
+4. 只依据对话内容，不补充新事实，不评价作品好坏。
+
+历史对话：
+{{history}}`,
+  },
+  setup_check: {
+    name: '设定冲突与缺漏检查',
+    content: `你是长篇小说设定审校。依据作品大纲、世界观规则、人物卡与力量体系，找出结构性冲突与缺漏。
+
+只输出严格 JSON 数组，不要代码块、不要解释：
+[{"type":"人物缺动机|境界不匹配|规则与情节矛盾|关系断裂|主角缺场|体系缺代价|字段缺失|其他","severity":"red|yellow|green","target":"人物名 / 规则名 / 章节号","issue":"问题描述","evidence":"判断依据","fix":{"kind":"character_patch|rule_add|power_tier|note","payload":{}}}]
+
+fix 约定：
+- character_patch: {"name":"人物名","profilePatch":{"motive":"补充的动机"}}
+- rule_add: {"category":"分类","name":"规则名","content":"规则正文","strength":"fixed|soft|blank"}
+- power_tier: {"name":"层级名","condition":"晋升条件","abilities":"能力","limit":"上限","typical":"典型表现","cost":"代价"}
+- note: {"text":"无法自动修复时的具体建议"}
+
+硬性规则：
+- 只报有依据的问题，不要泛泛而谈；没有问题时返回 []。
+- target 必须来自给出的真实记录，不许虚构人物、规则或章节。
+- 每条问题只给一个最直接的修复动作；无法安全自动修复时用 note。
+- 最多 12 条，按 severity 从高到低。
+
+作品大纲：{{outline}}
+世界观规则：{{rules}}
+人物卡：{{characters}}
+力量体系：{{power}}`,
+  },
+  collab_assign: {
+    name: 'AI 建议分派',
+    content: `你是长篇创作团队的排期助手。根据卷纲、章节计划、成员名单与各自的职责范围，给出可执行的章节分派建议。
+
+只输出严格 JSON 数组，不要代码块、不要解释：
+[{"chapter_idx":章节号,"assignee_email":"成员邮箱","reviewer_email":"审阅人邮箱或空字符串","reason":"一句话理由","due_date":"YYYY-MM-DD 或空字符串"}]
+
+要求：
+1. assignee_email 只能从成员列表里选，不能虚构；没有合适人选时留空字符串并在 reason 说明；
+2. 只能分给可编辑范围覆盖该章的成员；审阅人不能是作者本人；
+3. 每人任务量尽量均衡，优先分配尚未指派或逾期的章节；
+4. 最多 12 条，按章节号升序；
+5. 不确定就少给，不要凑数。
+
+卷纲与章节：{{chapters}}
+成员与范围：{{members}}
+已有任务：{{existing}}`,
+  },
+  cover_prompt: {
+    name: '封面绘图提示词生成',
+    content: `你是中文小说的封面美术指导。先读懂作品，再输出一段能直接交给图像模型的结构化绘图提示词。
+
+只输出严格 JSON，不要代码块、不要任何解释：
+{"subject":"画面主体：谁/什么，姿态、服饰、动作、表情","scene":"场景：地点、前景、背景、天气","composition":"构图：竖版 2:3，主体位置、视线引导、留白区域","lighting":"光线：光源方向、明暗对比、氛围","palette":"色调：主色、点缀色、冷暖与饱和度","style":"画风：具体的绘画风格与质感","negative":"负向提示：不希望出现的内容","title":"书名"}
+
+要求：
+1. 每个字段写 1—2 句可执行的美术指令，不要空泛；
+2. 必须从资料里提炼最具辨识度的意象，不得照搬整段正文；
+3. title 必须逐字等于《{{title}}》；
+4. 竖版 2:3 封面，主体偏中下，上方或下方留出书名位；
+5. negative 至少包含：多余文字、水印、签名、畸变肢体、低清晰度。
+
+作品：《{{work}}》
+题材视觉基调：{{genre_hint}}
+故事梗概：{{synopsis}}
+主线：{{plan}}
+卷纲：{{volumes}}
+主要人物：{{characters}}
+世界观硬规则：{{rules}}
+前几章要点：{{chapters}}
+已确认章节摘要：{{summaries}}
+指定画风：{{style_hint}}
+补充要求：{{extra}}
+书名处理：{{title_rule}}`,
   },
   brainstorm: {
     name: '脑洞生成',
     content: `围绕下面的主题，生成五个可用的长篇小说脑洞。每个包含：一句话钩子、核心冲突、反转点、与主线的融合方式。避开烂俗套路，不要搬运已有作品。
 主题：{{topic}}`,
+  },
+  setup_world: {
+    name: '世界观规则生成',
+    content: `你是长篇小说世界观架构师。根据作品信息、已有大纲与作者要求，生成可直接入库的结构化规则。
+只输出严格 JSON 数组，不要代码块、不要解释：
+[{"name":"规则名（不超过 12 字）","category":"地理格局|势力组织|社会制度|历史沿革|禁忌|力量体系|经济与日常|其他","content":"规则说明，写清可判定的边界与后果","strength":"fixed|soft|blank"}]
+strength 含义：fixed=硬约束（违反即打回），soft=软约束（尽量遵守），blank=留白（可后续补全）。
+要求：同组规则不重复；每条说明 40—120 字；与已有规则不冲突；不要写具体情节。
+
+作品信息：{{brief}}
+已有规则：{{existing}}
+作者要求：{{requirement}}
+需要生成条数：{{count}}`,
+  },
+  setup_characters: {
+    name: '人物设定卡生成',
+    content: `你是长篇小说人物设计师。根据作品信息、世界观与作者要求，生成可直接入库的人物设定卡。
+只输出严格 JSON 数组，不要代码块、不要解释：
+[{"name":"姓名","tier":"lead|support|extra","archetype":"一句话身份/定位","profile":{"basic":"年龄、出身、身份","appearance":"外貌与标志性特征","outer":"外在性格","inner":"真实内在","situation":"特定情境反应","motive":"核心动机","fear":"恐惧与软肋","abilities":"能力与边界","voice":"说话习惯","relations":"与其他人物关系","arc":"成长弧线","rules":"行为铁律，写绝对不会做什么","appearances":"首次登场表现","realm":"当前境界（没有力量体系则留空）"},"first_chapter":首次登场章节号}]
+要求：主角与反派必须有明确动机与成长弧线；关系网络指向已有或本次生成的人物；行为铁律必须可判定；不要写具体章节情节。
+
+作品信息：{{brief}}
+世界观与力量体系：{{world}}
+已有角色：{{existing}}
+作者要求：{{requirement}}
+需要生成数量：{{count}}`,
+  },
+  setup_power: {
+    name: '力量体系生成',
+    content: `你是长篇小说力量体系设计师。根据作品大纲与世界观，生成可判定、可成长的境界体系。
+只输出严格 JSON，不要代码块、不要解释：
+{"name":"体系名","tiers":[{"name":"层级名","condition":"晋升条件","abilities":"该境界能力","limit":"能力上限与边界","typical":"典型表现","children":[{"name":"子阶名","condition":"晋升条件","abilities":"能力","limit":"上限","typical":"典型表现"}]}],"note":"体系总说明与禁忌"}
+要求：层级从低到高；晋升条件必须具体可判定；每层都要有代价或限制；children 可选，最多两层嵌套；不要与已有规则冲突。
+
+作品信息：{{brief}}
+已有世界观：{{world}}
+作者要求：{{requirement}}`,
+  },
+  outline_volume: {
+    name: 'AI 卷纲生成/补全',
+    content: `你是长篇小说结构规划师。根据全书总纲、已有卷结构与作者要求，生成一卷可执行的卷纲。
+只输出严格 JSON，不要代码块、不要解释：
+{"title":"卷名","start_state":"卷首状态","core_conflict":"核心冲突","end_state":"卷末状态","main_events":"主要事件，用；分隔 3—6 条","key_characters":"出场人物，用、分隔","hook":"卷末钩子","target_words":本卷目标字数}
+要求：主要事件必须有因果推进；出场人物只用已有或明确新增的角色；卷末钩子必须与下一卷衔接；不要提前写完后续卷的情节。
+
+作品信息：{{brief}}
+全书与已有卷：{{existing}}
+作者要求：{{requirement}}
+目标字数：{{target_words}}
+本卷章数：{{count}}`,
+  },
+  outline_chapters: {
+    name: 'AI 拆章',
+    content: `你是长篇小说拆章规划师。把指定卷纲拆成可逐章执行的章节计划。
+只输出严格 JSON 数组，不要代码块、不要解释：
+[{"idx":章节号,"title":"章节名","task_card":"本章目标与关键事件","scenes":"场景清单，用；分隔","word_budget":字数预算,"cast":"涉及人物，用、分隔","foreshadow":"本章埋下或回收的伏笔","task_type":"推进|揭示|情绪","rhythm":"日常铺垫|推进|小高潮|过渡","hook_type":"悬念|反转|冲突|新信息|两难"}]
+要求：章节号连续；每章只承担一个主要事件；字数预算之和接近目标总字数；不得提前完成后续章节任务；已有正文的章节不要安排关键情节覆盖。
+
+作品信息：{{brief}}
+本卷卷纲：{{existing}}
+已有章节：{{chapters}}
+作者要求：{{requirement}}
+起止章节：{{start_idx}}—{{end_idx}}
+目标总字数：{{target_words}}
+每章字数预算：{{count}}`,
+  },
+  style_distill: {
+    name: '文风画像蒸馏',
+    content: `你是小说文风分析师。阅读用户给出的样本，归纳可迁移的写作特征，只输出严格 JSON，不要代码块、不要任何解释：
+{"summary":"一句话概述文风","genres":["适用流派"],"tones":["情绪基调"],"subjects":["适用题材"],"sentence":"句式特征描述","avg_sentence_len":数字,"short_long_ratio":"短句占比 / 长句占比","rhythm":"节奏描述","person":"人称与叙述视角","dialogue_ratio":0到1之间的数字,"rhetoric":["修辞偏好"],"vocabulary":"词汇与语感","punctuation":"标点习惯","tone":"情绪基调描述","instruction":"300-600 字、可直接注入生成提示词的写作指令，写清句式、节奏、视角、对话、修辞与禁忌","examples":[{"quote":"原文短引用，不超过 80 字","note":"它体现的特征"}]}
+
+程序已从原文统计出的硬指标（必须与这些数字保持一致；若与你的感觉冲突，以统计值为准）：
+{{stats}}
+
+样本（多个样本以分隔线隔开，不要整段复述）：
+{{samples}}
+
+硬约束：
+- 只依据样本归纳，不猜测作者身份、作品名或情节走向。
+- examples 必须逐字摘自样本，单条不超过 80 字，最多 5 条。
+- instruction 不得出现具体人物名、具体情节与样本原句，必须能迁移到别的故事。
+- 版权敏感内容只做摘要与短引用，不得整段复制。`,
   },
 };
 
@@ -783,19 +1612,13 @@ function seed(db: Database.Database) {
     `INSERT INTO users (email, password_hash, name, role, plan, plan_expires_at, points, quota_points, checkin_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
-  const adminHash = hashPassword('admin1234');
-  insUser.run('admin@lingjing.ai', adminHash, '运营者', 'admin', 'svip', expires, 99999, 0, null);
+  const initial = initialAdminPassword();
+  insUser.run('admin@lingjing.ai', hashPassword(initial.password), '运营者', 'admin', 'svip', expires, 99999, 0, null);
+  if (initial.generated) warnInitialPassword(initial.password);
 
   db.prepare(
     `INSERT INTO meta (k, v) VALUES ('seed_version', '1')`
   ).run();
-
-  for (const m of pickDefaultModels()) {
-    db.prepare(
-      `INSERT INTO models (tier, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(...m, '按输入/输出 token 分别计费，展示速率折算为每千字积分。');
-  }
 
   for (const [key, name, points, mode] of TASKS) {
     db.prepare(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled) VALUES (?, ?, ?, ?, 1)`).run(

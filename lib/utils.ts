@@ -28,8 +28,13 @@ export function timeAgo(date: string): string {
   return date.slice(0, 10);
 }
 
+/** 金额展示：固定 2–3 位小数，避免同一页面出现 1.6 / 1.26 / 5.544 混排 */
+export function fmtPrice(n: number): string {
+  return Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+}
+
 export function fmt(n: number, digits = 0): string {
-  return n.toLocaleString('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: digits });
+  return n.toLocaleString('zh-CN', { maximumFractionDigits: digits });
 }
 
 /** 数据库时间统一存本地时间，这里同样输出本地日期，避免 UTC 与本地相差 8 小时 */

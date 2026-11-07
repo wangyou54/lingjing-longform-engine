@@ -2,9 +2,10 @@ import Link from 'next/link';
 import { ShieldCheck, Cpu, Keyboard, Database } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
+import { MODEL_USABLE_SQL } from '@/lib/billing';
 import { timeAgo } from '@/lib/utils';
 import { PLAN_INFO } from '@/lib/pricing';
-import { ProfileForm, ModelLockList, PasswordForm, LogoutButton } from '@/components/settings/SettingsForms';
+import { ProfileForm, MemoryBudgetForm, ModelLockList, PasswordForm, LogoutButton } from '@/components/settings/SettingsForms';
 import { Badge, Card, PageHeader, SectionHeading } from '@/components/ui/primitives';
 import type { Work } from '@/lib/types';
 
@@ -19,7 +20,7 @@ export default async function SettingsPage() {
        ORDER BY updated_at DESC`
     )
     .all(user.id) as Work[];
-  const models = db.prepare(`SELECT id, label FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`).all() as { id: number; label: string }[];
+  const models = db.prepare(`SELECT id, label FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`).all() as { id: number; label: string }[];
   const plan = PLAN_INFO[user.plan];
 
   return (
@@ -57,6 +58,18 @@ export default async function SettingsPage() {
             desc="修改密码需要验证当前密码。改密成功后，其他设备与浏览器的会话会被全部吊销，只保留当前这台。"
           />
           <PasswordForm />
+        </Card>
+
+        <Card>
+          <SectionHeading
+            title="自动记忆花费护栏"
+            desc="确认摘要后系统会自动压缩长线记忆并扣积分。这里设单次与每日两层上限，任一触顶即停止自动扣费，剩余段落转为待确认，由你在作品的长线页手动放行。"
+          />
+          <MemoryBudgetForm
+            enabled={user.auto_memory_enabled !== 0}
+            singleLimit={Number(user.auto_memory_single_limit ?? 20)}
+            dailyLimit={Number(user.auto_memory_daily_limit ?? 100)}
+          />
         </Card>
       </div>
 

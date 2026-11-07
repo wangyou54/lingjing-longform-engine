@@ -14,6 +14,7 @@ import {
   ClipboardCheck,
   Archive,
   Package,
+  Palette,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { WorkCover } from '@/components/ui/WorkCover';
@@ -39,6 +40,7 @@ export function SideNav({
   const nav = [
     { href: '/app', label: '工作台', icon: LayoutDashboard },
     { href: '/app/skills', label: '技能广场', icon: Package },
+    { href: '/app/styles', label: '文风广场', icon: Palette },
     { href: '/app/review', label: '随身审阅', icon: ClipboardCheck },
     { href: '/app/archive', label: '作品回收站', icon: Archive },
     { href: '/app/billing', label: '算力与计费', icon: Sparkles },

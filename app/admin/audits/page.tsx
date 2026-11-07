@@ -2,8 +2,8 @@ import Link from 'next/link';
 import { BarChart3, Download, FileClock, ShieldCheck, Timer } from 'lucide-react';
 import { getDb } from '@/lib/db';
 import { fmt, timeAgo } from '@/lib/utils';
-import { Badge, Card, EmptyState, PageHeader, SectionHeading } from '@/components/ui/primitives';
-import { cn } from '@/lib/utils';
+import { Card, EmptyState, PageHeader, SectionHeading } from '@/components/ui/primitives';
+import { PillNav } from '@/components/ui/PillNav';
 
 const RANGES = [
   { key: '7', label: '近 7 天' },
@@ -45,20 +45,16 @@ export default async function AdminAuditsPage({
         desc="后台写操作与账务变动全量留痕。日志不记录明文密钥，只记录变更对象与结果。"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-full bg-ink-900/[0.04] p-0.5">
-              {RANGES.map((r) => (
-                <Link
-                  key={r.key}
-                  href={`/admin/audits?range=${r.key}${action ? `&action=${encodeURIComponent(action)}` : ''}`}
-                  className={cn(
-                    'rounded-full px-3 py-1.5 text-[11px] transition',
-                    rangeKey === r.key ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-500 hover:text-ink-800'
-                  )}
-                >
-                  {r.label}
-                </Link>
-              ))}
-            </div>
+            <PillNav
+              ariaLabel="审计时间范围"
+              size="sm"
+              value={rangeKey}
+              items={RANGES.map((r) => ({
+                key: r.key,
+                label: r.label,
+                href: `/admin/audits?range=${r.key}${action ? `&action=${encodeURIComponent(action)}` : ''}`,
+              }))}
+            />
             <a href={`/api/admin/audits?range=${rangeKey}`} className="btn-secondary !py-2 !text-[11.5px]">
               <Download size={12} /> 导出 CSV
             </a>
@@ -89,21 +85,21 @@ export default async function AdminAuditsPage({
 
       <Card className="mb-4">
         <SectionHeading title="按操作类型" desc="点击筛选，便于按动作维度核对。" action={action ? <Link href={`/admin/audits?range=${rangeKey}`} className="text-[9.5px] text-ink-400 hover:text-ink-800">清除筛选</Link> : undefined} />
-        <div className="flex flex-wrap gap-1.5">
-          {byAction.map((a) => (
-            <Link
-              key={a.action}
-              href={`/admin/audits?range=${rangeKey}&action=${encodeURIComponent(a.action)}`}
-              className={cn(
-                'rounded-full px-2.5 py-1 text-[10px] transition hairline',
-                action === a.action ? 'bg-ink-900 text-white' : 'bg-white/55 text-ink-500 hover:bg-white'
-              )}
-            >
-              {a.action} <span className="num opacity-60">{a.calls}</span>
-            </Link>
-          ))}
-          {!byAction.length && <p className="text-[10.5px] text-ink-400">当前范围还没有审计记录。</p>}
-        </div>
+        <PillNav
+          ariaLabel="按操作类型筛选"
+          size="sm"
+          value={action}
+          items={byAction.map((a) => ({
+            key: a.action,
+            label: (
+              <>
+                {a.action} <span className="num opacity-60">{a.calls}</span>
+              </>
+            ),
+            href: `/admin/audits?range=${rangeKey}&action=${encodeURIComponent(a.action)}`,
+          }))}
+        />
+        {!byAction.length && <p className="text-[10.5px] text-ink-400">当前范围还没有审计记录。</p>}
       </Card>
 
       <Card className="!p-0">

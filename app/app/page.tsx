@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
+import { MODEL_USABLE_SQL } from '@/lib/billing';
 import { structuralIssues } from '@/lib/checks';
 import { countWords, wordDiff } from '@/lib/utils';
 import { fmt, timeAgo, coverStyle, localDate } from '@/lib/utils';
@@ -102,9 +103,20 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const checkedIn = user.checkin_at?.slice(0, 10) === today;
   const plan = PLAN_INFO[user.plan];
   const modelOptions = db
-    .prepare(`SELECT id, label, whitelist_only, is_default, per1000 FROM models WHERE enabled = 1 ORDER BY is_default DESC, id`)
+    .prepare(`SELECT id, label, whitelist_only, is_default, per1000 FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`)
     .all() as { id: number; label: string; whitelist_only: number; is_default: number }[];
   const creativeModel = (modelOptions.find((m) => m.is_default === 1) ?? modelOptions[0]) as unknown as ModelConfig | undefined;
+  // 没有启用且配了 Key 的文本模型时，生成一定会失败；在首屏先说明，别让新用户点一次才看到报错
+  const usableTextModels = Number(
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM models
+           WHERE kind = 'text' AND api_key IS NOT NULL AND TRIM(api_key) <> '' AND ${MODEL_USABLE_SQL}`
+        )
+        .get() as { n: number }
+    ).n
+  );
   const c = latest ? coverStyle(latest.cover_style) : coverStyle('mist');
   const hour = new Date().getHours();
   const greeting = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
@@ -189,6 +201,15 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           </>
         }
       />
+
+      {!usableTextModels && (
+        <div className="mb-4 flex items-start gap-2 rounded-xl bg-[#fbf3e4]/80 px-3.5 py-2.5 text-[10.5px] leading-relaxed text-[#8a6417]">
+          <AlertTriangle size={12} className="mt-[1px] shrink-0" />
+          <span>
+            当前没有可用的文本模型，点「生成」会直接失败。请联系管理员在运营后台「模型管理」中接入模型并配置 API Key。
+          </span>
+        </div>
+      )}
 
       <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
         {[

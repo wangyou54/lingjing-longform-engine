@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
-import { assertWorkOwner, getCurrentUser, workRoleFor } from '../auth';
+import { assertWorkCommenter, getCurrentUser, workRoleFor } from '../auth';
 import { logActivity } from '../activity';
 import type { CommentWithUser, User } from '../types';
 
@@ -56,7 +56,7 @@ export async function replyCommentAction(workId: number, parentId: number, conte
   try {
     const u = await user();
     const db = getDb();
-    assertWorkOwner(workId, u);
+    assertWorkCommenter(workId, u);
     const parent = db.prepare(`SELECT * FROM comments WHERE id = ? AND work_id = ?`).get(parentId, workId) as CommentWithUser | undefined;
     if (!parent) return { ok: false, error: '批注不存在' };
     const text = content.trim();
@@ -77,11 +77,16 @@ export async function setCommentResolvedAction(workId: number, commentId: number
   try {
     const u = await user();
     const db = getDb();
-    assertWorkOwner(workId, u);
+    const role = workRoleFor(workId, u);
+    if (!role) throw new Error('无权访问该作品');
+    if (role === 'viewer') throw new Error('只读成员不能处理批注');
     const comment = db.prepare(`SELECT * FROM comments WHERE id = ? AND work_id = ?`).get(commentId, workId) as
       | { chapter_id: number; user_id: number }
       | undefined;
     if (!comment) return { ok: false, error: '批注不存在' };
+    if (role !== 'owner' && role !== 'reviewer' && comment.user_id !== u.id) {
+      return { ok: false, error: '只有批注提出者或审阅成员可以标记解决' };
+    }
     db.prepare(`UPDATE comments SET resolved = ? WHERE id = ?`).run(resolved ? 1 : 0, commentId);
     if (resolved) logActivity(workId, u.id, 'comment_resolve', '解决一条批注', { commentId });
     invalidate(workId);

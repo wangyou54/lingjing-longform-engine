@@ -1,7 +1,7 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -27,19 +27,21 @@ import type { ChapterMeta, Volume } from '@/lib/types';
 import type { BookPlanDraft } from '@/lib/plan';
 import { planSummaryText, resolveBookPlan, wordLabel } from '@/lib/plan';
 import { appendChapters, deleteChapter, saveChapterMeta, saveOutlineMainline, saveVolume } from '@/lib/actions/work';
-import { chapterOutlineAction, volumeOutlineAction } from '@/lib/actions/write';
+import { chapterOutlineAction } from '@/lib/actions/write';
 import {
   aiChapterTaskAction,
   aiMainlineAction,
-  aiNextVolumeAction,
   applyBookPlanAction,
-  planVolumeChaptersAction,
   previewBookPlanAction,
 } from '@/lib/actions/setup';
-import { Modal, ConfirmButton } from '@/components/ui/Modal';
+import { applyChapterPlans, applyVolumePlan } from '@/lib/actions/prep';
+import { AiModelPicker, resolveDefaultModel } from '@/components/workspace/AiModelPicker';
+import type { ChapterDraftItem, PrepInput, PrepKind, VolumeDraft } from '@/lib/ai/prep';
+import { Modal, ConfirmButton, ConfirmDialog } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
-import { cn, countWords, parseJSON } from '@/lib/utils';
+import BatchGenerateCard from '@/components/workspace/BatchGenerateCard';
+import { cn } from '@/lib/utils';
 
 const TASK_TYPES = ['推进', '揭示', '情绪'] as const;
 const RHYTHMS = ['日常铺垫', '推进', '小高潮', '过渡'] as const;
@@ -52,10 +54,91 @@ const rhythmDot: Record<string, string> = {
   过渡: 'bg-ink-300',
 };
 
+interface PrepStreamResult {
+  draft: any;
+  meta: any;
+  text: string;
+}
+
+/**
+ * 统一的前期准备流式生成：只返回草稿，不写库。
+ * 中断时抛 AbortError 由调用方处理，已生成的文本由 onText 累积。
+ */
+async function streamPrep(
+  workId: number,
+  kind: PrepKind,
+  input: PrepInput,
+  modelId: number | null,
+  signal: AbortSignal,
+  onText?: (text: string) => void
+): Promise<PrepStreamResult> {
+  const res = await fetch('/api/generate/prep', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, workId, modelId, input }),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `生成失败（${res.status}）`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let draft: any = null;
+  let meta: any = null;
+  let error: string | null = null;
+
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() || '';
+    for (const block of blocks) {
+      const line = block.split('\n').find((l) => l.startsWith('data:'));
+      if (!line) continue;
+      let evt: any;
+      try {
+        evt = JSON.parse(line.slice(5).trim());
+      } catch {
+        continue;
+      }
+      if (evt.type === 'chunk') {
+        text += evt.text || '';
+        onText?.(text);
+      } else if (evt.type === 'draft') {
+        draft = evt.data;
+      } else if (evt.type === 'meta') {
+        meta = evt;
+      } else if (evt.type === 'error') {
+        error = evt.message || '生成失败';
+      } else if (evt.type === 'done') {
+        break;
+      }
+    }
+    if (error) break;
+  }
+  if (error) throw new Error(error);
+  if (!draft) throw new Error('生成结果为空，请重试');
+  return { draft, meta, text };
+}
+
+/** 位置序号已经单独占一列，标题里自带的「第N章」不要再显示一遍 */
+function chapterName(title: string) {
+  return title.replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || title;
+}
+
+/** 判断某卷是否已有作者写过的内容，用于覆盖前二次确认 */
+function volumeHasContent(v: Volume) {
+  return !!(v.start_state || v.core_conflict || v.end_state || v.main_events || v.key_characters || v.hook);
+}
+
 export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const { work, mainline, volumes, chapters, rhythm } = data;
   const canManage = !!data.canManageMembers;
-  const canEdit = data.workRole !== 'viewer';
+  const canEdit = data.workRole === 'owner' || data.workRole === 'editor';
   const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
   const hasBody = chapters.some((c) => c.has_body);
   const writtenChapters = chapters.filter((c) => c.word_count > 0).length;
@@ -81,8 +164,123 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const [planDraft, setPlanDraft] = useState<BookPlanDraft | null>(null);
   const [planMeta, setPlanMeta] = useState<any>(null);
   const [fillFirst, setFillFirst] = useState(true);
+  const models = data.models || [];
+  const [modelId, setModelId] = useState<number | null>(() =>
+    resolveDefaultModel(models, data.preferredModelId, work.locked_model)
+  );
+  // AI 补全卷结构：逐卷生成草稿，统一预览后部分采纳
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchReq, setBatchReq] = useState('');
+  const [batchTargets, setBatchTargets] = useState<number[]>([]);
+  const [batchDrafts, setBatchDrafts] = useState<{ volumeId: number; title: string; draft: VolumeDraft; checked: boolean }[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchPartial, setBatchPartial] = useState('');
+  const [batchMeta, setBatchMeta] = useState<any>(null);
+  const [batchConfirm, setBatchConfirm] = useState(false);
+  const batchCtrl = useRef<AbortController | null>(null);
   const { toast } = useToast();
   const router = useRouter();
+
+  const openBatch = () => {
+    setBatchDrafts([]);
+    setBatchPartial('');
+    setBatchMeta(null);
+    setBatchReq('');
+    setBatchTargets(volumes.filter((v) => !v.main_events || !v.hook).map((v) => v.id));
+    setBatchOpen(true);
+  };
+
+  const runBatch = async () => {
+    if (!batchTargets.length) return toast('请选择要补全的卷', 'error');
+    if (batchBusy) return;
+    setBatchBusy(true);
+    setBatchDrafts([]);
+    setBatchPartial('');
+    const ctrl = new AbortController();
+    batchCtrl.current = ctrl;
+    const collected: typeof batchDrafts = [];
+    try {
+      for (const vid of batchTargets) {
+        if (ctrl.signal.aborted) break;
+        const vol = volumes.find((v) => v.id === vid);
+        if (!vol) continue;
+        const volChapters = chapters.filter((c) => c.volume_id === vid).length;
+        const r = await streamPrep(
+          work.id,
+          'volume',
+          {
+            volumeId: vid,
+            requirement: batchReq,
+            targetWords: vol.target_words || Math.round((work.total_words || 300000) / Math.max(1, volumes.length)),
+            count: Math.max(1, volChapters || 12),
+            target: {
+              title: vol.title,
+              start_state: vol.start_state,
+              core_conflict: vol.core_conflict,
+              end_state: vol.end_state,
+              main_events: vol.main_events,
+            },
+          },
+          modelId,
+          ctrl.signal,
+          setBatchPartial
+        );
+        collected.push({ volumeId: vid, title: vol.title, draft: r.draft, checked: true });
+        setBatchDrafts([...collected]);
+        if (r.meta) setBatchMeta(r.meta);
+      }
+      if (collected.length) toast('卷纲草稿已生成，逐卷勾选后采纳', 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) {
+        if (collected.length) toast('已中断，已生成的卷纲草稿已保留', 'success');
+        else toast('已中断本次生成，未产生费用', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '生成失败', 'error');
+      }
+    } finally {
+      setBatchBusy(false);
+      setBatchPartial('');
+      batchCtrl.current = null;
+    }
+  };
+
+  const applyBatch = async () => {
+    const picked = batchDrafts.filter((d) => d.checked);
+    if (!picked.length) return toast('请至少勾选一卷', 'error');
+    const overwrite = picked.some((d) => {
+      const vol = volumes.find((v) => v.id === d.volumeId);
+      return vol ? volumeHasContent(vol) : false;
+    });
+    if (overwrite) {
+      setBatchConfirm(true);
+      return;
+    }
+    await doApplyBatch();
+  };
+
+  const doApplyBatch = async () => {
+    const picked = batchDrafts.filter((d) => d.checked);
+    if (!picked.length) return;
+    for (const item of picked) {
+      const res = await applyVolumePlan(work.id, item.volumeId, {
+        title: item.draft.title,
+        start_state: item.draft.start_state,
+        core_conflict: item.draft.core_conflict,
+        end_state: item.draft.end_state,
+        main_events: item.draft.main_events,
+        key_characters: item.draft.key_characters,
+        hook: item.draft.hook,
+        target_words: item.draft.target_words,
+      });
+      if (!res.ok) {
+        toast(`${item.title}：${res.error || '采纳失败'}`, 'error');
+        return;
+      }
+    }
+    toast(`已采纳 ${picked.length} 卷卷纲`, 'success');
+    setBatchOpen(false);
+    router.refresh();
+  };
 
   const saveMainline = () =>
     start(async () => {
@@ -97,7 +295,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
     if (mainlineBusy) return;
     setMainlineBusy(true);
     try {
-      const res: any = await aiMainlineAction(work.id, mainlineReq);
+      const res: any = await aiMainlineAction(work.id, mainlineReq, modelId);
       if (!res.ok) {
         toast(res.error || '生成失败', 'error');
         return;
@@ -114,7 +312,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
     if (planBusy) return;
     setPlanBusy(true);
     try {
-      const res: any = await previewBookPlanAction(work.id, planReq);
+      const res: any = await previewBookPlanAction(work.id, planReq, modelId);
       if (!res.ok) {
         toast(res.error || '规划失败', 'error');
         return;
@@ -164,7 +362,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
               <span>全书进度 {Math.min(100, Math.round((writtenChapters / Math.max(1, plan.totalChapters)) * 100))}%</span>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex basis-full flex-wrap gap-2 sm:basis-auto">
             <button
               onClick={() => {
                 setPlanDraft(null);
@@ -173,11 +371,11 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
                 setPlanOpen(true);
               }}
               disabled={!canManage}
-              className="rounded-full bg-white px-3.5 py-1.5 text-[11px] font-medium text-ink-900 transition hover:bg-white/90 disabled:opacity-40"
+              className="whitespace-nowrap rounded-full bg-white px-3.5 py-1.5 text-[11px] font-medium text-ink-900 transition hover:bg-white/90 disabled:opacity-40"
             >
               <Sparkles size={11} className="inline" /> AI 规划全书
             </button>
-            <button onClick={saveMainline} disabled={!canManage} className="rounded-full bg-white/10 px-3.5 py-1.5 text-[11px] text-white/80 transition hover:bg-white/15 disabled:opacity-40">
+            <button onClick={saveMainline} disabled={!canManage} className="whitespace-nowrap rounded-full bg-white/10 px-3.5 py-1.5 text-[11px] text-white/80 transition hover:bg-white/15 disabled:opacity-40">
               <Save size={11} className="inline" /> 保存主线
             </button>
           </div>
@@ -189,7 +387,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         )}
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_330px]">
+      <div className="grid items-start gap-4 lg:grid-cols-[1fr_330px]">
         <Card>
           <SectionHeading
             title="一句话主线公式"
@@ -281,11 +479,14 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
           </Card>
 
           <Card>
-            <p className="text-[11px] font-medium text-ink-800">节奏分布</p>
-            <div className="mt-3 flex flex-wrap gap-1">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] font-medium text-ink-800">节奏分布</p>
+              <span className="num text-[9px] text-ink-400">{chapters.length} 章</span>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-[3px]">
               {chapters.map((c) => (
                 <div key={c.id} className="group relative">
-                  <div className={cn('h-6 w-4 rounded-sm', rhythmDot[c.rhythm] || 'bg-ink-200')} />
+                  <div className={cn('h-3 w-2.5 rounded-[2px]', rhythmDot[c.rhythm] || 'bg-ink-200')} />
                   <span className="pointer-events-none absolute -top-8 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded bg-ink-900 px-1.5 py-0.5 text-[8px] text-white group-hover:block">
                     第{c.idx}章 · {c.rhythm}
                   </span>
@@ -305,15 +506,202 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         <SectionHeading
           title="卷与章拆分"
           desc="每卷三句话：起点状态、核心冲突、终点状态。每章一行任务卡：核心事件 + 结束时的状态变化。"
-          action={<AddVolumeButton workId={work.id} canEdit={canEdit} />}
+          action={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <AiModelPicker compact models={models} value={modelId} onChange={setModelId} />
+              <button
+                onClick={openBatch}
+                disabled={!canEdit || !volumes.length}
+                className="btn-secondary !py-2 !text-[12px]"
+              >
+                <Wand2 size={13} /> AI 补全卷结构
+              </button>
+              <AddVolumeButton
+                workId={work.id}
+                models={models}
+                modelId={modelId}
+                onModelChange={setModelId}
+                chapterWords={work.chapter_words || 3000}
+                canEdit={canEdit}
+              />
+            </div>
+          }
         />
+        {volumes.length > 6 && (
+          <div className="sticky top-0 z-10 -mx-1 mb-3 bg-white/70 px-1 py-1.5 backdrop-blur">
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+              <span className="shrink-0 text-[9.5px] text-ink-400">跳到</span>
+              {volumes.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => document.getElementById(`volume-${v.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                  className="chip shrink-0 hover:border-ink-900/25 hover:bg-white"
+                  title={v.title}
+                >
+                  第 {v.idx} 卷
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="space-y-4">
           {volumes.map((vol) => (
-            <VolumeBlock key={vol.id} workId={work.id} volume={vol} chapters={chapters.filter((c) => c.volume_id === vol.id)} mainline={mainline} canManage={canManage} canEdit={canEdit} />
+            <VolumeBlock
+              key={vol.id}
+              workId={work.id}
+              chapterWords={work.chapter_words || 3000}
+              volume={vol}
+              chapters={chapters.filter((c) => c.volume_id === vol.id)}
+              canManage={canManage}
+              canEdit={canEdit}
+              models={models}
+              modelId={modelId}
+              onModelChange={setModelId}
+            />
           ))}
-          {!volumes.length && <EmptyState title="还没有卷" desc="先建第一卷，再拆 10—20 章。" />}
+          {!volumes.length && (
+            <EmptyState
+              icon={<BookOpen size={17} />}
+              title="还没有卷"
+              desc="先建第一卷，再拆 10—20 章；也可以让 AI 按全书规划一次补全卷结构。"
+              action={
+                <AddVolumeButton
+                  workId={work.id}
+                  models={models}
+                  modelId={modelId}
+                  onModelChange={setModelId}
+                  chapterWords={work.chapter_words || 3000}
+                  canEdit={canEdit}
+                />
+              }
+            />
+          )}
         </div>
       </Card>
+
+      <BatchGenerateCard
+        workId={work.id}
+        canEdit={canEdit}
+        defaultFromIdx={chapters.find((c) => !c.has_body)?.idx ?? 1}
+      />
+
+      <Modal
+        open={batchOpen}
+        onClose={() => {
+          if (batchBusy) batchCtrl.current?.abort();
+          setBatchOpen(false);
+        }}
+        title="AI 补全卷结构"
+        desc="按目标字数与章节数逐卷补全卷纲：每卷目标、核心冲突、主要事件、出场人物与卷末钩子。生成只做预览，勾选后才写入。"
+        width="max-w-2xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-ink-400">
+              {batchMeta ? `由 ${batchMeta.model} 生成 · ${batchMeta.cost} 积分` : '未选择模型时使用默认模型'}
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {batchBusy ? (
+                <button className="btn-secondary" onClick={() => batchCtrl.current?.abort()}>
+                  <Loader2 size={12} className="animate-spin" /> 停止
+                </button>
+              ) : (
+                <button className="btn-secondary" onClick={runBatch} disabled={!batchTargets.length}>
+                  <Sparkles size={12} /> 生成卷纲草稿
+                </button>
+              )}
+              {batchDrafts.length > 0 && (
+                <button className="btn-primary" onClick={applyBatch} disabled={batchBusy}>
+                  <Check size={12} /> 采纳勾选
+                </button>
+              )}
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <AiModelPicker models={models} value={modelId} onChange={setModelId} label="生成模型" />
+          <div>
+            <label className="label">补全哪些卷</label>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              {volumes.map((v) => {
+                const checked = batchTargets.includes(v.id);
+                return (
+                  <label key={v.id} className="flex cursor-pointer items-center gap-2 rounded-xl bg-white/55 px-3 py-2 text-[11px] text-ink-700 hairline">
+                    <input
+                      type="checkbox"
+                      className="accent-ink-900"
+                      checked={checked}
+                      onChange={(e) =>
+                        setBatchTargets((prev) => (e.target.checked ? [...prev, v.id] : prev.filter((id) => id !== v.id)))
+                      }
+                    />
+                    <span className="min-w-0 flex-1 truncate">第 {v.idx} 卷 · {v.title}</span>
+                    {(!v.main_events || !v.hook) && <Badge tone="default">待补全</Badge>}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+          <div>
+            <label className="label">给 AI 的要求（可选）</label>
+            <textarea
+              className="field-area min-h-[72px]"
+              value={batchReq}
+              onChange={(e) => setBatchReq(e.target.value)}
+              placeholder="例如：每卷结尾都要留一个可回收的钩子；第二卷必须让盟友反水。"
+            />
+          </div>
+          {batchPartial && (
+            <div className="rounded-xl bg-ink-900/[0.03] p-3">
+              <p className="mb-1 text-[9.5px] text-ink-400">已生成部分（中断后保留为草稿）</p>
+              <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap text-[10px] leading-relaxed text-ink-600">{batchPartial}</pre>
+            </div>
+          )}
+          {batchDrafts.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium text-ink-800">卷纲草稿（{batchDrafts.length}）</p>
+              {batchDrafts.map((item) => (
+                <div key={item.volumeId} className="rounded-xl bg-white/55 px-3 py-2.5 hairline">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      className="accent-ink-900"
+                      checked={item.checked}
+                      onChange={(e) =>
+                        setBatchDrafts((prev) =>
+                          prev.map((d) => (d.volumeId === item.volumeId ? { ...d, checked: e.target.checked } : d))
+                        )
+                      }
+                    />
+                    <span className="text-[11.5px] font-medium text-ink-800">{item.draft.title || item.title}</span>
+                    {item.draft.target_words > 0 && <Badge tone="default">{wordLabel(item.draft.target_words)}字</Badge>}
+                  </label>
+                  <p className="mt-1 pl-6 text-[9.5px] leading-relaxed text-ink-400">起点：{item.draft.start_state || '—'}</p>
+                  <p className="pl-6 text-[9.5px] leading-relaxed text-ink-400">冲突：{item.draft.core_conflict || '—'}</p>
+                  <p className="pl-6 text-[9.5px] leading-relaxed text-ink-400">终点：{item.draft.end_state || '—'}</p>
+                  <p className="pl-6 text-[9.5px] leading-relaxed text-ink-400">事件：{item.draft.main_events || '—'}</p>
+                  <p className="pl-6 text-[9.5px] leading-relaxed text-ink-400">钩子：{item.draft.hook || '—'}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {!batchDrafts.length && !batchPartial && (
+            <p className="rounded-xl border border-dashed border-ink-900/10 py-6 text-center text-[11px] text-ink-400">
+              选择要补全的卷后点“生成卷纲草稿”。生成不会直接覆盖已有卷纲。
+            </p>
+          )}
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={batchConfirm}
+        onClose={() => setBatchConfirm(false)}
+        onConfirm={() => void doApplyBatch()}
+        title="覆盖已有卷纲？"
+        desc="勾选的卷里已有作者写过的卷纲内容，采纳后这些字段会被草稿覆盖。"
+        confirmText="确认覆盖"
+      />
 
       <Modal
         open={mainlineOpen}
@@ -331,6 +719,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         }
       >
         <div className="space-y-3">
+          <AiModelPicker models={models} value={modelId} onChange={setModelId} label="生成模型" />
           <label className="label">给 AI 的要求（可选）</label>
           <textarea
             className="field-area min-h-[110px]"
@@ -373,6 +762,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         }
       >
         <div className="space-y-4">
+          <AiModelPicker models={models} value={modelId} onChange={setModelId} label="生成模型" />
           <div>
             <label className="label">给 AI 的要求（可选）</label>
             <textarea
@@ -443,12 +833,37 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   );
 }
 
-function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean }) {
+function AddVolumeButton({
+  workId,
+  models,
+  modelId,
+  onModelChange,
+  chapterWords,
+  canEdit,
+}: {
+  workId: number;
+  models: WorkspaceData['models'];
+  modelId: number | null;
+  onModelChange: (id: number) => void;
+  chapterWords: number;
+  canEdit: boolean;
+}) {
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ title: '', start_state: '', core_conflict: '', end_state: '' });
+  const [form, setForm] = useState({
+    title: '',
+    start_state: '',
+    core_conflict: '',
+    end_state: '',
+    main_events: '',
+    key_characters: '',
+    hook: '',
+    target_words: 0,
+  });
   const [count, setCount] = useState(12);
   const [req, setReq] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [partial, setPartial] = useState('');
+  const ctrlRef = useRef<AbortController | null>(null);
   const [pending, start] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
@@ -456,29 +871,58 @@ function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean
   const generateAI = async () => {
     if (aiBusy) return;
     setAiBusy(true);
+    setPartial('');
+    const ctrl = new AbortController();
+    ctrlRef.current = ctrl;
+    let seen = '';
     try {
-      const res: any = await aiNextVolumeAction(workId, req);
-      if (!res.ok) {
-        toast(res.error || '生成失败', 'error');
-        return;
-      }
+      const r = await streamPrep(
+        workId,
+        'volume',
+        {
+          requirement: req,
+          targetWords: form.target_words || chapterWords * count,
+          count,
+          target: form.title ? form : undefined,
+        },
+        modelId,
+        ctrl.signal,
+        (text) => {
+          seen = text;
+          setPartial(text);
+        }
+      );
+      const draft = r.draft as VolumeDraft;
       setForm({
-        title: res.title || '',
-        start_state: res.start_state || '',
-        core_conflict: res.core_conflict || '',
-        end_state: res.end_state || '',
+        title: draft.title || '',
+        start_state: draft.start_state || '',
+        core_conflict: draft.core_conflict || '',
+        end_state: draft.end_state || '',
+        main_events: draft.main_events || '',
+        key_characters: draft.key_characters || '',
+        hook: draft.hook || '',
+        target_words: draft.target_words || form.target_words,
       });
-      setCount(res.chapter_count || 12);
-      toast(`已生成卷纲与章节数${res.meta ? ` · ${res.meta.cost} 积分` : ''}`, 'success');
+      if (draft.target_words && chapterWords > 0) {
+        setCount(Math.max(1, Math.min(30, Math.round(draft.target_words / chapterWords))));
+      }
+      toast(`已生成卷纲草稿，确认后创建${r.meta ? ` · ${r.meta.cost} 积分` : ''}`, 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) {
+        toast(seen ? '已中断，已生成部分保留为草稿' : '已中断本次生成，未产生费用', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '生成失败', 'error');
+      }
     } finally {
       setAiBusy(false);
+      ctrlRef.current = null;
     }
   };
 
   const create = () =>
     start(async () => {
       if (!form.title.trim()) return toast('请填写卷名', 'error');
-      const res = await saveVolume(workId, form);
+      const res = await saveVolume(workId, { ...form, target_words: form.target_words || chapterWords * count });
       if (!res.ok) return toast(res.error || '创建失败', 'error');
       const created = await appendChapters(workId, res.id!, Math.max(1, Math.min(30, count)));
       if (created.ok) {
@@ -495,15 +939,24 @@ function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean
       <button onClick={() => setOpen(true)} disabled={!canEdit} className="btn-secondary !py-2 !text-[12px]"><Plus size={13} /> 新建卷</button>
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          if (aiBusy) ctrlRef.current?.abort();
+          setOpen(false);
+        }}
         title="新建一卷"
-        desc="可以手写三句话，也可以让 AI 根据全书进度生成下一卷与章节数。"
+        desc="可以手写卷纲，也可以让 AI 根据全书进度生成下一卷与章节数。生成结果先填入表单，确认后再创建。"
         width="max-w-2xl"
         footer={
-          <div className="flex w-full items-center justify-between">
-            <button onClick={generateAI} disabled={aiBusy} className="btn-secondary !py-2 !text-[12px]">
-              {aiBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} AI 生成卷与章
-            </button>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            {aiBusy ? (
+              <button onClick={() => ctrlRef.current?.abort()} className="btn-secondary !py-2 !text-[12px]">
+                <Loader2 size={12} className="animate-spin" /> 停止生成
+              </button>
+            ) : (
+              <button onClick={generateAI} disabled={!models.length} className="btn-secondary !py-2 !text-[12px]">
+                <Sparkles size={12} /> AI 生成卷与章
+              </button>
+            )}
             <div className="flex gap-2">
               <button className="btn-secondary" onClick={() => setOpen(false)}>取消</button>
               <button className="btn-primary" disabled={pending} onClick={create}>创建卷与章节</button>
@@ -512,15 +965,19 @@ function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean
         }
       >
         <div className="space-y-3">
+          <AiModelPicker models={models} value={modelId} onChange={onModelChange} label="生成模型" />
           <input className="field" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="卷名，例如：卷二 · 星陨太液" />
           {[
             ['start_state', '本卷起点状态', '主角刚结束上一卷的代价，带着什么问题进入新局'],
             ['core_conflict', '核心冲突', '本卷最核心的对抗是什么'],
             ['end_state', '本卷终点状态', '卷末主角变成什么样、失去什么'],
+            ['main_events', '主要事件', '按顺序列出本卷必须发生的核心事件'],
+            ['key_characters', '出场人物', '本卷的关键人物，用顿号分隔'],
+            ['hook', '卷末钩子', '卷末留下什么悬念或未回收的伏笔'],
           ].map(([key, label, hint]) => (
             <div key={key}>
               <label className="label">{label}</label>
-              <textarea className="field-area min-h-[60px]" value={(form as any)[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={hint} />
+              <textarea className="field-area min-h-[56px]" value={(form as any)[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={hint} />
             </div>
           ))}
           <div className="grid gap-3 sm:grid-cols-[1fr_160px]">
@@ -536,28 +993,92 @@ function AddVolumeButton({ workId, canEdit }: { workId: number; canEdit: boolean
             <div>
               <label className="label">本卷章数</label>
               <input type="number" min={1} max={30} className="field" value={count} onChange={(e) => setCount(Number(e.target.value))} />
+              <label className="label mt-2">本卷目标字数</label>
+              <input
+                type="number"
+                min={0}
+                className="field"
+                value={form.target_words || chapterWords * count}
+                onChange={(e) => setForm({ ...form, target_words: Number(e.target.value) })}
+              />
             </div>
           </div>
+          {partial && (
+            <div className="rounded-xl bg-ink-900/[0.03] p-3">
+              <p className="mb-1 text-[9.5px] text-ink-400">已生成部分（中断后保留为草稿）</p>
+              <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap text-[10px] leading-relaxed text-ink-600">{partial}</pre>
+            </div>
+          )}
         </div>
       </Modal>
     </>
   );
 }
 
-function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }: { workId: number; volume: Volume; chapters: ChapterMeta[]; mainline: WorkspaceData['mainline']; canManage: boolean; canEdit: boolean }) {
+function VolumeBlock({
+  workId,
+  chapterWords,
+  volume,
+  chapters,
+  canManage,
+  canEdit,
+  models,
+  modelId,
+  onModelChange,
+}: {
+  workId: number;
+  chapterWords: number;
+  volume: Volume;
+  chapters: ChapterMeta[];
+  canManage: boolean;
+  canEdit: boolean;
+  models: WorkspaceData['models'];
+  modelId: number | null;
+  onModelChange: (id: number) => void;
+}) {
   const [open, setOpen] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
-  const [form, setForm] = useState({ title: volume.title, start_state: volume.start_state, core_conflict: volume.core_conflict, end_state: volume.end_state });
+  const [form, setForm] = useState({
+    title: volume.title,
+    start_state: volume.start_state,
+    core_conflict: volume.core_conflict,
+    end_state: volume.end_state,
+    main_events: volume.main_events || '',
+    key_characters: volume.key_characters || '',
+    hook: volume.hook || '',
+    target_words: volume.target_words || 0,
+  });
   const [pending, start] = useTransition();
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiContent, setAiContent] = useState('');
+  // AI 卷纲：结构化草稿 → 预览 → 采纳
+  const [volOpen, setVolOpen] = useState(false);
   const [volReq, setVolReq] = useState('');
+  const [volBusy, setVolBusy] = useState(false);
+  const [volDraft, setVolDraft] = useState<VolumeDraft | null>(null);
+  const [volMeta, setVolMeta] = useState<any>(null);
+  const [volPartial, setVolPartial] = useState('');
+  const [volConfirm, setVolConfirm] = useState(false);
+  const volCtrl = useRef<AbortController | null>(null);
+  // AI 拆章：区间 + 章数 + 字数预算 → 逐章勾选采纳
   const [splitOpen, setSplitOpen] = useState(false);
   const [splitReq, setSplitReq] = useState('');
+  const [splitStart, setSplitStart] = useState(1);
+  const [splitCount, setSplitCount] = useState(10);
+  const [splitTotalWords, setSplitTotalWords] = useState(chapterWords * 10);
   const [splitBusy, setSplitBusy] = useState(false);
+  const [splitDrafts, setSplitDrafts] = useState<(ChapterDraftItem & { checked: boolean })[]>([]);
+  const [splitMeta, setSplitMeta] = useState<any>(null);
+  const [splitPartial, setSplitPartial] = useState('');
+  const [splitConfirm, setSplitConfirm] = useState(false);
+  const splitCtrl = useRef<AbortController | null>(null);
+  // 300+ 章的作品一次性渲染全部行会拖慢首屏；按批展开，DOM 只保留已展开的行
+  const PAGE = 40;
+  const [visible, setVisible] = useState(PAGE);
   const { toast } = useToast();
   const router = useRouter();
   const finalCount = chapters.filter((c) => c.status === 'final').length;
+  const volumeWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
+  const targetWords = volume.target_words || 0;
+  const splitPerChapter = Math.max(1, Math.round(splitTotalWords / Math.max(1, splitCount)));
 
   const save = () =>
     start(async () => {
@@ -569,66 +1090,257 @@ function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }:
       } else toast(res.error || '保存失败', 'error');
     });
 
-  const generate = () =>
-    start(async () => {
-      const res = await volumeOutlineAction(workId, { ...form, chapter_count: chapters.length, requirement: volReq });
-      if (res.ok) {
-        setAiContent(res.content || '');
-        setAiOpen(true);
-        toast(`已生成卷级大纲建议${res.meta ? ` · ${res.meta.cost} 积分` : ''}`, 'success');
-      } else toast(res.error || '生成失败', 'error');
-    });
+  const openVolumeAI = () => {
+    setVolDraft(null);
+    setVolMeta(null);
+    setVolPartial('');
+    setVolOpen(true);
+  };
 
-  const splitChapters = async () => {
-    if (splitBusy) return;
-    setSplitBusy(true);
+  const runVolume = async () => {
+    if (volBusy) return;
+    if (!models.length) {
+      toast('管理员尚未配置可用的文本模型，请先到计费页查看', 'error');
+      return;
+    }
+    setVolBusy(true);
+    setVolPartial('');
+    const ctrl = new AbortController();
+    volCtrl.current = ctrl;
+    let seen = '';
     try {
-      const res: any = await planVolumeChaptersAction(workId, volume.id, splitReq);
-      if (!res.ok) {
-        toast(res.error || '拆章失败', 'error');
-        return;
+      const r = await streamPrep(
+        workId,
+        'volume',
+        {
+          volumeId: volume.id,
+          requirement: volReq,
+          targetWords: form.target_words || chapterWords * Math.max(1, chapters.length || 12),
+          count: Math.max(1, chapters.length || 12),
+          target: form,
+        },
+        modelId,
+        ctrl.signal,
+        (text) => {
+          seen = text;
+          setVolPartial(text);
+        }
+      );
+      setVolDraft(r.draft as VolumeDraft);
+      setVolMeta(r.meta);
+      toast(`已生成卷纲草稿，预览后采纳${r.meta ? ` · ${r.meta.cost} 积分` : ''}`, 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) {
+        toast(seen ? '已中断，已生成部分保留为草稿' : '已中断本次生成，未产生费用', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '生成失败', 'error');
       }
-      toast(`已为 ${res.updated} 章生成任务卡${res.meta ? ` · ${res.meta.cost} 积分` : ''}`, 'success');
-      setSplitOpen(false);
-      router.refresh();
     } finally {
-      setSplitBusy(false);
+      setVolBusy(false);
+      volCtrl.current = null;
     }
   };
 
+  const doApplyVol = async () => {
+    if (!volDraft) return;
+    const res = await applyVolumePlan(workId, volume.id, {
+      title: volDraft.title,
+      start_state: volDraft.start_state,
+      core_conflict: volDraft.core_conflict,
+      end_state: volDraft.end_state,
+      main_events: volDraft.main_events,
+      key_characters: volDraft.key_characters,
+      hook: volDraft.hook,
+      target_words: volDraft.target_words,
+    });
+    if (!res.ok) {
+      toast(res.error || '采纳失败', 'error');
+      return;
+    }
+    setForm({
+      title: volDraft.title,
+      start_state: volDraft.start_state,
+      core_conflict: volDraft.core_conflict,
+      end_state: volDraft.end_state,
+      main_events: volDraft.main_events,
+      key_characters: volDraft.key_characters,
+      hook: volDraft.hook,
+      target_words: volDraft.target_words,
+    });
+    setVolDraft(null);
+    setVolOpen(false);
+    toast('卷纲已采纳', 'success');
+    router.refresh();
+  };
+
+  const applyVol = () => {
+    if (!volDraft) return;
+    if (volumeHasContent(volume)) {
+      setVolConfirm(true);
+      return;
+    }
+    void doApplyVol();
+  };
+
+  const openSplit = () => {
+    const free = chapters.filter((c) => !c.has_body && c.status !== 'final');
+    const firstFree = free.length ? Math.min(...free.map((c) => c.idx)) : chapters.length ? Math.max(...chapters.map((c) => c.idx)) + 1 : 1;
+    const count = Math.max(1, Math.min(30, free.length || 10));
+    setSplitStart(firstFree);
+    setSplitCount(count);
+    setSplitTotalWords(chapterWords * count);
+    setSplitDrafts([]);
+    setSplitMeta(null);
+    setSplitPartial('');
+    setSplitOpen(true);
+  };
+
+  const runSplit = async () => {
+    if (splitBusy) return;
+    if (!models.length) {
+      toast('管理员尚未配置可用的文本模型，请先到计费页查看', 'error');
+      return;
+    }
+    setSplitBusy(true);
+    setSplitDrafts([]);
+    setSplitPartial('');
+    const ctrl = new AbortController();
+    splitCtrl.current = ctrl;
+    let seen = '';
+    try {
+      const r = await streamPrep(
+        workId,
+        'chapters',
+        {
+          volumeId: volume.id,
+          requirement: splitReq,
+          startIdx: splitStart,
+          endIdx: splitStart + splitCount - 1,
+          count: splitCount,
+          chapterWords: splitPerChapter,
+          targetWords: splitTotalWords || splitPerChapter * splitCount,
+        },
+        modelId,
+        ctrl.signal,
+        (text) => {
+          seen = text;
+          setSplitPartial(text);
+        }
+      );
+      const list = (r.draft as ChapterDraftItem[]).map((d) => ({ ...d, checked: true }));
+      setSplitDrafts(list);
+      setSplitMeta(r.meta);
+      toast(`已拆出 ${list.length} 章草稿，勾选后采纳${r.meta ? ` · ${r.meta.cost} 积分` : ''}`, 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) {
+        toast(seen ? '已中断，已生成部分保留为草稿' : '已中断本次生成，未产生费用', 'success');
+      } else {
+        toast(e instanceof Error ? e.message : '拆章失败', 'error');
+      }
+    } finally {
+      setSplitBusy(false);
+      splitCtrl.current = null;
+    }
+  };
+
+  const patchSplit = (idx: number, patch: Partial<ChapterDraftItem>) =>
+    setSplitDrafts((prev) => prev.map((d) => (d.idx === idx ? { ...d, ...patch } : d)));
+
+  const doApplySplit = async () => {
+    const picked = splitDrafts.filter((d) => d.checked);
+    if (!picked.length) return toast('请至少勾选一章', 'error');
+    const res = await applyChapterPlans(
+      workId,
+      volume.id,
+      picked.map((d) => ({
+        idx: d.idx,
+        title: d.title,
+        task_card: d.task_card,
+        scenes: d.scenes,
+        word_budget: d.word_budget,
+        cast: d.cast,
+        foreshadow: d.foreshadow,
+        task_type: d.task_type,
+        rhythm: d.rhythm,
+        hook_type: d.hook_type,
+      }))
+    );
+    if (!res.ok) {
+      toast(res.error || '采纳失败', 'error');
+      return;
+    }
+    toast(`已采纳 ${picked.length} 章计划`, 'success');
+    setSplitDrafts([]);
+    setSplitOpen(false);
+    router.refresh();
+  };
+
+  const applySplit = () => {
+    const picked = splitDrafts.filter((d) => d.checked);
+    if (!picked.length) return toast('请至少勾选一章', 'error');
+    const risky = picked.some((d) => {
+      const old = chapters.find((c) => c.idx === d.idx);
+      return !!old && (old.has_body || old.status === 'final' || !!old.task_card || !!old.outline);
+    });
+    if (risky) {
+      setSplitConfirm(true);
+      return;
+    }
+    void doApplySplit();
+  };
+
   return (
-    <div className="overflow-hidden rounded-2xl border border-ink-900/[0.07] bg-white/45">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <button onClick={() => setOpen(!open)} className="flex h-6 w-6 items-center justify-center rounded-md bg-ink-900/[0.05] text-ink-500">
-          <ChevronDown size={13} className={cn('transition', !open && '-rotate-90')} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-[13px] font-medium text-ink-900">{volume.title}</p>
-            <Badge tone="default">第 {volume.idx} 卷</Badge>
-            <span className="text-[9.5px] text-ink-400">{finalCount} / {chapters.length} 章定稿</span>
+    <div id={`volume-${volume.id}`} className="scroll-mt-4 overflow-hidden rounded-2xl border border-ink-900/[0.07] bg-white/45">
+      <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <button onClick={() => setOpen(!open)} className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-ink-900/[0.05] text-ink-500" aria-label={open ? '收起本卷' : '展开本卷'}>
+            <ChevronDown size={13} className={cn('transition', !open && '-rotate-90')} />
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 truncate text-[13px] font-medium text-ink-900" title={volume.title}>{volume.title}</p>
+              <Badge tone="default" className="!shrink-0">第 {volume.idx} 卷</Badge>
+              <span className="num shrink-0 text-[9.5px] text-ink-400">{finalCount} / {chapters.length} 章定稿</span>
+            </div>
+            <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-400" title={volume.core_conflict || ''}>冲突：{volume.core_conflict || '未填写'}</p>
+            {volume.hook && <p className="line-clamp-1 text-[9.5px] text-ink-400" title={volume.hook}>钩子：{volume.hook}</p>}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[9px] text-ink-400">
+              <span className="num">已写 {volumeWords} 字{targetWords ? ` / 目标 ${targetWords} 字` : ''}</span>
+              {targetWords > 0 && (
+                <span className="h-1 w-20 overflow-hidden rounded-full bg-ink-900/[0.07]">
+                  <span
+                    className="block h-full origin-left rounded-full bg-jade-500 transition-transform duration-500 ease-out"
+                    style={{ transform: `scaleX(${Math.min(1, volumeWords / targetWords)})` }}
+                  />
+                </span>
+              )}
+            </div>
           </div>
-          <p className="mt-0.5 line-clamp-1 text-[10px] text-ink-400">冲突：{volume.core_conflict || '未填写'}</p>
         </div>
-        <div className="flex items-center gap-1.5">
-          <button onClick={generate} disabled={pending || !canEdit} className="btn-ghost !px-2.5 !py-1.5 !text-[10.5px]">{pending ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}AI 卷纲</button>
-          <button
-            onClick={() => setSplitOpen(true)}
-            disabled={!canEdit}
-            className="btn-ghost !px-2.5 !py-1.5 !text-[10.5px]"
-          >
+        <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+          <button onClick={openVolumeAI} disabled={!canEdit} className="btn-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1.5 !text-[10.5px]"><Sparkles size={11} />AI 卷纲</button>
+          <button onClick={openSplit} disabled={!canEdit} className="btn-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1.5 !text-[10.5px]">
             <ListTree size={11} /> AI 拆章
           </button>
-          <button onClick={() => setEditOpen(true)} className="btn-ghost !px-2.5 !py-1.5 !text-[10.5px]"><Pencil size={11} /> 编辑</button>
+          <button onClick={() => setEditOpen(true)} className="btn-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1.5 !text-[10.5px]"><Pencil size={11} /> 编辑</button>
           <AddChaptersButton workId={workId} volumeId={volume.id} />
         </div>
       </div>
 
       {open && (
         <div className="border-t border-ink-900/[0.06] bg-white/35 px-4 py-2">
-          {chapters.map((ch) => (
-            <ChapterRow key={ch.id} workId={workId} chapter={ch} canManage={canManage} />
+          {chapters.slice(0, visible).map((ch) => (
+            <ChapterRow key={ch.id} workId={workId} chapter={ch} canManage={canManage} modelId={modelId} />
           ))}
+          {chapters.length > visible && (
+            <button
+              type="button"
+              onClick={() => setVisible((v) => v + PAGE)}
+              className="my-2 w-full rounded-xl border border-dashed border-ink-900/10 py-2 text-[10.5px] text-ink-500 transition hover:border-ink-900/20 hover:bg-white/60 hover:text-ink-800"
+            >
+              展开剩余 {chapters.length - visible} 章
+            </button>
+          )}
           {!chapters.length && <p className="py-5 text-center text-[11px] text-ink-400">本卷还没有章节。</p>}
         </div>
       )}
@@ -637,11 +1349,11 @@ function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }:
         open={editOpen}
         onClose={() => setEditOpen(false)}
         title="编辑卷级大纲"
-        desc="每卷三句话，句句要能判断状态是否真的变了。"
+        desc="每卷三句话，句句要能判断状态是否真的变了。可先保存手写内容，再用 AI 卷纲补全。"
         width="max-w-2xl"
         footer={
           <div className="flex w-full items-center justify-between">
-            <button onClick={generate} disabled={pending} className="btn-secondary !py-2 !text-[12px]"><Wand2 size={12} /> 生成扩写建议</button>
+            <button onClick={openVolumeAI} disabled={!canEdit} className="btn-secondary !py-2 !text-[12px]"><Wand2 size={12} /> AI 生成卷纲</button>
             <div className="flex gap-2">
               <button className="btn-secondary" onClick={() => setEditOpen(false)}>取消</button>
               <button className="btn-primary" onClick={save} disabled={pending}>保存</button>
@@ -655,78 +1367,276 @@ function VolumeBlock({ workId, volume, chapters, mainline, canManage, canEdit }:
             <input className="field" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
           </div>
           {[
-            ['start_state', '本卷起点状态', volume.start_state],
-            ['core_conflict', '本卷核心冲突', volume.core_conflict],
-            ['end_state', '本卷终点状态', volume.end_state],
+            ['start_state', '本卷起点状态', '（可选）'],
+            ['core_conflict', '本卷核心冲突', '（可选）'],
+            ['end_state', '本卷终点状态', '（可选）'],
+            ['main_events', '主要事件', '（可选）按顺序列出本卷必须发生的核心事件'],
+            ['key_characters', '出场人物', '（可选）'],
+            ['hook', '卷末钩子', '（可选）'],
           ].map(([key, label, placeholder]) => (
             <div key={key}>
               <label className="label">{label}</label>
-              <textarea className="field-area min-h-[70px]" value={(form as any)[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={placeholder || '（可选）'} />
+              <textarea className="field-area min-h-[64px]" value={(form as any)[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={placeholder} />
             </div>
           ))}
           <div>
-            <label className="label">给 AI 的扩写要求（可选）</label>
+            <label className="label">本卷目标字数</label>
+            <input type="number" min={0} className="field" value={form.target_words} onChange={(e) => setForm({ ...form, target_words: Number(e.target.value) })} />
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={volOpen}
+        onClose={() => {
+          if (volBusy) volCtrl.current?.abort();
+          setVolOpen(false);
+        }}
+        title={`AI 卷纲 · ${volume.title}`}
+        desc="根据全书主线与已有卷生成结构化卷纲：每卷目标、核心冲突、主要事件、出场人物与卷末钩子。生成只做预览，采纳后才写入。"
+        width="max-w-2xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-ink-400">
+              {volMeta ? `由 ${volMeta.model} 生成 · ${volMeta.cost} 积分` : `目标约 ${wordLabel(form.target_words || chapterWords * Math.max(1, chapters.length || 12))}字`}
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {volBusy ? (
+                <button className="btn-secondary" onClick={() => volCtrl.current?.abort()}>
+                  <Loader2 size={12} className="animate-spin" /> 停止
+                </button>
+              ) : (
+                <button className="btn-secondary" onClick={runVolume}>
+                  <Sparkles size={12} /> {volDraft ? '重新生成' : '生成卷纲草稿'}
+                </button>
+              )}
+              {volDraft && (
+                <button className="btn-primary" onClick={applyVol} disabled={volBusy}>
+                  <Check size={12} /> 采纳到本卷
+                </button>
+              )}
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <AiModelPicker models={models} value={modelId} onChange={onModelChange} label="生成模型" />
+          <div>
+            <label className="label">给 AI 的要求（可选）</label>
             <textarea
-              className="field-area min-h-[60px]"
+              className="field-area min-h-[64px]"
               value={volReq}
               onChange={(e) => setVolReq(e.target.value)}
               placeholder="例如：本卷要让女主第一次主动撒谎；第 8—10 章安排一次围城危机。"
             />
           </div>
+          {volPartial && (
+            <div className="rounded-xl bg-ink-900/[0.03] p-3">
+              <p className="mb-1 text-[9.5px] text-ink-400">已生成部分（中断后保留为草稿）</p>
+              <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap text-[10px] leading-relaxed text-ink-600">{volPartial}</pre>
+            </div>
+          )}
+          {volDraft && (
+            <div className="space-y-3 rounded-xl bg-white/55 p-3 hairline">
+              <div>
+                <label className="label">卷名</label>
+                <input className="field" value={volDraft.title} onChange={(e) => setVolDraft({ ...volDraft, title: e.target.value })} />
+              </div>
+              {[
+                ['start_state', '本卷起点状态'],
+                ['core_conflict', '核心冲突'],
+                ['end_state', '终点状态'],
+                ['main_events', '主要事件'],
+                ['key_characters', '出场人物'],
+                ['hook', '卷末钩子'],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <label className="label">{label}</label>
+                  <textarea
+                    className="field-area min-h-[56px]"
+                    value={(volDraft as any)[key] || ''}
+                    onChange={(e) => setVolDraft({ ...volDraft, [key]: e.target.value } as VolumeDraft)}
+                  />
+                </div>
+              ))}
+              <div>
+                <label className="label">目标字数</label>
+                <input type="number" min={0} className="field" value={volDraft.target_words || 0} onChange={(e) => setVolDraft({ ...volDraft, target_words: Number(e.target.value) })} />
+              </div>
+            </div>
+          )}
+          {!volDraft && !volPartial && (
+            <p className="rounded-xl border border-dashed border-ink-900/10 py-6 text-center text-[11px] text-ink-400">
+              点“生成卷纲草稿”生成预览，不会直接覆盖本卷已有内容。
+            </p>
+          )}
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={volConfirm}
+        onClose={() => setVolConfirm(false)}
+        onConfirm={() => void doApplyVol()}
+        title="覆盖本卷已有卷纲？"
+        desc="本卷已有作者写过的卷纲内容，采纳后会覆盖起点、冲突、终点、主要事件、人物与钩子。"
+        confirmText="确认覆盖"
+      />
 
       <Modal
         open={splitOpen}
-        onClose={() => setSplitOpen(false)}
+        onClose={() => {
+          if (splitBusy) splitCtrl.current?.abort();
+          setSplitOpen(false);
+        }}
         title={`AI 拆章 · ${volume.title}`}
-        desc="只为还没有正文的章节生成任务卡，已写或已定稿的章节不会被覆盖。"
-        width="max-w-xl"
+        desc="按卷纲拆出章节：每章目标、场景、关键事件、字数预算、涉及人物与伏笔。生成只做预览，勾选后才写入；章节正文不会被改动。"
+        width="max-w-3xl"
         footer={
-          <>
-            <button className="btn-secondary" onClick={() => setSplitOpen(false)}>取消</button>
-            <button className="btn-primary" onClick={splitChapters} disabled={splitBusy}>
-              {splitBusy ? <Loader2 size={13} className="animate-spin" /> : <ListTree size={13} />}生成并写入
-            </button>
-          </>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-ink-400">
+              {splitMeta ? `由 ${splitMeta.model} 生成 · ${splitMeta.cost} 积分` : `每章约 ${splitPerChapter} 字`}
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {splitBusy ? (
+                <button className="btn-secondary" onClick={() => splitCtrl.current?.abort()}>
+                  <Loader2 size={12} className="animate-spin" /> 停止
+                </button>
+              ) : (
+                <button className="btn-secondary" onClick={runSplit} disabled={!canEdit}>
+                  <ListTree size={12} /> {splitDrafts.length ? '重新生成' : '生成拆章草稿'}
+                </button>
+              )}
+              {splitDrafts.length > 0 && (
+                <>
+                  <button
+                    className="btn-secondary"
+                    onClick={() => {
+                      setSplitDrafts([]);
+                      setSplitPartial('');
+                    }}
+                  >
+                    丢弃
+                  </button>
+                  <button className="btn-primary" onClick={applySplit} disabled={splitBusy}>
+                    <Check size={12} /> 采纳勾选
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         }
       >
         <div className="space-y-3">
+          <AiModelPicker models={models} value={modelId} onChange={onModelChange} label="生成模型" />
           <div className="rounded-xl bg-ink-900/[0.03] px-3 py-2.5 text-[10px] leading-relaxed text-ink-500">
             本卷共 {chapters.length} 章，其中 {chapters.filter((c) => c.status !== 'final' && !c.has_body).length} 章可生成任务卡。
             起点：{volume.start_state || '—'}｜冲突：{volume.core_conflict || '—'}｜终点：{volume.end_state || '—'}
+            {volume.main_events ? `｜主要事件：${volume.main_events}` : ''}
+            {volume.hook ? `｜钩子：${volume.hook}` : ''}
           </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="label">起始章</label>
+              <input type="number" min={1} className="field" value={splitStart} onChange={(e) => setSplitStart(Math.max(1, Number(e.target.value) || 1))} />
+            </div>
+            <div>
+              <label className="label">拆几章</label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                className="field"
+                value={splitCount}
+                onChange={(e) => {
+                  const n = Math.max(1, Math.min(30, Number(e.target.value) || 1));
+                  setSplitCount(n);
+                  setSplitTotalWords(chapterWords * n);
+                }}
+              />
+            </div>
+            <div>
+              <label className="label">本段总字数</label>
+              <input type="number" min={0} className="field" value={splitTotalWords} onChange={(e) => setSplitTotalWords(Math.max(0, Number(e.target.value) || 0))} />
+            </div>
+          </div>
+          <p className="text-[9.5px] text-ink-400">
+            第 {splitStart}—{splitStart + splitCount - 1} 章，按字数自动分配每章约 {splitPerChapter} 字。
+          </p>
           <div>
             <label className="label">给 AI 的要求（可选）</label>
             <textarea
-              className="field-area min-h-[100px]"
+              className="field-area min-h-[72px]"
               value={splitReq}
               onChange={(e) => setSplitReq(e.target.value)}
-              placeholder="例如：这一卷节奏要慢一点，前三章做日常铺垫；第 12 章必须出现一次反转；卷末不要让主角赢。"
+              placeholder="例如：前三章做日常铺垫；第 12 章必须出现一次反转；卷末不要让主角赢。"
             />
           </div>
+          {splitPartial && (
+            <div className="rounded-xl bg-ink-900/[0.03] p-3">
+              <p className="mb-1 text-[9.5px] text-ink-400">已生成部分（中断后保留为草稿）</p>
+              <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap text-[10px] leading-relaxed text-ink-600">{splitPartial}</pre>
+            </div>
+          )}
+          {splitDrafts.length > 0 ? (
+            <div className="space-y-2">
+              {splitDrafts.map((d) => (
+                <div key={d.idx} className="rounded-xl bg-white/55 px-3 py-2.5 hairline">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-2 text-[11px] text-ink-500">
+                      <input
+                        type="checkbox"
+                        className="accent-ink-900"
+                        checked={d.checked}
+                        onChange={(e) => setSplitDrafts((prev) => prev.map((x) => (x.idx === d.idx ? { ...x, checked: e.target.checked } : x)))}
+                      />
+                      第 {d.idx} 章
+                    </label>
+                    <input className="field !max-w-[260px] !py-1 !text-[11px]" value={d.title} onChange={(e) => patchSplit(d.idx, { title: e.target.value })} />
+                    <Badge tone="default">{d.task_type} · {d.rhythm}</Badge>
+                  </div>
+                  <div className="mt-2">
+                    <label className="label">任务卡</label>
+                    <textarea className="field-area min-h-[48px]" value={d.task_card} onChange={(e) => patchSplit(d.idx, { task_card: e.target.value })} />
+                  </div>
+                  <div className="mt-1.5 grid gap-2 sm:grid-cols-3">
+                    <div>
+                      <label className="label">字数预算</label>
+                      <input type="number" min={0} className="field !py-1 !text-[11px]" value={d.word_budget} onChange={(e) => patchSplit(d.idx, { word_budget: Number(e.target.value) || 0 })} />
+                    </div>
+                    <div>
+                      <label className="label">涉及人物</label>
+                      <input className="field !py-1 !text-[11px]" value={d.cast} onChange={(e) => patchSplit(d.idx, { cast: e.target.value })} />
+                    </div>
+                    <div>
+                      <label className="label">伏笔</label>
+                      <input className="field !py-1 !text-[11px]" value={d.foreshadow} onChange={(e) => patchSplit(d.idx, { foreshadow: e.target.value })} />
+                    </div>
+                  </div>
+                  <div className="mt-1.5">
+                    <label className="label">场景</label>
+                    <textarea className="field-area min-h-[52px]" value={d.scenes} onChange={(e) => patchSplit(d.idx, { scenes: e.target.value })} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            !splitPartial && (
+              <p className="rounded-xl border border-dashed border-ink-900/10 py-6 text-center text-[11px] text-ink-400">
+                设置区间与章数后点“生成拆章草稿”。已有正文与定稿章节不会被改动。
+              </p>
+            )
+          )}
         </div>
       </Modal>
 
-      <Modal
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        title="卷级大纲建议"
-        desc="AI 只是素材。把建议里的有效部分手工写进三句话，不要整段替换作者判断。"
-        width="max-w-2xl"
-        footer={<button className="btn-primary" onClick={() => setAiOpen(false)}>知道了</button>}
-      >
-        <pre className="whitespace-pre-wrap rounded-xl bg-ink-900/[0.03] p-4 text-[11.5px] leading-relaxed text-ink-700">{aiContent}</pre>
-        <button
-          onClick={() => {
-            navigator.clipboard?.writeText(aiContent);
-            toast('已复制到剪贴板', 'success');
-          }}
-          className="btn-secondary mt-3 !py-2 !text-[11px]"
-        >
-          复制全文
-        </button>
-      </Modal>
+      <ConfirmDialog
+        open={splitConfirm}
+        onClose={() => setSplitConfirm(false)}
+        onConfirm={() => void doApplySplit()}
+        title="覆盖已有章节计划？"
+        desc="勾选的章节里已有任务卡、细纲或正文，采纳后会覆盖计划字段（正文不会被删除）。"
+        confirmText="确认覆盖"
+      />
     </div>
   );
 }
@@ -747,14 +1657,14 @@ function AddChaptersButton({ workId, volumeId }: { workId: number; volumeId: num
         })
       }
       disabled={pending}
-      className="btn-ghost !px-2.5 !py-1.5 !text-[10.5px]"
+      className="btn-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1.5 !text-[10.5px]"
     >
       {pending ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />} 添加章节
     </button>
   );
 }
 
-function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: ChapterMeta; canManage: boolean }) {
+function ChapterRow({ workId, chapter, canManage, modelId }: { workId: number; chapter: ChapterMeta; canManage: boolean; modelId: number | null }) {
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
   const [aiPending, startAi] = useTransition();
@@ -763,24 +1673,6 @@ function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: C
   const [taskBusy, setTaskBusy] = useState(false);
   const { toast } = useToast();
   const router = useRouter();
-
-  const save = () =>
-    start(async () => {
-      const res = await saveChapterMeta(chapter.id, {
-        title: chapter.title,
-        task_card: chapter.task_card,
-        task_type: chapter.task_type,
-        rhythm: chapter.rhythm,
-        hook_type: chapter.hook_type,
-        hook_due_idx: chapter.hook_due_idx ?? chapter.idx + 2,
-        outline: chapter.outline,
-      });
-      if (res.ok) {
-        toast('任务卡已保存', 'success');
-        setOpen(false);
-        router.refresh();
-      } else toast(res.error || '保存失败', 'error');
-    });
 
   const [local, setLocal] = useState({
     title: chapter.title,
@@ -796,7 +1688,7 @@ function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: C
     if (taskBusy) return;
     setTaskBusy(true);
     try {
-      const res: any = await aiChapterTaskAction(chapter.id, taskReq);
+      const res: any = await aiChapterTaskAction(chapter.id, taskReq, modelId);
       if (!res.ok) {
         toast(res.error || '生成失败', 'error');
         return;
@@ -834,27 +1726,49 @@ function ChapterRow({ workId, chapter, canManage }: { workId: number; chapter: C
       } else toast(res.error || '保存失败', 'error');
     });
 
+  const budget = chapter.word_budget || 0;
+  const written = chapter.word_count || 0;
+  const thin = written > 0 && budget > 0 && written < budget * 0.6;
+  const over = written > 0 && budget > 0 && written > budget * 1.15;
+
   return (
     <>
-      <div className="group flex flex-wrap items-center gap-2 border-b border-ink-900/[0.05] py-2.5 last:border-0">
-        <span className="num w-6 shrink-0 text-[9.5px] text-ink-300">{chapter.idx}</span>
-        <div className="min-w-0 flex-1">
+      <div className="group grid grid-cols-[26px_minmax(0,1fr)] items-start gap-x-2 gap-y-1.5 border-b border-ink-900/[0.05] py-2.5 last:border-0 sm:grid-cols-[26px_minmax(0,1fr)_auto]">
+        <span className="num mt-0.5 text-[9.5px] text-ink-300">{chapter.idx}</span>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <p className="text-[11.5px] font-medium text-ink-800">{chapter.title}</p>
-            <span className={cn('rounded px-1.5 py-0.5 text-[8.5px]', chapter.task_type === '推进' ? 'bg-jade-50 text-jade-700' : chapter.task_type === '揭示' ? 'bg-ink-900/[0.05] text-ink-600' : 'bg-seal-50 text-seal-600')}>
-              {chapter.task_type}
-            </span>
+            <p className="min-w-0 truncate text-[11.5px] font-medium text-ink-800" title={chapter.title}>{chapterName(chapter.title)}</p>
+            {chapter.task_type && (
+              <span className={cn('rounded px-1.5 py-0.5 text-[8.5px]', chapter.task_type === '推进' ? 'bg-jade-50 text-jade-700' : chapter.task_type === '揭示' ? 'bg-ink-900/[0.05] text-ink-600' : 'bg-seal-50 text-seal-600')}>
+                {chapter.task_type}
+              </span>
+            )}
             <span className="flex items-center gap-1 text-[8.5px] text-ink-400"><span className={cn('h-1.5 w-1.5 rounded-full', rhythmDot[chapter.rhythm])} />{chapter.rhythm}</span>
             <span className="text-[8.5px] text-ink-400">{chapter.hook_type || '无'}钩</span>
             {chapter.hook_status === 'resolved' && <span className="text-[8.5px] text-jade-600">已回收</span>}
           </div>
-          <p className="mt-0.5 line-clamp-1 text-[9.5px] text-ink-400">{chapter.task_card || '任务卡为空'}</p>
+          <p className="mt-0.5 line-clamp-1 text-[9.5px] text-ink-400" title={chapter.task_card || ''}>{chapter.task_card || '任务卡为空'}</p>
         </div>
-        <div className="flex items-center gap-1.5">
-          {chapter.word_count > 0 && <span className="num text-[9px] text-ink-400">{chapter.word_count} 字</span>}
-          {chapter.status === 'final' && <Badge tone="green" className="!px-2 !py-0.5 !text-[8.5px]">已定稿</Badge>}
-          <button onClick={() => setOpen(true)} className="btn-ghost !px-2 !py-1 !text-[9.5px]">任务卡</button>
-          <Link href={`/app/works/${workId}/chapters/${chapter.id}`} className="btn-ghost !px-2 !py-1 !text-[9.5px]">写正文 <ArrowRight size={9} /></Link>
+        <div className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 sm:col-span-1 sm:justify-end">
+          <span className="num shrink-0 text-[9px] text-ink-500" title={`目标 ${budget || '未设'} 字`}>
+            已写 {written}{budget ? ` / ${budget}` : ''} 字
+          </span>
+          {budget > 0 && (
+            <span className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-ink-900/[0.07]" aria-hidden>
+              <span className={cn('block h-full origin-left rounded-full transition-transform duration-500 ease-out', over ? 'bg-[#c9a14a]' : thin ? 'bg-ink-300' : 'bg-jade-500')} style={{ transform: `scaleX(${Math.min(1, written / budget)})` }} />
+            </span>
+          )}
+          {thin && <Badge tone="amber" className="!shrink-0 !px-1.5 !py-0 !text-[8px]">偏薄</Badge>}
+          {over && <Badge tone="default" className="!shrink-0 !px-1.5 !py-0 !text-[8px]">超预算</Badge>}
+          {chapter.status === 'final' ? (
+            <Badge tone="green" className="!shrink-0 !px-2 !py-0.5 !text-[8.5px]">已定稿</Badge>
+          ) : chapter.has_body ? (
+            <span className="shrink-0 text-[8.5px] text-ink-400">初稿</span>
+          ) : (
+            <span className="shrink-0 text-[8.5px] text-ink-300">未写</span>
+          )}
+          <button onClick={() => setOpen(true)} className="btn-ghost shrink-0 whitespace-nowrap !px-2 !py-1 !text-[9.5px]">任务卡</button>
+          <Link href={`/app/works/${workId}/chapters/${chapter.id}`} className="btn-ghost shrink-0 whitespace-nowrap !px-2 !py-1 !text-[9.5px]">写正文 <ArrowRight size={9} /></Link>
         </div>
       </div>
 

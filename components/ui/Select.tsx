@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export interface SelectOption {
@@ -11,6 +11,8 @@ export interface SelectOption {
   /** 次要说明，显示在选项右侧（例如"仅会员"、"已停用"） */
   hint?: string;
   disabled?: boolean;
+  /** 分组标题：相邻同组选项上方显示组名 */
+  group?: string;
 }
 
 interface SelectProps {
@@ -21,22 +23,46 @@ interface SelectProps {
   disabled?: boolean;
   /** 透传给触发按钮，用来控制宽度/字号，例如 "!w-auto !py-1.5 !text-[11px]" */
   className?: string;
-  /** 面板最小宽度（默认与触发器同宽） */
+  /** 面板最小宽度（默认 180px） */
   menuWidth?: number;
+  /** 面板最大宽度（默认 420px） */
+  menuMaxWidth?: number;
   ariaLabel?: string;
-  /** field：标准表单样式；ghost：无边框，用于胶囊/工具栏里的内联选择 */
+  /** field：标准表单样式；ghost：胶囊内联样式 */
   variant?: 'field' | 'ghost';
+  /** 搜索框：true 强制、false 禁用、数字表示达到该数量时自动出现（默认 12） */
+  searchable?: boolean | number;
+  /** 移动端是否改为底部面板（默认 true） */
+  mobileSheet?: boolean;
+}
+
+const ITEM_H = 36;
+const MAX_VISIBLE = 80;
+
+function isNarrowScreen() {
+  return typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches;
+}
+
+/** 当前焦点元素的下一个/上一个可聚焦元素，用于 Tab 关闭后继续前进 */
+function focusSibling(from: HTMLElement, dir: 1 | -1) {
+  const nodes = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null);
+  const i = nodes.indexOf(from);
+  const next = nodes[i + dir];
+  next?.focus();
 }
 
 /**
- * 自建下拉。
+ * 全站唯一下拉组件。
  *
- * 为什么不用原生 <select>：展开后的选项面板由浏览器绘制，CSS 完全管不到，
- * 在自定义主题里必然是系统默认样式，这也是"下拉栏没做美化"的真实原因。
- * 换掉原生箭头只是遮住了触发器，展开那一层仍然违和。
+ * 不用原生 <select>：展开面板由浏览器绘制，CSS 管不到，在自定义主题里必然违和。
+ * 面板用 createPortal + position: fixed，避免被卡片 overflow-hidden / transform 裁剪。
  *
- * 面板用 createPortal 挂到 body + position: fixed：
- * 页面里大量卡片带 overflow-hidden / transform，普通绝对定位会被裁掉或错位。
+ * 键盘：Space/Enter/↑ 打开；↑↓ 移动；Home/End 首尾；字母跳转；Esc 关闭；Tab 关闭并前进。
+ * 焦点与选中分离：高亮（键盘/悬停）用深色底，选中用浅色底 + 勾选。
  */
 export function Select({
   value,
@@ -45,103 +71,202 @@ export function Select({
   placeholder = '请选择',
   disabled = false,
   className,
-  menuWidth,
+  menuWidth = 180,
+  menuMaxWidth = 420,
   ariaLabel,
   variant = 'field',
+  searchable = 12,
+  mobileSheet = true,
 }: SelectProps) {
-  const [open, setOpen] = useState(false);
+  const listId = useId();
   const [mounted, setMounted] = useState(false);
-  const [pos, setPos] = useState({ top: 0, left: 0, width: 0 });
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
+  const [pos, setPos] = useState({ top: 0, left: 0, width: 0, maxHeight: 320, sheet: false });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const typeahead = useRef({ buf: '', at: 0 });
 
   useEffect(() => setMounted(true), []);
 
   const current = options.find((o) => o.value === value);
-  const selectedIndex = options.findIndex((o) => o.value === value && !o.disabled);
+  const withSearch = typeof searchable === 'number' ? options.length >= searchable : searchable;
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) => `${o.label} ${o.hint ?? ''} ${o.group ?? ''}`.toLowerCase().includes(q));
+  }, [options, query]);
+
+  const firstEnabled = rows.findIndex((o) => !o.disabled);
 
   const place = useCallback(() => {
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const width = menuWidth ?? Math.max(r.width, 160);
-    // 空间不够就往上弹，避免面板被视口底部截断
-    const menuHeight = Math.min(options.length * 38 + 10, 280);
-    const below = window.innerHeight - r.bottom;
-    const top = below < menuHeight && r.top > menuHeight ? r.top - menuHeight - 6 : r.bottom + 6;
-    setPos({ top, left: Math.min(r.left, window.innerWidth - width - 12), width });
-  }, [menuWidth, options.length]);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    if (mobileSheet && isNarrowScreen()) {
+      setPos({ top: 0, left: 0, width: vw, maxHeight: Math.min(vh * 0.7, 520), sheet: true });
+      return;
+    }
+
+    const width = Math.min(menuMaxWidth, Math.max(r.width, menuWidth), vw - 24);
+    const left = Math.min(Math.max(12, r.left), vw - width - 12);
+    const est = Math.min(320, rows.length * ITEM_H + (withSearch ? 46 : 0) + 14);
+    const below = vh - r.bottom - 12;
+    const above = r.top - 12;
+    const placeAbove = below < est && above > below;
+    const maxHeight = Math.max(120, Math.min(320, placeAbove ? above : below));
+    const top = placeAbove ? Math.max(12, r.top - Math.min(est, maxHeight) - 6) : r.bottom + 6;
+    setPos({ top, left, width, maxHeight, sheet: false });
+  }, [menuMaxWidth, menuWidth, rows.length, withSearch, mobileSheet]);
+
+  const close = useCallback((refocus = true) => {
+    setOpen(false);
+    setQuery('');
+    if (refocus) requestAnimationFrame(() => triggerRef.current?.focus());
+  }, []);
 
   const openMenu = () => {
     if (disabled) return;
+    setQuery('');
+    const idx = options.findIndex((o) => o.value === value && !o.disabled);
+    setActiveIndex(idx >= 0 ? idx : options.findIndex((o) => !o.disabled));
     place();
-    setActiveIndex(selectedIndex);
     setOpen(true);
   };
-
-  // 打开时锁定位置来源，避免父级滚动后错位；滚动与窗口变化直接收起
-  useEffect(() => {
-    if (!open) return;
-    const onScroll = () => setOpen(false);
-    const onResize = () => place();
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onResize);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onResize);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [open, place]);
-
-  // 面板挂载后再校正一次，防止首帧尺寸为 0 导致位置跳动
-  useLayoutEffect(() => {
-    if (open) place();
-  }, [open, place]);
 
   const pick = (opt: SelectOption) => {
     if (opt.disabled) return;
     onChange(opt.value);
-    setOpen(false);
+    close(true);
+  };
+
+  // 打开后校正位置、把选中项滚入可视区；可搜索时焦点进入搜索框
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+    menuRef.current?.querySelector<HTMLElement>(`[data-idx="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [open, place, activeIndex]);
+
+  useEffect(() => {
+    if (open && withSearch) searchRef.current?.focus();
+  }, [open, withSearch]);
+
+  // 打开期间在 body 上留标记：Modal 的 Esc/Tab 处理器据此让位，避免弹窗抢走下拉的按键
+  useEffect(() => {
+    if (!open) return;
+    document.body.dataset.selectOpen = '1';
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      close(true);
+    };
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      delete document.body.dataset.selectOpen;
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [open, close]);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveIndex((i) => (rows[i] && !rows[i].disabled ? i : Math.max(0, rows.findIndex((o) => !o.disabled))));
+  }, [query, open, rows]);
+
+  useEffect(() => {
+    if (!open) return;
+    // 页面滚动时重新定位而不是收起；面板内部滚动不受影响
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
+      place();
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      close(false);
+    };
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', place);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', place);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [open, place, close]);
+
+  const move = (dir: 1 | -1) => {
+    if (!rows.length) return;
+    let next = activeIndex;
+    for (let i = 0; i < rows.length; i++) {
+      next = (next + dir + rows.length) % rows.length;
+      if (!rows[next].disabled) break;
+    }
+    setActiveIndex(next);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (disabled) return;
     if (!open) {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         openMenu();
       }
       return;
     }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      setOpen(false);
-      return;
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const dir = e.key === 'ArrowDown' ? 1 : -1;
-      let next = activeIndex;
-      for (let i = 0; i < options.length; i++) {
-        next = (next + dir + options.length) % options.length;
-        if (!options[next].disabled) break;
+    switch (e.key) {
+      case 'Escape':
+        e.preventDefault();
+        close(true);
+        return;
+      case 'Tab': {
+        // 关闭后把焦点交还给触发器的下一个/上一个元素，Tab 顺序不中断
+        e.preventDefault();
+        const from = triggerRef.current;
+        close(false);
+        requestAnimationFrame(() => from && focusSibling(from, e.shiftKey ? -1 : 1));
+        return;
       }
-      setActiveIndex(next);
-      return;
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const opt = options[activeIndex];
-      if (opt) pick(opt);
+      case 'ArrowDown':
+        e.preventDefault();
+        move(1);
+        return;
+      case 'ArrowUp':
+        e.preventDefault();
+        move(-1);
+        return;
+      case 'Home':
+        e.preventDefault();
+        setActiveIndex(Math.max(0, firstEnabled));
+        return;
+      case 'End': {
+        e.preventDefault();
+        const reversed = [...rows].reverse().findIndex((o) => !o.disabled);
+        setActiveIndex(reversed < 0 ? rows.length - 1 : rows.length - 1 - reversed);
+        return;
+      }
+      case 'Enter':
+        e.preventDefault();
+        if (rows[activeIndex]) pick(rows[activeIndex]);
+        return;
+      default:
+        if (!withSearch && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const now = Date.now();
+          const buf = now - typeahead.current.at > 600 ? e.key : typeahead.current.buf + e.key;
+          typeahead.current = { buf, at: now };
+          const lower = buf.toLowerCase();
+          const idx = rows.findIndex((o) => !o.disabled && o.label.toLowerCase().startsWith(lower));
+          if (idx >= 0) setActiveIndex(idx);
+        }
     }
   };
+
+  const activeId = rows[activeIndex] ? `${listId}-${activeIndex}` : undefined;
 
   return (
     <>
@@ -149,16 +274,21 @@ export function Select({
         ref={triggerRef}
         type="button"
         disabled={disabled}
+        role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open ? activeId : undefined}
         aria-label={ariaLabel}
-        onClick={() => (open ? setOpen(false) : openMenu())}
+        title={current ? current.label : undefined}
+        onClick={() => (open ? close(false) : openMenu())}
         onKeyDown={onKeyDown}
         className={cn(
           'group flex w-full items-center justify-between gap-2 text-left text-ink-900 outline-none transition',
+          'max-sm:min-h-[40px]',
           variant === 'field'
-            ? 'rounded-xl border border-ink-900/10 bg-white/70 px-3.5 py-2.5 text-[13.5px] hover:border-ink-900/20 hover:bg-white focus-visible:border-ink-900/25 focus-visible:bg-white focus-visible:ring-4 focus-visible:ring-ink-900/[0.04]'
-            : 'rounded-md px-1 py-0.5 text-[10.5px] hover:bg-ink-900/[0.05]',
+            ? 'min-h-[40px] rounded-xl border border-ink-900/10 bg-white/70 px-3.5 py-2 text-[13.5px] hover:border-ink-900/20 hover:bg-white focus-visible:border-ink-900/25 focus-visible:bg-white focus-visible:ring-4 focus-visible:ring-ink-900/[0.04]'
+            : 'min-h-7 rounded-full px-2.5 py-1 text-[10.5px] hover:bg-ink-900/[0.05]',
           disabled && 'cursor-not-allowed opacity-50',
           className
         )}
@@ -175,46 +305,175 @@ export function Select({
       {mounted &&
         open &&
         createPortal(
-          <div
-            ref={menuRef}
-            role="listbox"
-            style={{ top: pos.top, left: pos.left, width: pos.width }}
-            className="fixed z-[100] max-h-[280px] overflow-y-auto rounded-xl border border-ink-900/10 bg-white/95 p-1 shadow-lift backdrop-blur-xl animate-popIn"
-          >
-            {options.map((opt, i) => {
-              const on = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={on}
-                  disabled={opt.disabled}
-                  onMouseEnter={() => setActiveIndex(i)}
-                  onClick={() => pick(opt)}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition',
-                    opt.disabled
-                      ? 'cursor-not-allowed text-ink-300'
-                      : on
-                        ? 'bg-ink-900 text-white'
-                        : i === activeIndex
-                          ? 'bg-ink-900/[0.06] text-ink-900'
-                          : 'text-ink-600'
-                  )}
-                >
-                  <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                  {opt.hint && (
-                    <span className={cn('shrink-0 text-[9.5px]', on ? 'text-white/60' : 'text-ink-400')}>{opt.hint}</span>
-                  )}
-                  {on && <Check size={12} className="shrink-0" />}
-                </button>
-              );
-            })}
-            {!options.length && <p className="px-2.5 py-3 text-center text-[11px] text-ink-400">没有可选项</p>}
-          </div>,
+          pos.sheet ? (
+            <div className="fixed inset-0 z-[100]">
+              <div
+                className="absolute inset-0 animate-fadeIn bg-ink-900/25 backdrop-blur-sm"
+                onClick={() => close(false)}
+                aria-hidden
+              />
+              <div
+                ref={menuRef}
+                className="glass-strong animate-sheetIn absolute inset-x-0 bottom-0 flex max-h-[80dvh] flex-col overflow-hidden rounded-t-[1.4rem] pb-[env(safe-area-inset-bottom)]"
+              >
+                <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-ink-900/15" aria-hidden />
+                <SelectBody
+                  listId={listId}
+                  ariaLabel={ariaLabel}
+                  rows={rows}
+                  query={query}
+                  setQuery={setQuery}
+                  withSearch={withSearch}
+                  searchRef={searchRef}
+                  onKeyDown={onKeyDown}
+                  activeIndex={activeIndex}
+                  setActiveIndex={setActiveIndex}
+                  value={value}
+                  pick={pick}
+                  sheet
+                />
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={menuRef}
+              style={{ top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}
+              className="fixed z-[100] flex flex-col overflow-hidden rounded-xl border border-ink-900/10 bg-white/95 shadow-lift backdrop-blur-xl animate-menuIn"
+            >
+              <SelectBody
+                listId={listId}
+                ariaLabel={ariaLabel}
+                rows={rows}
+                query={query}
+                setQuery={setQuery}
+                withSearch={withSearch}
+                searchRef={searchRef}
+                onKeyDown={onKeyDown}
+                activeIndex={activeIndex}
+                setActiveIndex={setActiveIndex}
+                value={value}
+                pick={pick}
+              />
+            </div>
+          ),
           document.body
         )}
     </>
+  );
+}
+
+function SelectBody({
+  listId,
+  ariaLabel,
+  rows,
+  query,
+  setQuery,
+  withSearch,
+  searchRef,
+  onKeyDown,
+  activeIndex,
+  setActiveIndex,
+  value,
+  pick,
+  sheet = false,
+}: {
+  listId: string;
+  ariaLabel?: string;
+  rows: SelectOption[];
+  query: string;
+  setQuery: (v: string) => void;
+  withSearch: boolean;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+  onKeyDown: (e: React.KeyboardEvent) => void;
+  activeIndex: number;
+  setActiveIndex: (i: number) => void;
+  value: string;
+  pick: (o: SelectOption) => void;
+  sheet?: boolean;
+}) {
+  let lastGroup: string | undefined;
+  // 有搜索框时先只渲染前 80 项，避免一次铺满长列表；无搜索时必须全部渲染，否则选项会不可达
+  const visibleRows = withSearch ? rows.slice(0, MAX_VISIBLE) : rows;
+  return (
+    <div className={cn('flex min-h-0 flex-1 flex-col', sheet ? 'px-1.5 pb-1.5' : 'p-1.5')}>
+      {withSearch && (
+        <div className="relative mb-1 shrink-0">
+          <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onKeyDown}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={rows[activeIndex] ? `${listId}-${activeIndex}` : undefined}
+            aria-label={ariaLabel ? `${ariaLabel}，搜索` : '搜索选项'}
+            placeholder="搜索选项…"
+            className="h-9 w-full rounded-lg border border-ink-900/10 bg-white/80 pl-7 pr-2 text-[12px] text-ink-900 outline-none placeholder:text-ink-400 focus:border-ink-900/20"
+          />
+        </div>
+      )}
+      <div
+        id={listId}
+        role="listbox"
+        aria-label={ariaLabel}
+        aria-activedescendant={rows[activeIndex] ? `${listId}-${activeIndex}` : undefined}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+        {visibleRows.map((opt, i) => {
+          const on = opt.value === value;
+          const active = i === activeIndex;
+          const header = opt.group && opt.group !== lastGroup ? opt.group : undefined;
+          lastGroup = opt.group;
+          return (
+            <div key={opt.value}>
+              {header && (
+                <div className="px-2.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wider text-ink-400">
+                  {header}
+                </div>
+              )}
+              <button
+                type="button"
+                id={`${listId}-${i}`}
+                data-idx={i}
+                role="option"
+                tabIndex={-1}
+                aria-selected={on}
+                disabled={opt.disabled}
+                title={opt.label}
+                onMouseEnter={() => setActiveIndex(i)}
+                onClick={() => pick(opt)}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition',
+                  'min-h-[40px] sm:min-h-[34px]',
+                  opt.disabled
+                    ? 'cursor-not-allowed text-ink-300'
+                    : active
+                      ? 'bg-ink-900 text-white'
+                      : on
+                        ? 'bg-ink-900/[0.06] font-medium text-ink-900'
+                        : 'text-ink-600 hover:bg-ink-900/[0.04]'
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                {opt.hint && (
+                  <span className={cn('shrink-0 text-[9.5px]', active ? 'text-white/60' : 'text-ink-400')}>{opt.hint}</span>
+                )}
+                {on && <Check size={12} className="shrink-0" />}
+              </button>
+            </div>
+          );
+        })}
+        {withSearch && rows.length > MAX_VISIBLE && (
+          <p className="px-2.5 py-2 text-center text-[10px] text-ink-400">共 {rows.length} 项，输入关键词继续筛选</p>
+        )}
+        {!rows.length && (
+          <p className="px-2.5 py-4 text-center text-[11px] text-ink-400">
+            {query ? '没有匹配的选项，换个关键词试试' : '没有可选项'}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }

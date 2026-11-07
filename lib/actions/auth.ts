@@ -8,6 +8,10 @@ import { hashPassword, verifyPassword } from '../crypto';
 export async function loginAction(email: string, password: string) {
   const db = getDb();
   const user = db.prepare(`SELECT * FROM users WHERE email = ?`).get(email.trim().toLowerCase()) as any;
+  // 双保险：即使数据库迁移失败，也拒绝默认管理员口令
+  if (user?.role === 'admin' && password === 'admin1234') {
+    return { ok: false, error: '默认管理员口令已停用，请使用环境变量配置的初始口令或在日志中查看随机口令' };
+  }
   if (!user || !verifyPassword(password, user.password_hash)) {
     return { ok: false, error: '邮箱或密码不正确' };
   }

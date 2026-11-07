@@ -1,9 +1,11 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
+import { PillNav } from '@/components/ui/PillNav';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,6 +29,8 @@ import {
   AlertTriangle,
   FileText,
   Gauge,
+  GitBranch,
+  Scissors,
   Maximize2,
   Minimize2,
   Eraser,
@@ -79,7 +83,21 @@ interface EditorProps {
   blocks: Record<string, string>;
   prompt: string;
   templateVersion: number;
-  stats: { files: number; tokens: number; characters: number; rules: number; foreshadowings: number; summaries: number; omitted: string[] };
+  stats: {
+    files: number;
+    tokens: number;
+    characters: number;
+    rules: number;
+    foreshadowings: number;
+    summaries: number;
+    omitted: string[];
+    budget?: {
+      sections: { key: string; label: string; chars: number; budget: number; trimmed: boolean }[];
+      totalChars: number;
+      totalTokens: number;
+      overBudget: boolean;
+    };
+  };
   summary: null | {
     id: number;
     core_event: string;
@@ -105,6 +123,11 @@ interface EditorProps {
 }
 
 type PanelTab = 'context' | 'prompt' | 'summary' | 'check' | 'versions' | 'comments';
+
+/** 标题里自带「第N章」时，错误条里不要再拼一遍 */
+function chapterNameForEditor(title: string) {
+  return title.replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || title;
+}
 
 interface SummaryState {
   core_event: string;
@@ -146,7 +169,12 @@ export default function ChapterEditor(props: EditorProps) {
   const [streamText, setStreamText] = useState('');
   const [statusText, setStatusText] = useState('');
   const [genMeta, setGenMeta] = useState<any>(null);
+  // 生成失败后保留错误与错误码，方便在正文上方给出「去充值 / 切换模型 / 重试」入口
+  const [genError, setGenError] = useState<{ message: string; code?: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [savedAt, setSavedAt] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [summaryState, setSummaryState] = useState<SummaryState>(initSummary(props.summary, chapter));
   const [summaryConfirmed, setSummaryConfirmed] = useState(!!props.summary?.confirmed);
   const [checks, setChecks] = useState<any[] | null>(null);
@@ -184,14 +212,14 @@ export default function ChapterEditor(props: EditorProps) {
   const searchParams = useSearchParams();
   const dirtyRef = useRef(false);
   const contentRef = useRef(content);
+  // 自动保存失败只提示一次，避免每 25 秒重复弹窗
+  const saveErrorRef = useRef('');
   const streamingRef = useRef(false);
   const generatingRef = useRef(false);
   // 流式中断：用户点停止或离开页面时中止请求，服务端据此退回本次积分
   const abortRef = useRef<AbortController | null>(null);
   // 本次生成使用的技能包：默认沿用作品挂载的，页面上可临时增减（不改作品设置）
   const [selectedSkills, setSelectedSkills] = useState<string[]>(mountedSkills);
-  const toggleSkill = (key: string) =>
-    setSelectedSkills((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
   // 阅读排版偏好保存在本机，换章/刷新后保持
   useEffect(() => {
@@ -231,17 +259,24 @@ export default function ChapterEditor(props: EditorProps) {
     return Math.round((tasks.write.points * discount) * 10) / 10;
   }, [tasks.write, discount]);
   const limit = PLAN_INFO[user.plan as keyof typeof PLAN_INFO]?.chapterLimit ?? 150;
-  const words = countWords(content);
-  const selectedWords = countWords(content.slice(selection.start, selection.end));
+  // 输入优先：字数、分段等派生信息延后一帧算，避免每个按键都做全文扫描
+  const deferredContent = useDeferredValue(content);
+  const words = countWords(deferredContent);
+  const selectedWords = selection.end > selection.start ? countWords(deferredContent.slice(selection.start, selection.end)) : 0;
   // 流式期间：还没收到第一个字时继续显示旧正文，收到后再逐字替换。
   // 否则点下生成的一瞬间正文会整块变空，用户会以为内容丢了。
   const displayContent = streaming ? streamText || content : content;
   const isFinal = chapter.status === 'final';
   const aiBusy = aiPending || streaming;
-  const contentBlocks = useMemo(() => content.split(/\n{2,}/), [content]);
-  const topComments = comments.filter((c) => !c.parent_id);
-  const openCommentCount = topComments.filter((c) => !c.resolved).length;
-  const repliesFor = (id: number) => comments.filter((c) => c.parent_id === id);
+  const contentBlocks = useMemo(() => deferredContent.split(/\n{2,}/), [deferredContent]);
+  const { topComments, openCommentCount, repliesFor } = useMemo(() => {
+    const tops = comments.filter((c) => !c.parent_id);
+    return {
+      topComments: tops,
+      openCommentCount: tops.filter((c) => !c.resolved).length,
+      repliesFor: (id: number) => comments.filter((c) => c.parent_id === id),
+    };
+  }, [comments]);
   const aiPill =
     'flex shrink-0 items-center gap-1 rounded-full bg-white/70 px-3 py-1.5 text-[10.5px] text-ink-600 hairline transition hover:bg-white hover:text-ink-900 disabled:cursor-not-allowed disabled:opacity-40';
 
@@ -296,9 +331,18 @@ export default function ChapterEditor(props: EditorProps) {
     setSaving(false);
     if (res.ok) {
       setDirty(false);
+      saveErrorRef.current = '';
+      setSaveError('');
+      setSavedAt(new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
       if (manual && !silent) toast('草稿已保存', 'success');
-    } else if (!silent) {
-      toast(res.error || '保存失败', 'error');
+    } else {
+      const message = res.error || '保存失败';
+      setSaveError(message);
+      // 手动保存每次都提示；自动保存/离开页面兜底保存只提示一次，避免刷屏
+      if (!silent || saveErrorRef.current !== message) {
+        saveErrorRef.current = message;
+        toast(silent ? `第 ${chapter.idx} 章自动保存失败：${message}` : `第 ${chapter.idx} 章保存失败：${message}`, 'error');
+      }
     }
   }
 
@@ -351,6 +395,7 @@ export default function ChapterEditor(props: EditorProps) {
     setStreamText('');
     setStatusText('正在按需检索记忆库…');
     setGenMeta(null);
+    setGenError(null);
     setPanel('context');
     try {
       abortRef.current = new AbortController();
@@ -395,7 +440,9 @@ export default function ChapterEditor(props: EditorProps) {
             setStreamText(full);
             setStatusText('正在生成整章正文…');
           }
-          if (payload.type === 'error') throw new Error(payload.message);
+          if (payload.type === 'error') {
+            throw Object.assign(new Error(payload.message || '生成失败'), { code: payload.code });
+          }
         }
       }
       setContent(full);
@@ -409,7 +456,10 @@ export default function ChapterEditor(props: EditorProps) {
       if (e instanceof Error && e.name === 'AbortError') {
         toast('已停止生成，本次消耗的积分已全额退回', 'success');
       } else {
-        toast(e instanceof Error ? e.message : '生成失败', 'error');
+        const message = e instanceof Error ? e.message : '生成失败';
+        const code = (e as { code?: string } | undefined)?.code;
+        setGenError({ message, code });
+        toast(message, 'error');
       }
     } finally {
       setStreaming(false);
@@ -425,9 +475,24 @@ export default function ChapterEditor(props: EditorProps) {
     abortRef.current?.abort();
   }
 
-  // 离开页面时也要中止，否则后台会继续烧 token
+  // 离开页面时：先兜底保存未落库的改动（站内跳转、切后台、关标签页都覆盖），再中止流式请求
   useEffect(() => {
-    return () => abortRef.current?.abort();
+    const flush = () => {
+      if (dirtyRef.current && !streamingRef.current && !generatingRef.current) void persist(false, true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+      abortRef.current?.abort();
+    };
+    // persist 每次渲染都是新引用，用 ref 判断即可；这里只需挂载一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 从「对话即创作」转交过来时带 generate=1：落地即开工，用户能看着逐字写出来
@@ -456,6 +521,22 @@ export default function ChapterEditor(props: EditorProps) {
       if (!summaryConfirmed) {
         await generateSummary();
       }
+      // 定稿后自动跑零成本五标准预验；未通过时打开检查面板，不阻断定稿
+      void (async () => {
+        try {
+          const check = await runQuickCheckAction(chapter.id);
+          if (!check.ok) return;
+          const items = check.items || [];
+          setChecks(items);
+          const failed = items.filter((it: any) => !it.pass).length;
+          if (failed) {
+            setPanel('check');
+            toast(`定稿完成，但 ${failed} 项规则预验未通过，已打开检查面板`, 'error');
+          }
+        } catch {
+          // 预验失败不影响定稿
+        }
+      })();
       router.refresh();
     });
   }
@@ -835,7 +916,7 @@ export default function ChapterEditor(props: EditorProps) {
   }
 
   return (
-    <div>
+    <div className="pb-[136px] lg:pb-0">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Link href={`/app/works/${work.id}?tab=write`} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/60 text-ink-500 hairline transition hover:bg-white hover:text-ink-900" aria-label="返回">
@@ -857,49 +938,53 @@ export default function ChapterEditor(props: EditorProps) {
               </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             onClick={() => (streaming ? stopGenerate() : generate())}
             disabled={readOnly}
             className="btn-secondary !px-2.5 !py-2 !text-[11.5px] lg:hidden"
             title={streaming ? '停止生成（积分退回）' : '生成整章初稿'}
+            aria-label={streaming ? '停止生成' : '生成整章初稿'}
           >
             {streaming ? <Square size={12} /> : <Sparkles size={12} />}
             <span className="hidden sm:inline">{streaming ? '停止' : '生成'}</span>
           </button>
-          <button onClick={() => persist(true)} disabled={saving || readOnly} className="btn-ghost !py-2 !text-[11.5px]">
-            {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存
+          <button onClick={() => persist(true)} disabled={saving || readOnly} className="btn-ghost !px-2 !py-2 !text-[11.5px] lg:!px-3" aria-label="保存">
+            {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} <span className="hidden lg:inline">保存</span>
+            {dirty && <span className="h-1.5 w-1.5 rounded-full bg-[#c9a14a]" aria-hidden />}
           </button>
-          <button onClick={() => setVersionsOpen(true)} className="btn-ghost !py-2 !text-[11.5px]">
-            <History size={12} /> 版本
+          <button onClick={() => setVersionsOpen(true)} className="btn-ghost !px-2 !py-2 !text-[11.5px] lg:!px-3" aria-label="版本">
+            <History size={12} /> <span className="hidden lg:inline">版本</span>
           </button>
-          <button onClick={beginComment} className="hidden btn-ghost !py-2 !text-[11.5px] sm:inline-flex">
-            <MessageSquare size={12} /> 批注
+          <button onClick={beginComment} className="hidden btn-ghost !px-2 !py-2 !text-[11.5px] lg:!px-3 sm:inline-flex" aria-label="批注">
+            <MessageSquare size={12} /> <span className="hidden lg:inline">批注</span>
             {openCommentCount > 0 && <span className="num text-[9px] text-seal-500">{openCommentCount}</span>}
           </button>
           <button
             onClick={() => { setPolishScope('chapter'); setPolishOpen(true); setPolishResult(null); }}
             disabled={!content || aiPending || isFinal || readOnly}
             title={readOnly ? '只读成员不能润色' : isFinal ? '已定稿，需先“重新修订”再润色' : undefined}
-            className="btn-secondary !py-2 !text-[11.5px]"
+            className="btn-secondary !px-2 !py-2 !text-[11.5px] lg:!px-3"
+            aria-label="润色"
           >
-            {aiPending ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} 润色
+            {aiPending ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} <span className="hidden lg:inline">润色</span>
           </button>
-          <button onClick={() => setFinalOpen(true)} disabled={!content || isFinal || readOnly} className="btn-primary !py-2 !text-[11.5px]">
-            <Lock size={12} /> {isFinal ? '已定稿' : '定稿'}
+          <button onClick={() => setFinalOpen(true)} disabled={!content || isFinal || readOnly} className="btn-primary !px-2.5 !py-2 !text-[11.5px] lg:!px-3" aria-label="定稿">
+            <Lock size={12} /> <span className="hidden lg:inline">{isFinal ? '已定稿' : '定稿'}</span>
           </button>
           {canDelete && (
             <ConfirmButton
               onConfirm={removeChapter}
               confirmText="确认删除本章？"
-              className="btn-ghost !py-2 !text-[11.5px] !text-seal-600 hover:!bg-seal-50"
+              className="btn-ghost !px-2 !py-2 !text-[11.5px] !text-seal-600 hover:!bg-seal-50 lg:!px-3"
             >
-              <Trash2 size={12} /> 删除章节
+              <Trash2 size={12} /> <span className="hidden lg:inline">删除章节</span>
             </ConfirmButton>
           )}
         </div>
       </div>
 
+      <p className="mb-1.5 text-[9px] text-ink-400 lg:hidden">AI 工具 · 左右滑动查看更多</p>
       <div className="mb-4 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         <button
           onClick={() => (streaming ? stopGenerate() : generate())}
@@ -946,24 +1031,26 @@ export default function ChapterEditor(props: EditorProps) {
       <div className={cn('grid gap-4', !focusMode && 'lg:grid-cols-[1fr_360px]')}>
         <Card className="!p-0 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.06] px-4 py-2.5">
-            <div className="flex items-center gap-1 rounded-full bg-ink-900/[0.04] p-0.5">
-              {[
-                ['edit', '编辑'],
-                ['read', '阅读'],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => setMode(key as any)}
-                  className={cn('rounded-full px-2.5 py-1 text-[10.5px] transition', mode === key ? 'bg-white text-ink-900 shadow-sm' : 'text-ink-500')}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-3 text-[9.5px] text-ink-400">
-              <span>{chapter.rhythm} · {chapter.task_type} · {chapter.hook_type || '无'}钩</span>
+            <PillNav
+              ariaLabel="编辑与阅读模式"
+              size="sm"
+              value={mode}
+              onChange={(k) => setMode(k as any)}
+              items={[
+                { key: 'edit', label: '编辑' },
+                { key: 'read', label: '阅读' },
+              ]}
+            />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[9.5px] text-ink-400">
+              <span className="hidden sm:inline">{chapter.rhythm} · {chapter.task_type} · {chapter.hook_type || '无'}钩</span>
               <span className="num">{fmt(words)} / {work.chapter_words} 字</span>
-              <span className={cn(dirty ? 'text-[#a07a20]' : 'text-ink-400')}>{saving ? '保存中…' : dirty ? '未保存' : '已同步'}</span>
+              <span
+                className={cn('inline-flex items-center gap-1 whitespace-nowrap', saveError ? 'text-seal-600' : dirty ? 'text-[#a07a20]' : saving ? 'text-ink-500' : 'text-jade-700')}
+                aria-live="polite"
+              >
+                <span className={cn('h-1.5 w-1.5 rounded-full', saveError ? 'bg-seal-500' : dirty ? 'bg-[#c9a14a]' : saving ? 'bg-ink-400' : 'bg-jade-500')} />
+                {saveError ? '保存失败' : saving ? '保存中…' : dirty ? '有未保存改动' : `${savedAt ? `${savedAt} 已保存` : '已保存'}`}
+              </span>
             </div>
           </div>
 
@@ -994,7 +1081,7 @@ export default function ChapterEditor(props: EditorProps) {
                     </button>
                   </>
                 ) : (
-                  <span>选中段落可局部润色</span>
+                  <span className="hidden sm:inline">选中段落可局部润色</span>
                 )}
                 <button onClick={tidyLayout} disabled={isFinal || readOnly} className="flex items-center gap-1 transition hover:text-ink-700 disabled:opacity-40">
                   <Eraser size={9} /> 整理排版
@@ -1004,16 +1091,18 @@ export default function ChapterEditor(props: EditorProps) {
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
-                <span>目标</span>
-                <Progress value={words} max={work.chapter_words} className="!h-1 w-16" />
-                <span className="num">{Math.round((words / Math.max(1, work.chapter_words)) * 100)}%</span>
+                <span className="hidden items-center gap-2.5 sm:flex">
+                  <span>目标</span>
+                  <Progress value={words} max={work.chapter_words} className="!h-1 w-16" />
+                  <span className="num">{Math.round((words / Math.max(1, work.chapter_words)) * 100)}%</span>
+                </span>
                 <span className="flex items-center gap-1">
                   <Type size={9} />
                   <Select
                     variant="ghost"
                     value={String(fontSize)}
                     onChange={(v) => setFontSize(Number(v))}
-                    className="!text-[9px] !text-ink-500"
+                    className="!w-auto !text-[9px] !text-ink-500"
                     menuWidth={90}
                     ariaLabel="正文字号"
                     options={[
@@ -1028,12 +1117,12 @@ export default function ChapterEditor(props: EditorProps) {
                   variant="ghost"
                   value={String(lineHeight)}
                   onChange={(v) => setLineHeight(Number(v))}
-                  className="!text-[9px] !text-ink-500"
+                  className="!w-auto !text-[9px] !text-ink-500"
                   menuWidth={90}
                   ariaLabel="行距"
                   options={[
                     { value: '1.8', label: '紧凑' },
-                    { value: '2.05', label: '标准' },
+                    { value: '2.05', label: '适中' },
                     { value: '2.3', label: '宽松' },
                   ]}
                 />
@@ -1064,6 +1153,52 @@ export default function ChapterEditor(props: EditorProps) {
                 </button>
               </div>
             )}
+            {saveError && (
+              <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-seal-200/70 bg-[#fdf1ef] px-3 py-2 text-[10px] text-[#a3452f]" role="alert">
+                <AlertTriangle size={11} className="shrink-0" />
+                <span className="min-w-0 flex-1">第 {chapter.idx} 章《{chapterNameForEditor(chapter.title)}》保存失败：{saveError}</span>
+                <button onClick={() => void persist(true)} className="shrink-0 rounded-full bg-white/80 px-2.5 py-1 text-[9.5px] text-ink-700 hairline hover:bg-white">重试保存</button>
+              </div>
+            )}
+            {genError && (
+              <div className="mb-5 rounded-xl border border-seal-200/60 bg-[#fdf1ef] px-3.5 py-2.5 text-[10.5px] leading-relaxed text-[#a3452f]">
+                <div className="flex items-start gap-1.5">
+                  <AlertTriangle size={11} className="mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[9px] uppercase tracking-wide text-[#a3452f]/60">生成失败 · 未写入正文</p>
+                    <p className="mt-0.5">{genError.message}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {genError.code === 'INSUFFICIENT' && (
+                        <Link href="/app/billing" className="rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-ink-700 hairline hover:bg-white">
+                          去充值
+                        </Link>
+                      )}
+                      {(genError.code === 'PLAN_REQUIRED' || genError.code === 'NO_MODEL') && (
+                        <Link
+                          href={`/app/works/${work.id}`}
+                          className="rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-ink-700 hairline hover:bg-white"
+                        >
+                          切换模型
+                        </Link>
+                      )}
+                      {(genError.code === 'NO_KEY' || genError.code === 'NO_BASE') && (
+                        <span className="text-[9.5px] text-[#a3452f]/80">请让管理员在运营后台「模型管理」补上 API Key 与服务地址</span>
+                      )}
+                      <button
+                        onClick={() => {
+                          setGenError(null);
+                          void generate();
+                        }}
+                        disabled={streaming}
+                        className="rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-ink-700 hairline transition hover:bg-white disabled:opacity-40"
+                      >
+                        重试
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
             {mode === 'edit' ? (
               <textarea
                 value={displayContent}
@@ -1072,14 +1207,21 @@ export default function ChapterEditor(props: EditorProps) {
                   setContent(e.target.value);
                   setDirty(true);
                 }}
-                onSelect={(e) => setSelection({ start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd })}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                onSelect={(e) => {
+                  const start = e.currentTarget.selectionStart;
+                  const end = e.currentTarget.selectionEnd;
+                  // 普通打字只是收缩光标（0/0），不必每次按键都触发一次 re-render
+                  setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+                }}
                 readOnly={streaming || isFinal || readOnly}
                 placeholder="从一个具体的场景开始。写不下去时，先用一句话写清“这一场结束时，谁的状态变了”。"
-                className="min-h-[60vh] w-full resize-none bg-transparent font-sans text-ink-800 outline-none placeholder:text-ink-300"
+                className="mx-auto min-h-[60vh] w-full max-w-[42rem] resize-none bg-transparent font-sans text-ink-800 outline-none placeholder:text-ink-300"
                 style={{ minHeight: 'calc(100vh - 330px)', fontSize: `${fontSize}px`, lineHeight }}
               />
             ) : (
-              <div className="prose-doc min-h-[50vh]" style={{ fontSize: `${fontSize}px`, lineHeight }}>
+              <div className="prose-doc mx-auto min-h-[50vh] max-w-[42rem]" style={{ fontSize: `${fontSize}px`, lineHeight }}>
                 {(displayContent || '还没有正文。').split(/\n+/).filter(Boolean).map((p, i) => (
                   <p key={i} className="doc-p">{p}</p>
                 ))}
@@ -1120,18 +1262,15 @@ export default function ChapterEditor(props: EditorProps) {
         {!focusMode && (
         <aside className="space-y-3 lg:sticky lg:top-3 lg:self-start lg:max-h-[calc(100vh-24px)] lg:overflow-y-auto lg:pr-1">
           <Card>
-            <div className="flex items-start justify-between">
-              <div>
-                <h3 className="text-[13px] font-semibold text-ink-900">生成初稿</h3>
-                <p className="mt-0.5 text-[9.5px] text-ink-400">一次生成整章，按当前上下文组装提示词</p>
-              </div>
-              <span className="pill bg-ink-900 text-white !px-2 !py-0.5 !text-[8.5px]">按次一口价</span>
+            <div>
+              <h3 className="text-[13px] font-semibold text-ink-900">生成初稿</h3>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-400">一次生成整章，按当前上下文组装提示词</p>
             </div>
-            <div className="mt-3 space-y-2">
+            <div className="mt-3 space-y-2.5">
               <div>
-                <label className="label !text-[10px]">生成模型</label>
+                <label className="label !text-[11px]">生成模型</label>
                 <Select
-                  className="!py-2 !text-[11px]"
+                  className="!py-2 !text-[12px]"
                   value={modelId ? String(modelId) : ''}
                   onChange={(v) => setModelId(Number(v))}
                   disabled={streaming}
@@ -1144,28 +1283,21 @@ export default function ChapterEditor(props: EditorProps) {
                   }))}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[9.5px]">
-                <div className="rounded-lg bg-white/55 px-2.5 py-2 hairline">
-                  <p className="text-ink-400">上下文</p>
-                  <p className="num mt-0.5 text-[11px] text-ink-800">{fmt(stats.tokens)} tokens</p>
-                </div>
-                <div className="rounded-lg bg-white/55 px-2.5 py-2 hairline">
-                  <p className="text-ink-400">目标输出</p>
-                  <p className="num mt-0.5 text-[11px] text-ink-800">约 {work.chapter_words} 字</p>
-                </div>
-              </div>
               <div className="rounded-xl bg-ink-900/[0.03] px-3 py-2.5">
-                <div className="flex items-center justify-between text-[10.5px]">
-                  <span className="text-ink-500">本次预估</span>
-                  <span className="num font-medium text-ink-900">{estimate} 积分</span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[12px] text-ink-500">本次预估</span>
+                  <span className="num text-[13px] font-medium text-ink-900">{estimate} 积分</span>
                 </div>
-                <p className="mt-0.5 text-[8.5px] text-ink-400">
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                  按次一口价 · 目标约 {work.chapter_words} 字
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-ink-400">
                   {user.plan.toUpperCase()} 折扣后 · 余额 {fmt(Math.round(user.points + user.quota))}
                   {estimate > limit && <span className="text-seal-500"> · 超过单章上限 {limit}</span>}
                 </p>
               </div>
               {genMeta && (
-                <div className="rounded-lg bg-jade-50/70 px-3 py-2 text-[9px] text-jade-700">
+                <div className="rounded-lg bg-jade-50/70 px-3 py-2 text-[11px] leading-relaxed text-jade-700">
                   上次：{genMeta.model} · {genMeta.cost} 积分
                   {genMeta.files != null && ` · 带入 ${genMeta.files} 个文件`}
                 </div>
@@ -1190,60 +1322,45 @@ export default function ChapterEditor(props: EditorProps) {
               {skillsPool.length > 0 && (
                 <div className="rounded-xl bg-white/55 px-2.5 py-2 hairline">
                   <div className="flex items-center justify-between">
-                    <span className="text-[9.5px] text-ink-500">本次使用的技能包</span>
-                    <span className="num text-[8.5px] text-ink-400">
+                    <span className="text-[11px] text-ink-500">本次使用的技能包</span>
+                    <span className="num text-[10.5px] text-ink-400">
                       {selectedSkills.length}/{skillsPool.length}
                     </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {skillsPool.map((s) => {
-                      const on = selectedSkills.includes(s.key);
-                      return (
-                        <button
-                          key={s.key}
-                          onClick={() => toggleSkill(s.key)}
-                          title={s.description}
-                          className={cn(
-                            'rounded-full px-2 py-1 text-[8.5px] transition hairline',
-                            on ? 'bg-ink-900 text-white' : 'bg-white/70 text-ink-500 hover:bg-white'
-                          )}
-                        >
-                          {on ? '✓ ' : ''}
-                          {s.name}
-                        </button>
-                      );
-                    })}
+                  <div className="mt-1.5">
+                    <ChipGroup
+                      multiple
+                      ariaLabel="本次使用的技能包"
+                      maxLabelWidth={140}
+                      value={selectedSkills}
+                      onChange={setSelectedSkills}
+                      options={skillsPool.map((s) => ({ value: s.key, label: s.name }))}
+                    />
                   </div>
-                  <p className="mt-1 text-[8px] leading-relaxed text-ink-400">
+                  <p className="mt-1 text-[10.5px] leading-relaxed text-ink-400">
                     默认带入作品已挂载的技能，这里可临时增减，不改动作品设置。
                   </p>
                 </div>
               )}
-              <p className="text-center text-[8.5px] text-ink-400">⌘/Ctrl + Enter · 生成写入草稿；已定稿章节会先存档定稿版本</p>
+              <p className="text-center text-[10.5px] leading-relaxed text-ink-400">⌘/Ctrl + Enter · 生成写入草稿；已定稿章节会先存档定稿版本</p>
             </div>
           </Card>
 
-          <div className="flex items-center gap-0.5 overflow-x-auto rounded-full p-1 glass no-scrollbar">
-            {[
-              { key: 'context', label: '上下文', icon: Database },
-              { key: 'prompt', label: '提示词', icon: Layers },
-              { key: 'summary', label: '摘要', icon: ClipboardCheck },
-              { key: 'check', label: '预验', icon: ShieldCheck },
-              { key: 'versions', label: '版本', icon: History },
-              { key: 'comments', label: '批注', icon: MessageSquare },
-            ].map((item) => (
-              <button
-                key={item.key}
-                onClick={() => setPanel(item.key as PanelTab)}
-                className={cn(
-                  'flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-[10px] transition',
-                  panel === item.key ? 'bg-ink-900 text-white' : 'text-ink-500 hover:bg-white/60'
-                )}
-              >
-                <item.icon size={10} /> {item.label}
-              </button>
-            ))}
-          </div>
+          <PillNav
+            size="sm"
+            indicator
+            ariaLabel="编辑器侧栏面板"
+            value={panel}
+            onChange={(k) => setPanel(k as PanelTab)}
+            items={[
+              { key: 'context', label: '上下文', icon: <Database size={12} /> },
+              { key: 'prompt', label: '提示词', icon: <Layers size={12} /> },
+              { key: 'summary', label: '摘要', icon: <ClipboardCheck size={12} /> },
+              { key: 'check', label: '预验', icon: <ShieldCheck size={12} /> },
+              { key: 'versions', label: '版本', icon: <History size={12} /> },
+              { key: 'comments', label: '批注', icon: <MessageSquare size={12} /> },
+            ]}
+          />
 
           <div className="min-h-[300px]">
             {panel === 'context' && <ContextPanel stats={stats} blocks={blocks} />}
@@ -1713,11 +1830,11 @@ export default function ChapterEditor(props: EditorProps) {
         </div>
       </Modal>
 
-      {!readOnly && !focusMode && (
+      {!readOnly && !focusMode && !inputFocused && (
         <div className="fixed inset-x-3 bottom-[72px] z-40 flex items-center gap-1 rounded-full p-1.5 glass-strong lg:hidden">
           <button onClick={() => persist(true)} disabled={saving} className="flex flex-1 flex-col items-center rounded-full py-1.5 text-[9.5px] text-ink-600 disabled:opacity-40">
             {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-            保存
+            {saving ? '保存中' : dirty ? '待保存' : '已保存'}
           </button>
           <button onClick={() => openLightEditor()} disabled={isFinal} className="flex flex-1 flex-col items-center rounded-full py-1.5 text-[9.5px] text-ink-600 disabled:opacity-40">
             <Smartphone size={15} />
@@ -1743,10 +1860,22 @@ export default function ChapterEditor(props: EditorProps) {
 
 function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: Record<string, string> }) {
   const [open, setOpen] = useState<string | null>('characters');
+  // 预算条标签列只有一截宽：长名称给短别名，全称留在 tooltip 里
+  const SHORT_LABEL: Record<string, string> = {
+    recap: '近章摘要',
+    long_recap: '长线回放',
+    characters: '人物档案',
+    rules: '世界观规则',
+    foreshadowings: '伏笔窗口',
+    plan: '全书进度',
+    volume_plan: '本卷计划',
+    style: '风格样本',
+    style_profile: '文风画像',
+  };
   const sections = [
     { key: 'characters', label: '角色与记忆', icon: Database },
     { key: 'rules', label: '世界观规则', icon: ShieldCheck },
-    { key: 'foreshadowings', label: '临近伏笔', icon: ChevronRight },
+    { key: 'foreshadowings', label: '临近伏笔', icon: GitBranch },
     { key: 'recap', label: '前情提要', icon: History },
     { key: 'chapter', label: '本章任务', icon: PenLine },
     { key: 'style', label: '风格与格式', icon: FileText },
@@ -1754,10 +1883,10 @@ function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: 
   return (
     <Card className="!p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-[11.5px] font-semibold text-ink-900">按需检索结果</h3>
-        <span className="num text-[9.5px] text-ink-400">{fmt(stats.tokens)} tokens</span>
+        <h3 className="text-[13px] font-semibold text-ink-900">按需检索结果</h3>
+        <span className="num text-[11px] text-ink-400">{fmt(stats.tokens)} tokens</span>
       </div>
-      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[9px]">
+      <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[11px]">
         {[
           ['人物', `${stats.characters} 张卡`],
           ['规则', `${stats.rules} 条`],
@@ -1771,18 +1900,56 @@ function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: 
         ))}
       </div>
       {stats.omitted.length > 0 && (
-        <p className="mt-2 text-[8.5px] leading-relaxed text-ink-400">已省略：{stats.omitted.join('；')}。</p>
+        <p className="mt-2 text-[11px] leading-relaxed text-ink-400">已省略：{stats.omitted.join('；')}。</p>
       )}
+      {stats.budget?.sections.length ? (
+        <div className="mt-3 rounded-lg bg-white/55 px-2.5 py-2 hairline">
+          <div className="flex items-center justify-between text-[11.5px] text-ink-500">
+            <span>上下文预算</span>
+            <span className={cn('num', stats.budget.overBudget ? 'text-seal-500' : 'text-ink-500')}>
+              {stats.budget.totalChars} 字 · {fmt(stats.budget.totalTokens)} tokens
+            </span>
+          </div>
+          <div className="mt-2 space-y-1.5">
+            {stats.budget.sections.map((s) => (
+              <div key={s.key} className="flex items-center gap-2 text-[11px]">
+                <span className="w-[72px] shrink-0 truncate text-ink-600" title={s.label}>
+                  {SHORT_LABEL[s.key] || s.label}
+                </span>
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-ink-900/[0.06]">
+                  <div
+                    className={cn('h-full rounded-full', s.trimmed ? 'bg-seal-500' : 'bg-ink-900/50')}
+                    style={{ width: `${Math.min(100, (s.chars / Math.max(1, s.budget)) * 100)}%` }}
+                  />
+                </div>
+                <span className={cn('num w-[64px] shrink-0 text-right', s.trimmed ? 'text-seal-500' : 'text-ink-500')}>
+                  {s.chars}/{s.budget}
+                </span>
+                {s.trimmed && (
+                  <span className="flex shrink-0 items-center gap-0.5 text-[10px] text-seal-500" title="超出固定预算，已保留开头并截断其余内容">
+                    <Scissors size={10} /> 已截断
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+          {stats.budget.overBudget && (
+            <p className="mt-1.5 text-[11px] leading-relaxed text-seal-500">
+              标红块已按固定预算截断：保留开头与本章直接相关内容，其余让位于近章回放。
+            </p>
+          )}
+        </div>
+      ) : null}
       <div className="mt-3 space-y-1.5">
         {sections.map((s) => (
           <div key={s.key} className="overflow-hidden rounded-lg border border-ink-900/[0.06]">
             <button onClick={() => setOpen(open === s.key ? null : s.key)} className="flex w-full items-center gap-2 bg-white/55 px-2.5 py-2 text-left">
-              <s.icon size={11} className="text-ink-400" />
-              <span className="flex-1 text-[10px] font-medium text-ink-600">{s.label}</span>
-              <ChevronDown size={10} className={cn('text-ink-300 transition', open === s.key && 'rotate-180')} />
+              <s.icon size={13} className={cn('shrink-0', open === s.key ? 'text-ink-600' : 'text-ink-400')} />
+              <span className="flex-1 text-[11.5px] font-medium text-ink-600">{s.label}</span>
+              <ChevronDown size={12} className={cn('shrink-0 text-ink-300 transition', open === s.key && 'rotate-180')} />
             </button>
             {open === s.key && (
-              <pre className="max-h-[240px] overflow-y-auto whitespace-pre-wrap bg-ink-900/[0.02] px-3 py-2.5 text-[9px] leading-[1.8] text-ink-500">
+              <pre className="max-h-[240px] overflow-y-auto whitespace-pre-wrap bg-ink-900/[0.02] px-3 py-2.5 text-[11.5px] leading-[1.8] text-ink-500">
                 {blocks[s.key] || '（无）'}
               </pre>
             )}

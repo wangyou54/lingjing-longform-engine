@@ -74,6 +74,8 @@ export default function ReviewList({ items }: { items: ReviewItem[] }) {
               <ConfirmButton
                 className="btn-secondary !py-2 !text-[11px]"
                 confirmText="确认打回？草稿会存档"
+                title="打回这篇草稿？"
+                desc="打回后草稿会存档，可在章节版本记录里找回并继续修改。"
                 onConfirm={() => act(item.id, 'rework')}
               >
                 <RotateCcw size={11} /> 打回重写

@@ -83,7 +83,10 @@ ${paragraphs(c.final || c.draft || '')}
 }
 
 function candidates() {
-  const list = [process.env.LJ_CHROME_PATH].filter(Boolean) as string[];
+  const configured = process.env.LJ_CHROME_PATH?.trim();
+  // 显式配置时以它为准：配置错了应当明确报错，而不是悄悄改用其他浏览器
+  if (configured) return [configured];
+  const list: string[] = [];
   if (process.platform === 'win32') {
     list.push(
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -129,12 +132,12 @@ function run(browser: string, args: string[]) {
     }, 40000);
     child.on('error', (err) => {
       clearTimeout(timer);
-      reject(err);
+      reject(new Error(`浏览器启动失败：${err.message}。请检查 LJ_CHROME_PATH 是否指向可执行文件`));
     });
     child.on('exit', (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(stderr.trim().slice(-200) || `浏览器退出码 ${code}`));
+      else reject(new Error(`浏览器打印失败（退出码 ${code}）：${stderr.trim().slice(-200) || '无错误输出'}`));
     });
   });
 }
@@ -144,7 +147,18 @@ export async function buildPdf(work: Work, author: string, volumes: Volume[], ch
   const usable = chapters.filter((c) => (c.final || c.draft || '').trim());
   if (!usable.length) throw new Error('还没有可导出的正文');
   const browser = await findBrowser();
-  if (!browser) throw new Error('没有找到可用的 Chrome / Edge，无法生成 PDF');
+  if (!browser) {
+    const configured = process.env.LJ_CHROME_PATH?.trim();
+    throw new Error(
+      [
+        configured
+          ? `LJ_CHROME_PATH 指向的文件不存在或不可执行：${configured}。`
+          : '未找到可用的 Chrome / Edge，无法生成 PDF。',
+        '解决方案：1) 安装 Google Chrome 或 Microsoft Edge；2) 或设置环境变量 LJ_CHROME_PATH 指向浏览器可执行文件；',
+        '3) 或改用 DOCX / EPUB / 分章 ZIP 导出，这些格式不依赖本机浏览器。',
+      ].join('\n')
+    );
+  }
 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lj-pdf-'));
   const htmlPath = path.join(tempRoot, 'book.html');
@@ -165,7 +179,11 @@ export async function buildPdf(work: Work, author: string, volumes: Volume[], ch
       '--print-to-pdf-no-header',
       fileUrl,
     ]);
-    return await fs.readFile(pdfPath);
+    try {
+      return await fs.readFile(pdfPath);
+    } catch {
+      throw new Error('浏览器已退出，但没有生成 PDF 文件。请尝试更换 Chrome/Edge，或改用 DOCX / EPUB 导出。');
+    }
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
   }

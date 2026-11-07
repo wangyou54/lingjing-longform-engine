@@ -9,6 +9,20 @@
   --line: rgba(23, 23, 28, 0.08);
   --glass: rgba(255, 255, 255, 0.72);
   --glass-border: rgba(255, 255, 255, 0.7);
+
+  /* 卡片规格：全站只在这里改一套，各页不再各写一遍 */
+  --card-radius: 1.4rem;
+  --card-radius-sm: 1.1rem;
+  --card-border: rgba(23, 23, 28, 0.07);
+  --card-bg: rgba(255, 255, 255, 0.8);
+  --card-shadow: 0 1px 1px rgba(17, 17, 24, 0.03), 0 12px 40px -12px rgba(17, 17, 24, 0.12);
+  --card-shadow-hover: 0 2px 4px rgba(17, 17, 24, 0.04), 0 20px 48px -18px rgba(17, 17, 24, 0.16);
+
+  /* 动效时长分档：微交互 150ms / 面板 200ms / 入场 250ms，缓动统一 */
+  --dur-fast: 150ms;
+  --dur-base: 200ms;
+  --dur-slow: 250ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 html {
@@ -79,11 +93,33 @@ body {
   }
 
   .card {
-    @apply rounded-[1.4rem] bg-white/80 hairline shadow-glass;
+    border-radius: var(--card-radius);
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--card-shadow);
   }
 
   .card-flat {
-    @apply rounded-[1.1rem] bg-white/60 hairline;
+    border-radius: var(--card-radius-sm);
+    background: rgba(255, 255, 255, 0.6);
+    border: 1px solid var(--card-border);
+  }
+
+  /* 整卡可点击时才加：只轻微抬阴影/描边，不做位移，避免布局抖动与抢点击 */
+  .card-hover {
+    transition: box-shadow var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+  }
+  .card-hover:hover {
+    box-shadow: var(--card-shadow-hover);
+    border-color: rgba(23, 23, 28, 0.12);
+  }
+
+  /* 卡片内标题层级，避免各页字号乱飘 */
+  .card-title {
+    @apply text-[15px] font-semibold tracking-tight text-ink-900;
+  }
+  .card-sub {
+    @apply text-[12px] leading-relaxed text-ink-500;
   }
 
   .pill {
@@ -109,6 +145,11 @@ body {
 
   .btn-danger {
     @apply btn bg-seal-50 text-seal-600 hover:bg-seal-100;
+  }
+
+  .btn-danger-solid {
+    @apply btn bg-seal-500 text-white hover:bg-seal-600 active:scale-[0.98];
+    box-shadow: 0 10px 24px -12px rgba(201, 86, 58, 0.55);
   }
 
   .field {
@@ -303,6 +344,44 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* ── 键盘焦点统一 ───────────────────────────────────
+   全站可点击元素只在「键盘操作」时显示焦点环（鼠标点击不显示），
+   outline 不占布局，不会引发抖动。组件内部的 focus:ring 仍可覆盖。 */
+:where(a, button, [role='button'], [role='tab'], [role='menuitem'], summary):focus-visible {
+  outline: 2px solid rgba(23, 23, 28, 0.38);
+  outline-offset: 2px;
+}
+:where(a, button, [role='button'], [role='tab'], [role='menuitem'], summary):focus:not(:focus-visible) {
+  outline: none;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(23, 23, 28, 0.32);
+  outline-offset: 1px;
+}
+
+/* 加载态：禁用视觉不变，但鼠标语义明确；按钮内部 spinner 统一尺寸 */
+.btn[aria-busy='true'],
+.btn[data-loading='true'] {
+  cursor: progress;
+  pointer-events: none;
+}
+.spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+
 /* 输入控件：聚焦时边框与光晕的过渡已在 .field 里，这里补上开关/滑块类交互 */
 input[type='checkbox'],
 input[type='range'] {
@@ -330,6 +409,34 @@ input[type='range'] {
   background: rgba(23, 23, 28, 0.24);
 }
 /* 隐藏滚动条的场景保留（已有 .scrollbar-none 类，若存在不冲突） */
+
+/* 对话新消息进入：只给刚发出的消息，历史消息不动 */
+@keyframes chatRise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.chat-rise {
+  animation: chatRise 0.22s ease-out both;
+}
+
+/* 提案采纳成功：一圈很轻的绿色呼吸，不做位移动画 */
+@keyframes flashOk {
+  0% {
+    box-shadow: 0 0 0 0 rgba(47, 122, 96, 0.22);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(47, 122, 96, 0);
+  }
+}
+.flash-ok {
+  animation: flashOk 0.9s ease-out both;
+}
 
 /* 系统开启「减少动态效果」时，所有动画与过渡归零（含 animate-* 类） */
 @media (prefers-reduced-motion: reduce) {

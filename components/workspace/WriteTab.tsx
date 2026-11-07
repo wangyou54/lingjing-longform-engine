@@ -1,7 +1,8 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
-import { useMemo, useState } from 'react';
+import { ChipGroup } from '@/components/ui/ChipGroup';
+import { useMemo, useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
   PenLine,
@@ -31,6 +32,11 @@ const STATUS: Record<string, { label: string; tone: 'default' | 'green' | 'amber
   final: { label: '已定稿', tone: 'green' },
 };
 
+/** 标题里自带「第N章」时不要再拼一遍 */
+function chapterName(title: string) {
+  return title.replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || title;
+}
+
 export default function WriteTab({ data }: { data: WorkspaceData }) {
   const { work, chapters, volumes, summaries, memoryPreview } = data;
   const [filter, setFilter] = useState<'all' | 'todo' | 'done'>('all');
@@ -48,8 +54,101 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
     });
   }, [chapters, filter, volumeId]);
 
+  // 300+ 章的长篇不能一次性铺满 DOM：按批展开，筛选变化时回到第一批
+  const PAGE = 40;
+  const [visible, setVisible] = useState(PAGE);
+  useEffect(() => {
+    setVisible(PAGE);
+  }, [filter, volumeId]);
+
   const latest = [...chapters].sort((a, b) => b.idx - a.idx)[0];
   const confirmedThisChapter = (id: number) => summaries.some((s) => s.chapter_id === id && s.confirmed === 1);
+  const scopeChapters = volumeId === 'all' ? chapters : chapters.filter((c) => c.volume_id === volumeId);
+  const allFinal = scopeChapters.length > 0 && scopeChapters.every((c) => c.status === 'final');
+
+  // 按卷分组，卷头承载「哪一卷 / 写了多少 / 定稿几章」，章节卡片不再各自重复卷名
+  const shown = filtered.slice(0, visible);
+  const groups = volumes
+    .map((v) => {
+      const list = shown.filter((c) => c.volume_id === v.id);
+      const all = chapters.filter((c) => c.volume_id === v.id);
+      return {
+        id: v.id,
+        idx: v.idx,
+        title: v.title,
+        target: v.target_words || 0,
+        list,
+        total: all.length,
+        final: all.filter((c) => c.status === 'final').length,
+        words: all.reduce((sum, c) => sum + (c.word_count || 0), 0),
+      };
+    })
+    .filter((g) => g.list.length);
+  const loose = shown.filter((c) => !volumes.some((v) => v.id === c.volume_id));
+
+  function renderCard(ch: (typeof chapters)[number]) {
+    const st = STATUS[ch.status] || STATUS.empty;
+    const confirmed = confirmedThisChapter(ch.id);
+    return (
+      <Link key={ch.id} href={`/app/works/${work.id}/chapters/${ch.id}`} className="group card card-hover p-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="num flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-ink-900/[0.05] text-[9.5px] text-ink-500">{ch.idx}</span>
+            <p className="min-w-0 truncate text-[12.5px] font-medium text-ink-900" title={ch.title}>{chapterName(ch.title)}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="num text-[9px] text-ink-400" title={`目标 ${work.chapter_words} 字`}>{fmt(ch.word_count)}/{fmt(work.chapter_words)}</span>
+            <Badge tone={st.tone} className="!px-2 !py-0.5 !text-[8.5px]">{st.label}</Badge>
+          </div>
+        </div>
+        <p className="mt-2 line-clamp-2 min-h-[30px] text-[10.5px] leading-relaxed text-ink-500" title={ch.task_card || ''}>{ch.task_card || '任务卡为空，去大纲补一行。'}</p>
+        <div className="mt-2.5">
+          <div className="mb-1 flex items-center justify-between text-[9px] text-ink-400">
+            <span className="truncate">{ch.rhythm} · {ch.hook_type || '无'}钩</span>
+            {ch.word_count > 0 && ch.word_count >= work.chapter_words * 0.8 && <span className="shrink-0 text-jade-600">已达标</span>}
+          </div>
+          <Progress value={ch.word_count} max={work.chapter_words} tone={ch.word_count >= work.chapter_words * 0.8 ? 'jade' : 'dark'} />
+        </div>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-[9px]">
+            <span className={cn('flex shrink-0 items-center gap-1', confirmed ? 'text-jade-600' : 'text-ink-400')}>
+              <ClipboardCheck size={10} /> {confirmed ? '摘要已回写' : '摘要未确认'}
+            </span>
+            <span className="text-ink-300">·</span>
+            <span className="truncate text-ink-400">更新 {timeAgo(ch.updated_at)}</span>
+          </div>
+          <ArrowRight size={13} className="shrink-0 text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-ink-700" />
+        </div>
+      </Link>
+    );
+  }
+
+  const emptyProps = !volumes.length
+    ? {
+        icon: <FileText size={18} />,
+        title: '还没有卷',
+        desc: '先去大纲规划建第一卷，或让 AI 按全书规划一次补全卷结构。',
+        action: <Link href={`/app/works/${work.id}?tab=outline`} className="btn-secondary !py-2 !text-[11px]">去大纲规划 <ArrowRight size={11} /></Link>,
+      }
+    : !chapters.length
+      ? {
+          icon: <FileText size={18} />,
+          title: '这一卷还没有章节',
+          desc: '在大纲里给本卷添加章节，或使用「AI 拆章」按卷目标自动拆。',
+          action: <Link href={`/app/works/${work.id}?tab=outline`} className="btn-secondary !py-2 !text-[11px]">去添加章节 <ArrowRight size={11} /></Link>,
+        }
+      : allFinal
+        ? {
+            icon: <CheckCircle2 size={18} />,
+            title: '这一卷已全部定稿',
+            desc: '可以去做一次卷末全量审查，或切到下一卷继续写。',
+            action: <Link href={`/app/works/${work.id}?tab=quality`} className="btn-secondary !py-2 !text-[11px]">去质量防线 <ArrowRight size={11} /></Link>,
+          }
+        : {
+            icon: <FileText size={18} />,
+            title: '这个筛选下没有章节',
+            desc: '换个卷或筛选条件；也可能这一批还没展开。',
+          };
 
   return (
     <div>
@@ -59,6 +158,11 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
         desc="每章都从同一套记忆里出发。生成初稿不覆盖定稿；确认摘要后，记忆库才开始承接下一章。"
         actions={
           <>
+            {latest && (
+              <Link href={`/app/works/${work.id}?tab=outline#batch-generate`} className="btn-ghost whitespace-nowrap">
+                <Sparkles size={13} /> 批量生成
+              </Link>
+            )}
             {latest && (
               <button
                 onClick={() => {
@@ -73,14 +177,14 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
                   });
                 }}
                 disabled={pending}
-                className="btn-secondary"
+                className="btn-secondary whitespace-nowrap"
               >
                 <Plus size={13} /> 新增章节
               </button>
             )}
             {latest && (
-              <Link href={`/app/works/${work.id}/chapters/${latest.id}`} className="btn-primary">
-                <PenLine size={13} /> 打开最后一章
+              <Link href={`/app/works/${work.id}/chapters/${latest.id}`} className="btn-primary whitespace-nowrap">
+                <PenLine size={13} /> {latest.word_count > 0 ? '继续写' : '写新一章'} · 第 {latest.idx} 章
               </Link>
             )}
           </>
@@ -88,24 +192,17 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-1 rounded-full p-1 glass">
-          {[
-            ['all', '全部'],
-            ['todo', '未定稿'],
-            ['done', '已定稿'],
-          ].map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setFilter(key as any)}
-              className={cn(
-                'rounded-full px-3 py-1.5 text-[11px] transition',
-                filter === key ? 'bg-ink-900 text-white' : 'text-ink-500 hover:text-ink-800'
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <ChipGroup
+          ariaLabel="章节状态筛选"
+          className="rounded-full p-1 glass"
+          value={filter}
+          onChange={(v) => setFilter(v as typeof filter)}
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'todo', label: '未定稿' },
+            { value: 'done', label: '已定稿' },
+          ]}
+        />
         <Select
           className="!w-auto !py-1.5 !text-[11px]"
           value={String(volumeId)}
@@ -117,61 +214,50 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
             ...volumes.map((v) => ({ value: String(v.id), label: v.title })),
           ]}
         />
-        <div className="ml-auto flex items-center gap-1 text-[10px] text-ink-400">
-          <Filter size={11} /> {filtered.length} 章
+        <div className="ml-auto flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-ink-400">
+          <span className="flex items-center gap-1"><Filter size={11} /> {filtered.length} 章</span>
+          {filtered.length > PAGE && (
+            <span className="num rounded-full bg-ink-900/[0.04] px-2 py-0.5 text-[9px] text-ink-500" title="筛选变化后会从第 1 批重新开始">
+              已展开 {Math.min(visible, filtered.length)} / {filtered.length} · 每批 {PAGE} 章
+            </span>
+          )}
         </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          {filtered.map((ch) => {
-            const st = STATUS[ch.status] || STATUS.empty;
-            const confirmed = confirmedThisChapter(ch.id);
-            return (
-              <Link
-                key={ch.id}
-                href={`/app/works/${work.id}/chapters/${ch.id}`}
-                className="group card p-4 transition duration-300 hover:-translate-y-0.5 hover:shadow-lift"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="num flex h-6 w-6 items-center justify-center rounded-lg bg-ink-900/[0.05] text-[9.5px] text-ink-500">{ch.idx}</span>
-                    <div>
-                      <p className="text-[12.5px] font-medium text-ink-900">{ch.title}</p>
-                      <p className="mt-0.5 text-[9px] text-ink-400">{volumes.find((v) => v.id === ch.volume_id)?.title}</p>
-                    </div>
-                  </div>
-                  <Badge tone={st.tone}>{st.label}</Badge>
+        <div className="space-y-5">
+          {groups.map((g) => (
+            <section key={g.id}>
+              <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1">
+                <span className="num text-[9px] text-ink-300">卷 {g.idx}</span>
+                <p className="min-w-0 truncate text-[11px] font-medium text-ink-700" title={g.title}>{chapterName(g.title)}</p>
+                <span className="num shrink-0 text-[9px] text-ink-400">{g.final}/{g.total} 定稿</span>
+                <div className="ml-auto flex items-center gap-2 text-[9px] text-ink-400">
+                  <span className="num">本卷 {fmt(g.words)}{g.target ? ` / ${fmt(g.target)}` : ''} 字</span>
+                  {g.target > 0 && <Progress className="!w-16" value={g.words} max={g.target} tone={g.words >= g.target * 0.8 ? 'jade' : 'dark'} />}
                 </div>
-                <p className="mt-2.5 line-clamp-2 min-h-[30px] text-[10.5px] leading-relaxed text-ink-500">{ch.task_card || '任务卡为空，去大纲补一行。'}</p>
-                <div className="mt-3">
-                  <div className="mb-1 flex items-center justify-between text-[9px] text-ink-400">
-                    <span>{ch.rhythm} · {ch.hook_type || '无'}钩</span>
-                    <span className="num">{fmt(ch.word_count)} / {work.chapter_words} 字</span>
-                  </div>
-                  <Progress value={ch.word_count} max={work.chapter_words} tone={ch.word_count >= work.chapter_words * 0.8 ? 'jade' : 'dark'} />
-                </div>
-                <div className="mt-2.5 flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-[9px]">
-                    <span className={cn('flex items-center gap-1', confirmed ? 'text-jade-600' : 'text-ink-400')}>
-                      <ClipboardCheck size={10} /> {confirmed ? '摘要已回写' : '摘要未确认'}
-                    </span>
-                    <span className="text-ink-300">·</span>
-                    <span className="text-ink-400">更新 {timeAgo(ch.updated_at)}</span>
-                  </div>
-                  <ArrowRight size={13} className="text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-ink-700" />
-                </div>
-              </Link>
-            );
-          })}
-          {!filtered.length && (
-            <EmptyState
-              className="sm:col-span-2"
-              icon={<FileText size={18} />}
-              title="这个筛选下没有章节"
-              desc="换个卷或筛选条件，或在大纲里新增章节。"
-            />
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {g.list.map((ch) => renderCard(ch))}
+              </div>
+            </section>
+          ))}
+          {loose.length > 0 && (
+            <section>
+              <div className="mb-2 px-1 text-[9px] text-ink-400">未分卷章节</div>
+              <div className="grid gap-2.5 sm:grid-cols-2">{loose.map((ch) => renderCard(ch))}</div>
+            </section>
           )}
+          {filtered.length > visible && (
+            <button
+              type="button"
+              onClick={() => setVisible((v) => v + PAGE)}
+              className="card-flat w-full p-3 text-[11px] text-ink-500 transition hover:border-ink-900/20 hover:text-ink-800"
+            >
+              已显示 {visible} / {filtered.length} 章 · 展开剩余 {filtered.length - visible} 章
+            </button>
+          )}
+          {!filtered.length && <EmptyState {...emptyProps} />}
         </div>
 
         <aside className="space-y-4">

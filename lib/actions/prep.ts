@@ -7,7 +7,7 @@ import { buildMemoryBundle } from '../memory';
 import { toolPrompt } from '../prompts';
 import { generate } from '../ai/gateway';
 import { extractJSON, parseJSON } from '../utils';
-import type { Character, CharacterCard, WorldRule } from '../types';
+import type { Character, CharacterCard } from '../types';
 
 async function user() {
   const u = await getCurrentUser();
@@ -110,7 +110,14 @@ export async function appendCharacterState(workId: number, characterId: number, 
 
 export async function saveRule(
   workId: number,
-  data: { id?: number; category?: string; content: string; rule_type?: string; referenced?: number }
+  data: {
+    id?: number;
+    category?: string;
+    name?: string;
+    content: string;
+    rule_type?: string;
+    referenced?: number;
+  }
 ) {
   try {
     const u = await user();
@@ -118,8 +125,11 @@ export async function saveRule(
     if (!data.content.trim()) return { ok: false, error: '规则不能为空' };
     const db = getDb();
     if (data.id) {
-      db.prepare(`UPDATE world_rules SET category = ?, content = ?, rule_type = ?, referenced = ? WHERE id = ? AND work_id = ?`).run(
+      db.prepare(
+        `UPDATE world_rules SET category = ?, name = ?, content = ?, rule_type = ?, referenced = ? WHERE id = ? AND work_id = ?`
+      ).run(
         data.category || '其他',
+        (data.name || '').trim(),
         data.content.trim(),
         data.rule_type || 'fixed',
         data.referenced ?? 0,
@@ -127,9 +137,12 @@ export async function saveRule(
         workId
       );
     } else {
-      db.prepare(`INSERT INTO world_rules (work_id, category, content, rule_type, referenced) VALUES (?, ?, ?, ?, ?)`).run(
+      db.prepare(
+        `INSERT INTO world_rules (work_id, category, name, content, rule_type, referenced) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
         workId,
         data.category || '其他',
+        (data.name || '').trim(),
         data.content.trim(),
         data.rule_type || 'fixed',
         data.referenced ?? 0
@@ -199,13 +212,164 @@ export async function deleteStyleSample(workId: number, id: number) {
   }
 }
 
-export async function aiGenerateCharacters(workId: number, keyword: string) {
+/** 记住用户上次选择的模型，供后续所有生成入口默认选中 */
+export async function setPreferredModel(modelId: number | null) {
+  try {
+    const u = await user();
+    getDb().prepare(`UPDATE users SET default_model_id = ? WHERE id = ?`).run(modelId, u.id);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+/** 只写被采纳的卷纲字段，未传的字段保持原值 */
+export async function applyVolumePlan(
+  workId: number,
+  volumeId: number,
+  plan: {
+    title?: string;
+    start_state?: string;
+    core_conflict?: string;
+    end_state?: string;
+    main_events?: string;
+    key_characters?: string;
+    hook?: string;
+    target_words?: number;
+  }
+) {
+  try {
+    const u = await user();
+    assertWorkOwner(workId, u);
+    const db = getDb();
+    const volume = db.prepare(`SELECT id FROM volumes WHERE id = ? AND work_id = ?`).get(volumeId, workId);
+    if (!volume) return { ok: false, error: '卷不存在' };
+    const fields: (keyof typeof plan)[] = [
+      'title',
+      'start_state',
+      'core_conflict',
+      'end_state',
+      'main_events',
+      'key_characters',
+      'hook',
+      'target_words',
+    ];
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    for (const key of fields) {
+      const value = plan[key];
+      if (value === undefined) continue;
+      sets.push(`${key} = ?`);
+      params.push(key === 'target_words' ? Math.max(0, Math.round(Number(value) || 0)) : String(value ?? '').trim());
+    }
+    if (!sets.length) return { ok: false, error: '没有可写入的字段' };
+    db.prepare(`UPDATE volumes SET ${sets.join(', ')} WHERE id = ? AND work_id = ?`).run(...params, volumeId, workId);
+    invalidate(workId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+/**
+ * 写入拆章计划：只更新计划字段，永不触碰 draft / final 正文。
+ * 章节不存在时按 idx 新建，便于「由卷纲拆出章节」。
+ */
+export async function applyChapterPlans(
+  workId: number,
+  volumeId: number,
+  plans: {
+    idx: number;
+    title: string;
+    task_card?: string;
+    scenes?: string;
+    word_budget?: number;
+    cast?: string;
+    foreshadow?: string;
+    task_type?: string;
+    rhythm?: string;
+    hook_type?: string;
+  }[]
+) {
+  try {
+    const u = await user();
+    assertWorkOwner(workId, u);
+    const db = getDb();
+    const volume = db.prepare(`SELECT id FROM volumes WHERE id = ? AND work_id = ?`).get(volumeId, workId);
+    if (!volume) return { ok: false, error: '卷不存在' };
+    if (!Array.isArray(plans) || !plans.length) return { ok: false, error: '没有可采纳的章节' };
+
+    const tx = db.transaction(() => {
+      for (const p of plans) {
+        const idx = Math.max(1, Math.round(Number(p.idx) || 0));
+        const title = (p.title || '').trim();
+        if (!idx || !title) continue;
+        const exists = db
+          .prepare(`SELECT id FROM chapters WHERE work_id = ? AND idx = ?`)
+          .get(workId, idx) as { id: number } | undefined;
+        const values = {
+          task_card: (p.task_card || '').trim(),
+          outline: (p.scenes || '').trim(),
+          word_budget: Math.max(0, Math.round(Number(p.word_budget) || 0)),
+          cast: (p.cast || '').trim(),
+          foreshadow: (p.foreshadow || '').trim(),
+          task_type: p.task_type || '推进',
+          rhythm: p.rhythm || '推进',
+          hook_type: p.hook_type || '悬念',
+        };
+        if (exists) {
+          db.prepare(
+            `UPDATE chapters SET volume_id = ?, title = ?, task_card = ?, outline = ?, word_budget = ?, "cast" = ?, foreshadow = ?, task_type = ?, rhythm = ?, hook_type = ?, updated_at = datetime('now','localtime') WHERE id = ?`
+          ).run(
+            volumeId,
+            title,
+            values.task_card,
+            values.outline,
+            values.word_budget,
+            values.cast,
+            values.foreshadow,
+            values.task_type,
+            values.rhythm,
+            values.hook_type,
+            exists.id
+          );
+        } else {
+          db.prepare(
+            `INSERT INTO chapters (work_id, volume_id, idx, title, task_card, outline, word_budget, "cast", foreshadow, task_type, rhythm, hook_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            workId,
+            volumeId,
+            idx,
+            title,
+            values.task_card,
+            values.outline,
+            values.word_budget,
+            values.cast,
+            values.foreshadow,
+            values.task_type,
+            values.rhythm,
+            values.hook_type
+          );
+        }
+      }
+    });
+    tx();
+    invalidate(workId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+export async function aiGenerateCharacters(workId: number, keyword: string, modelId?: number | null) {
   try {
     const u = await user();
     assertWorkOwner(workId, u);
     const bundle = buildMemoryBundle(workId);
     const result = await generate({
-      taskKey: 'generate_characters',
+      taskKey: 'setup.characters',
+      modelId: modelId ?? null,
       prompt: toolPrompt('characters', bundle.work, { keyword }),
       user: u,
       module: '前期准备',
@@ -226,13 +390,14 @@ export async function aiGenerateCharacters(workId: number, keyword: string) {
   }
 }
 
-export async function aiGenerateRules(workId: number, keyword: string) {
+export async function aiGenerateRules(workId: number, keyword: string, modelId?: number | null) {
   try {
     const u = await user();
     assertWorkOwner(workId, u);
     const bundle = buildMemoryBundle(workId);
     const result = await generate({
-      taskKey: 'generate_rules',
+      taskKey: 'setup.world',
+      modelId: modelId ?? null,
       prompt: toolPrompt('rules', bundle.work, { keyword }),
       user: u,
       module: '前期准备',

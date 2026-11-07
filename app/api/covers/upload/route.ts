@@ -23,7 +23,8 @@ export async function POST(req: NextRequest) {
 
   const role = workRoleFor(workId, user);
   if (!role) return Response.json({ ok: false, error: '无权访问该作品' }, { status: 403 });
-  if (role === 'viewer') return Response.json({ ok: false, error: '只读成员不能修改封面' }, { status: 403 });
+  if (role !== 'owner' && role !== 'editor')
+    return Response.json({ ok: false, error: role === 'reviewer' ? '审阅成员不能修改封面' : '只读成员不能修改封面' }, { status: 403 });
 
   const file = form.get('file');
   if (!(file instanceof File)) return Response.json({ ok: false, error: '没有收到图片' }, { status: 400 });
