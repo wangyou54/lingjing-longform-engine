@@ -27,6 +27,7 @@ import { cn, parseJSON } from '@/lib/utils';
 import {
   buildLongMemoryAction,
   confirmMemoryGateAction,
+  dismissMemoryGateAction,
   refreshCanonAction,
   summarizeMissingAction,
   syncCanonFactsAction,
@@ -134,10 +135,20 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
           <div className="mt-3 space-y-1.5">
             {gate.pending.slice(0, 6).map((g) => (
               <div key={g.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/55 px-2.5 py-1.5 text-[11.5px]">
-                <span className="truncate text-ink-700">{g.title}</span>
+                <span className="min-w-0 flex-1 truncate text-ink-700">{g.title}</span>
                 <span className="shrink-0 text-ink-400">
                   {g.level === 'arc' ? '段落' : g.level === 'volume' ? '卷级' : '总纲'} · 待确认
                 </span>
+                {canEdit ? (
+                  <button
+                    onClick={() => run(`dismiss-${g.id}`, () => dismissMemoryGateAction(work.id, g.id), () => '已忽略这条待确认项')}
+                    disabled={busy === `dismiss-${g.id}`}
+                    className="shrink-0 text-[10.5px] text-ink-400 underline-offset-2 hover:text-ink-700 hover:underline disabled:opacity-50"
+                    title="不执行也不扣费，仅移出待确认列表"
+                  >
+                    忽略
+                  </button>
+                ) : null}
               </div>
             ))}
             {gate.pending.length > 6 ? <div className="text-[10.5px] text-ink-400">另有 {gate.pending.length - 6} 段待确认</div> : null}
@@ -147,7 +158,7 @@ export default function LongformTab({ data }: { data: WorkspaceData }) {
           <Link href="/app/settings" className="underline decoration-dotted underline-offset-2 hover:text-ink-600">
             到设置页调整上限
           </Link>
-          ；确认执行会按实际 token 扣费，适合在你明确知道要补记忆时手动放行。
+          ；确认执行会按实际 token 扣费，适合在你明确知道要补记忆时手动放行。超过 30 天未处理的待确认项会自动过期，不扣费。
         </div>
       </Card>
 

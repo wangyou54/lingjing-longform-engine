@@ -242,7 +242,7 @@ export async function generateCoverImage(
   user: User,
   workId: number,
   promptText: string,
-  opts: { size?: string; modelId?: number | null } = {}
+  opts: { size?: string; tier?: string; modelId?: number | null } = {}
 ) {
   const db = getDb();
   const work = db.prepare(`SELECT cover_url FROM works WHERE id = ?`).get(workId) as { cover_url: string | null } | undefined;
@@ -251,6 +251,7 @@ export async function generateCoverImage(
   const result = await generateImage(user, {
     prompt: promptText,
     size: opts.size || COVER_SIZE,
+    tier: opts.tier,
     modelId: opts.modelId ?? null,
     taskKey: 'cover_image',
     workId,

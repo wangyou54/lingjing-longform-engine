@@ -1,7 +1,7 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -20,6 +20,9 @@ import {
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import { consistencyAction } from '@/lib/actions/write';
+import { latestReviewReportAction, reviewChapterBatchAction } from '@/lib/actions/qa';
+import { AiModelPicker } from '@/components/workspace/AiModelPicker';
+import QaTextPanel from '@/components/workspace/QaTextPanel';
 import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, parseJSON, timeAgo } from '@/lib/utils';
@@ -33,6 +36,11 @@ const SEVERITY: Record<string, { label: string; short: string; dot: string; badg
 export default function QualityTab({ data }: { data: WorkspaceData }) {
   const { work, pitfalls, issues, reports, rhythm, golden, chapters, volumes } = data;
   const [volumeId, setVolumeId] = useState<number | null>(volumes[0]?.id ?? null);
+  const [scope, setScope] = useState<'chapter' | 'volume' | 'book'>('volume');
+  const [chapterId, setChapterId] = useState<number | null>(data.chapters[0]?.id ?? null);
+  const [modelId, setModelId] = useState<number | null>(data.preferredModelId ?? data.models[0]?.id ?? null);
+  const [reviewMeta, setReviewMeta] = useState<{ score: number; verdict: string; cost: number; model: string; strengths: string[] } | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [aiIssues, setAiIssues] = useState<any[] | null>(null);
   const [runInfo, setRunInfo] = useState<any>(null);
   const [pending, start] = useTransition();
@@ -60,12 +68,74 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
     green: allIssues.filter((i) => i.severity !== 'red' && i.severity !== 'yellow').length,
   };
 
+  // 切到单章范围时带出上一次的评审报告，刷新后结论不丢
+  useEffect(() => {
+    if (scope !== 'chapter' || !chapterId) return;
+    let alive = true;
+    latestReviewReportAction(work.id, chapterId).then((res) => {
+      if (!alive || !res.ok || !res.report) return;
+      setAiIssues(res.report.issues);
+      setReviewMeta({
+        score: res.report.score,
+        verdict: res.report.verdict,
+        cost: 0,
+        model: '',
+        strengths: res.report.strengths,
+      });
+      setRunInfo(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [scope, chapterId, work.id]);
+
   const runCheck = () =>
     start(async () => {
-      const res = await consistencyAction(work.id, volumeId);
+      setBatchProgress(null);
+      if (scope === 'chapter') {
+        if (!chapterId) return toast('先选择要审的章节', 'error');
+        let reportId: number | null = null;
+        let all: any[] = [];
+        let cost = 0;
+        let model = '';
+        let score = 0;
+        let verdict = '';
+        let strengths: string[] = [];
+        let total = 0;
+        let index = 0;
+        // 分批推进：每批独立结算，失败只影响当前批
+        while (index < 64) {
+          const res = await reviewChapterBatchAction({ workId: work.id, chapterId, reportId, batchIndex: index, modelId });
+          if (!res.ok) {
+            toast(`${res.error}${all.length ? `（已完成 ${all.length} 条结论已保存）` : ''}`, 'error');
+            break;
+          }
+          reportId = res.reportId;
+          total = res.progress.total;
+          all = all.filter((x) => !res.issues.some((n) => n.para === x.para && n.issue === x.issue)).concat(res.issues);
+          cost += res.meta.cost ?? 0;
+          model = res.meta.model;
+          score = res.score;
+          verdict = res.verdict;
+          strengths = res.strengths;
+          setAiIssues([...all]);
+          setBatchProgress(res.progress);
+          if (res.progress.done >= total) break;
+          index = res.progress.done;
+        }
+        if (reportId) {
+          setReviewMeta({ score, verdict, cost, model, strengths });
+          setRunInfo(null);
+          toast(`本章评审完成 · ${score} 分 · ${all.length} 条问题${cost ? ` · ${cost} 积分` : ''}`, 'success');
+          router.refresh();
+        }
+        return;
+      }
+      const res = await consistencyAction(work.id, scope === 'book' ? null : volumeId, modelId);
       if (res.ok) {
         setAiIssues(res.aiIssues || []);
         setRunInfo(res.meta);
+        setReviewMeta(null);
         toast(`一致性审查完成 · 发现 ${res.aiIssues?.length ?? 0} 条 AI 疑似问题`, 'success');
         router.refresh();
       } else toast(res.error || '审查失败', 'error');
@@ -180,23 +250,44 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
         <div className="space-y-4">
           <Card>
             <SectionHeading
-              title="卷级一致性审查"
-              desc="整卷正文连同五类记忆文件全量喂入，按六项清单输出疑似问题，标注出处章节与原文片段。"
+              title="AI 审稿 · 一致性审查"
+              desc="单章按段落定位、卷/全书按章节定位；与下方规则检查合并成同一份问题清单，不另立一套结论。"
               action={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <AiModelPicker models={data.models} value={modelId} onChange={setModelId} compact />
                   <Select
-                    className="!w-auto !max-w-[150px] !py-1.5 !text-[11px]"
-                    value={volumeId ? String(volumeId) : ''}
-                    onChange={(v) => setVolumeId(v ? Number(v) : null)}
-                    menuWidth={200}
-                    ariaLabel="审查范围"
+                    className="!w-auto !max-w-[110px] !py-1.5 !text-[11px]"
+                    value={scope}
+                    onChange={(v) => setScope((v || 'volume') as 'chapter' | 'volume' | 'book')}
+                    menuWidth={140}
+                    ariaLabel="审稿范围"
                     options={[
-                      ...volumes.map((v) => ({ value: String(v.id), label: v.title })),
-                      { value: '', label: '全书' },
+                      { value: 'chapter', label: '单章' },
+                      { value: 'volume', label: '所选卷' },
+                      { value: 'book', label: '全书' },
                     ]}
                   />
+                  {scope === 'chapter' ? (
+                    <Select
+                      className="!w-auto !max-w-[150px] !py-1.5 !text-[11px]"
+                      value={chapterId ? String(chapterId) : ''}
+                      onChange={(v) => setChapterId(v ? Number(v) : null)}
+                      menuWidth={240}
+                      ariaLabel="选择章节"
+                      options={chapters.map((c) => ({ value: String(c.id), label: `第 ${c.idx} 章 · ${c.title}` }))}
+                    />
+                  ) : scope === 'volume' ? (
+                    <Select
+                      className="!w-auto !max-w-[150px] !py-1.5 !text-[11px]"
+                      value={volumeId ? String(volumeId) : ''}
+                      onChange={(v) => setVolumeId(v ? Number(v) : null)}
+                      menuWidth={200}
+                      ariaLabel="审查范围"
+                      options={volumes.map((v) => ({ value: String(v.id), label: v.title }))}
+                    />
+                  ) : null}
                   <button onClick={runCheck} disabled={pending} className="btn-primary shrink-0 whitespace-nowrap !py-2 !text-[11.5px]">
-                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} {pending ? '审查中' : '开始审查'}
+                    {pending ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />} {pending ? '审稿中' : '开始审稿'}
                   </button>
                 </div>
               }
@@ -206,9 +297,24 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                 本次审查使用 {runInfo.model}，消耗 {runInfo.cost} 积分。AI 疑似问题 {aiIssues?.length ?? 0} 条，另附结构化规则审查。
               </div>
             )}
+            {reviewMeta && (
+              <div className="mb-3 rounded-lg bg-white/60 px-3 py-2.5 hairline">
+                <p className="flex flex-wrap items-center gap-2 text-[10px] text-ink-500">
+                  <span className="text-[15px] font-light text-ink-900 num">{reviewMeta.score || '—'}</span>
+                  <span>分 · {reviewMeta.verdict || '暂无总评'}</span>
+                  {reviewMeta.cost > 0 && <span className="num text-ink-400">· {reviewMeta.cost} 积分</span>}
+                </p>
+                {reviewMeta.strengths.length > 0 && (
+                  <p className="mt-1 line-clamp-2 text-[9.5px] leading-relaxed text-ink-400">本章成立之处：{reviewMeta.strengths.join('；')}</p>
+                )}
+              </div>
+            )}
             {pending && (
               <div className="mb-2 flex items-center gap-2 rounded-lg bg-ink-900/[0.03] px-3 py-2 text-[9.5px] text-ink-500" role="status" aria-live="polite">
-                <Loader2 size={11} className="shrink-0 animate-spin" /> 正在全量审查，完成后下方结果会自动刷新（本次结果不会清空已存报告）。
+                <Loader2 size={11} className="shrink-0 animate-spin" />
+                {scope === 'chapter'
+                  ? `正在分批审读本章${batchProgress ? `（${batchProgress.done}/${batchProgress.total} 批）` : ''}，失败批次会自动退款。`
+                  : '正在全量审查，完成后下方结果会自动刷新（本次结果不会清空已存报告）。'}
               </div>
             )}
             {allIssues.length === 0 ? (
@@ -230,7 +336,7 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
                           <Icon size={10} />{s.short}
                         </span>
                         <Badge tone={s.badge} className="!px-2 !py-0.5 !text-[8.5px]">{issue.type}</Badge>
-                        <span className="text-[9px] text-ink-400">第 {issue.chapter} 章</span>
+                        <span className="text-[9px] text-ink-400">第 {issue.chapter} 章{issue.para ? ` · 第 ${issue.para} 段` : ''}</span>
                         {target && (
                           <Link href={`/app/works/${work.id}/chapters/${target.id}`} className="ml-auto whitespace-nowrap text-[9px] text-ink-500 hover:text-ink-900">
                             打开第 {issue.chapter} 章 <ArrowRight size={9} className="inline" />
@@ -273,6 +379,9 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
               })}
             </div>
           </Card>
+
+          <QaTextPanel data={data} kind="proofread" />
+          <QaTextPanel data={data} kind="deai" />
         </div>
 
         <aside className="space-y-4 lg:self-start">

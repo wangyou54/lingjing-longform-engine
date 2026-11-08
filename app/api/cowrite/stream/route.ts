@@ -48,6 +48,9 @@ export async function POST(req: NextRequest) {
             stream: true,
             signal: req.signal,
             modelId: typeof body.modelId === 'number' ? body.modelId : null,
+            directions: Array.isArray(body.directions) ? body.directions.map(String).slice(0, 4) : undefined,
+            targetWords: typeof body.targetWords === 'number' ? body.targetWords : undefined,
+            cursor: typeof body.cursor === 'number' ? body.cursor : null,
             onDelta: (text: string) => send({ type: 'delta', text }),
           }
         );

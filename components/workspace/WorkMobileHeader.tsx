@@ -5,7 +5,7 @@ import { ChevronDown } from 'lucide-react';
 import { Badge } from '@/components/ui/primitives';
 import { Modal } from '@/components/ui/Modal';
 import { WorkCover } from '@/components/ui/WorkCover';
-import { cn, coverStyle, fmt } from '@/lib/utils';
+import { cn, fmt } from '@/lib/utils';
 import { wordLabel } from '@/lib/plan';
 import type { Work } from '@/lib/types';
 
@@ -35,7 +35,6 @@ export default function WorkMobileHeader({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
-  const c = coverStyle(work.cover_style);
   const st = STATUS[work.status] || { label: work.status, tone: 'default' as const };
   const pct = plan.totalWords > 0 ? Math.min(100, Math.round((stats.totalWords / plan.totalWords) * 100)) : 0;
 
@@ -70,16 +69,11 @@ export default function WorkMobileHeader({
           <WorkCover
             coverUrl={work.cover_url}
             title={work.title}
-            className="flex h-[54px] w-[40px] flex-col justify-between overflow-hidden rounded-[5px] p-1.5 shadow-sm"
-            style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
-          >
-            <span className="text-[5.5px] uppercase tracking-[0.14em]" style={{ color: c.ink, opacity: 0.55 }}>
-              {work.genre}
-            </span>
-            <span className="line-clamp-2 font-serif text-[8px] font-medium leading-[1.25]" style={{ color: c.ink }}>
-              {work.title}
-            </span>
-          </WorkCover>
+            genre={work.genre}
+            coverStyleKey={work.cover_style}
+            preset="mobile"
+            priority
+          />
         </button>
 
         <div className="min-w-0 flex-1">
@@ -156,17 +150,10 @@ export default function WorkMobileHeader({
           <WorkCover
             coverUrl={work.cover_url}
             title={work.title}
-            className="flex h-[300px] w-[214px] flex-col justify-between overflow-hidden rounded-xl p-4 shadow-md"
-            style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
-          >
-            <span className="text-[8px] uppercase tracking-[0.18em]" style={{ color: c.ink, opacity: 0.55 }}>
-              {work.genre}
-            </span>
-            <span className="font-serif text-[24px] font-medium leading-[1.3]" style={{ color: c.ink }}>
-              {work.title}
-            </span>
-            <span className="h-[3px] w-7 rounded-full" style={{ background: c.accent, opacity: 0.8 }} />
-          </WorkCover>
+            genre={work.genre}
+            coverStyleKey={work.cover_style}
+            preset="mobileLarge"
+          />
         </div>
       </Modal>
     </div>

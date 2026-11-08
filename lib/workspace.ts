@@ -1,5 +1,5 @@
 import { getDb } from './db';
-import { MODEL_USABLE_SQL } from './billing';
+import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from './billing';
 import { buildMemoryBundle, memoryStats } from './memory';
 import { structuralIssues, rhythmHealth, pitfallState, goldenThree } from './checks';
 import { writingStats } from './writing-stats';
@@ -313,7 +313,11 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
   const foreshadowings = db.prepare(`SELECT * FROM foreshadowings WHERE work_id = ? ORDER BY due_chapter`).all(workId) as Foreshadowing[];
   const timeline = db.prepare(`SELECT * FROM timeline WHERE work_id = ? ORDER BY chapter_idx, id`).all(workId) as TimelineEntry[];
   const characterStates = db
-    .prepare(`SELECT cs.* FROM character_states cs WHERE cs.work_id = ? ORDER BY cs.id DESC`)
+    .prepare(
+      `SELECT cs.*, c.idx AS chapter_idx, c.title AS chapter_title
+       FROM character_states cs LEFT JOIN chapters c ON c.id = cs.chapter_id
+       WHERE cs.work_id = ? ORDER BY cs.id DESC`
+    )
     .all(workId) as CharacterState[];
   const summaries = db
     .prepare(
@@ -410,8 +414,9 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
     db
       .prepare(
         `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, price_in, price_out, price_unit,
-                kind, group_name, enabled, is_default, whitelist_only, notes, status
-         FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`
+                kind, group_name, enabled, is_default, whitelist_only, notes, status,
+                probe_status, probe_at, probe_error_code, probe_error
+         FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`
       )
       .all() as any[]
   ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
@@ -419,8 +424,9 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
     db
       .prepare(
         `SELECT id, provider, model_id, label, input_rate, output_rate, per1000, price_in, price_out, price_unit,
-                kind, group_name, enabled, is_default, whitelist_only, notes, status, image_tokens
-         FROM models WHERE kind = 'image' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`
+                kind, group_name, enabled, is_default, whitelist_only, notes, status, image_tokens, image_tiers,
+                probe_status, probe_at, probe_error_code, probe_error
+         FROM models WHERE kind = 'image' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`
       )
       .all() as any[]
   ).map((m) => ({ ...m, tier: 'unified', api_key: null, api_base: null })) as ModelConfig[];
@@ -456,7 +462,7 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
   const issues = needs.has('issues') ? structuralIssues(workId) : [];
   const rhythm = needs.has('rhythm') ? rhythmHealth(workId) : EMPTY_RHYTHM;
   const pitfalls = needs.has('pitfalls')
-    ? pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null)
+    ? pitfallState(workId, nextChapter?.id ?? null, nextChapter?.volume_id ?? null, memoryBundle ?? undefined)
     : EMPTY_PITFALLS;
   const golden = needs.has('golden') ? goldenThree(workId) : [];
   const longform = needs.has('longform') ? longformHealth(workId) : EMPTY_LONGFORM;

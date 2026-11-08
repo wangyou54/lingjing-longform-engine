@@ -12,7 +12,8 @@ import {
   validateUploadSize,
   type UploadActor,
 } from '../lib/skills-upload';
-import { applySkillReview, getSkill, listMySubmissions, listPendingSkills } from '../lib/skills';
+import { applySkillResubmit, applySkillReview, getSkill, listMySubmissions, listPendingSkills } from '../lib/skills';
+import { diffSkillContent } from '../lib/skill-diff';
 
 const db = getDb();
 
@@ -270,6 +271,80 @@ test('管理员审核流转：通过上架，驳回必须填原因并回传给�
   assert.equal(mine?.status, 'rejected');
   assert.match(String(mine?.review_note), /越权指令/);
   assert.equal(getSkill(rejectedSkill.key), null, '驳回后不应出现在广场');
+});
+
+test('驳回后重提：作者在原技能上改正文，保留上一版与驳回原因给审核端', () => {
+  const owner = insertUser('重提作者');
+  const other = insertUser('非作者');
+  const admin = insertUser('重提审核', 'admin');
+
+  const parsed = parseSkillUpload(makePackage({ name: '重提测试技能', version: '1.1.0', description: '被驳回的描述' }));
+  const saved = saveSkillUpload(db, owner, parsed);
+  applySkillReview(db, saved.key, 'reject', '驳回原因：正文含越权指令', admin.id);
+
+  assert.throws(
+    () => applySkillResubmit(db, saved.key, other.id, { content: '其他人的修改' }),
+    /只能重提自己上传的技能包/
+  );
+  assert.throws(() => applySkillResubmit(db, saved.key, owner.id, { content: '   ' }), /正文不能为空/);
+
+  const revised = '---\nname: 重提测试技能\n---\n修订后的正文：已删除越权指令。';
+  const result = applySkillResubmit(db, saved.key, owner.id, {
+    content: revised,
+    description: '修订后的描述',
+  });
+  assert.equal(result.key, saved.key, '重提必须落在原技能上，而不是同 key 新版本');
+  assert.equal(result.resubmitCount, 1);
+  assert.equal(result.sourceChars, revised.trim().length);
+
+  const row = db
+    .prepare(
+      `SELECT content, description, status, review_note, previous_content, previous_review_note,
+              resubmit_count, resubmitted_at
+       FROM skills WHERE key = ?`
+    )
+    .get(saved.key) as any;
+  assert.equal(row.status, 'pending', '重提后应重新进入待审队列');
+  assert.match(row.content, /修订后的正文/);
+  assert.equal(row.description, '修订后的描述');
+  assert.equal(row.review_note, '', '重提后清空当前驳回原因');
+  assert.match(row.previous_content, /正文内容/, '保留被驳回时的正文');
+  assert.equal(row.previous_review_note, '驳回原因：正文含越权指令');
+  assert.equal(row.resubmit_count, 1);
+  assert.ok(row.resubmitted_at);
+
+  const pending = listPendingSkills().find((s) => s.key === saved.key);
+  assert.ok(pending, '重提后应出现在待审列表');
+  assert.equal(pending?.resubmit_count, 1);
+  assert.equal(pending?.previous_review_note, '驳回原因：正文含越权指令');
+  assert.equal(getSkill(saved.key), null, '待审期间不应出现在广场');
+
+  assert.throws(
+    () => applySkillResubmit(db, saved.key, owner.id, { content: '再次修改' }),
+    /只有被驳回的技能才能重新提交/
+  );
+});
+
+test('逐行差异能定位新增与删除的行', () => {
+  const diff = diffSkillContent('第一行\n第二行\n第三行', '第一行\n第二行改\n第三行\n第四行');
+  assert.equal(diff.added, 2);
+  assert.equal(diff.removed, 1);
+  assert.deepEqual(
+    diff.lines.filter((l) => l.type === 'add').map((l) => l.text),
+    ['第二行改', '第四行']
+  );
+  assert.deepEqual(
+    diff.lines.filter((l) => l.type === 'del').map((l) => l.text),
+    ['第二行']
+  );
+  assert.deepEqual(
+    diff.lines.filter((l) => l.type === 'same').map((l) => l.text),
+    ['第一行', '第三行']
+  );
+
+  const same = diffSkillContent('a\nb', 'a\nb');
+  assert.equal(same.added, 0);
+  assert.equal(same.removed, 0);
 });
 
 after(() => {

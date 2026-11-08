@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ShieldCheck, Cpu, Keyboard, Database } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { MODEL_USABLE_SQL } from '@/lib/billing';
+import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from '@/lib/billing';
 import { timeAgo } from '@/lib/utils';
 import { PLAN_INFO } from '@/lib/pricing';
 import { ProfileForm, MemoryBudgetForm, ModelLockList, PasswordForm, LogoutButton } from '@/components/settings/SettingsForms';
@@ -20,7 +20,9 @@ export default async function SettingsPage() {
        ORDER BY updated_at DESC`
     )
     .all(user.id) as Work[];
-  const models = db.prepare(`SELECT id, label FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`).all() as { id: number; label: string }[];
+  const models = db
+    .prepare(`SELECT id, label, price_in, is_default FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`)
+    .all() as { id: number; label: string; price_in: number; is_default: number }[];
   const plan = PLAN_INFO[user.plan];
 
   return (
@@ -96,6 +98,17 @@ export default async function SettingsPage() {
                 </div>
               </div>
             ))}
+          </div>
+          <div className="mt-4 rounded-xl bg-white/55 p-3 hairline">
+            <div className="flex flex-wrap items-center gap-2">
+              <a href="/api/account/export" className="btn-secondary !py-1.5 !text-[11.5px]" download>
+                导出我的全部数据（JSON）
+              </a>
+              <span className="text-[10px] text-ink-400">含作品、章节正文、人物、世界观、时间线与摘要</span>
+            </div>
+            <p className="mt-2 text-[10px] leading-relaxed text-ink-400">
+              数据恢复不提供在线上传：覆盖线上库有误操作风险，需要管理员用数据库备份离线处理。单部作品仍可在发布页导出 TXT / Word / EPUB 等格式。
+            </p>
           </div>
           <div className="mt-4 text-[9.5px] text-ink-300">最后登录会话创建于 {timeAgo(user.created_at)}</div>
         </Card>

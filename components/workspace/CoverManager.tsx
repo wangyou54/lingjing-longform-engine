@@ -1,6 +1,6 @@
-'use client';
+﻿'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Image as ImageIcon, Loader2, Sparkles, Trash2, Upload, X, RefreshCw, Check } from 'lucide-react';
 import {
@@ -13,6 +13,7 @@ import { AiModelPicker, resolveDefaultModel } from '@/components/workspace/AiMod
 import { ConfirmDialog, Modal } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
 import { Badge } from '@/components/ui/primitives';
+import { WorkCover } from '@/components/ui/WorkCover';
 import { ChipGroup } from '@/components/ui/ChipGroup';
 import { useToast } from '@/components/ui/Toast';
 import { COVER_SIZES, COVER_STYLES, shouldConfirmCoverOverwrite } from '@/lib/cover-constants';
@@ -29,7 +30,16 @@ import {
   type CoverTitlePosition,
 } from '@/lib/cover-art';
 import type { ModelConfig } from '@/lib/types';
-import { cn, coverStyle } from '@/lib/utils';
+import {
+  findTier,
+  formatPrice,
+  getTierPreset,
+  parseImageTierConfig,
+  tierDimensions,
+  tierLabel,
+  tierSizeText,
+} from '@/lib/image-tiers';
+import { cn } from '@/lib/utils';
 
 interface Candidate {
   dataUrl: string;
@@ -68,6 +78,7 @@ export default function CoverManager({
   const [extra, setExtra] = useState('');
   const [style, setStyle] = useState<string>(COVER_STYLES[0].value);
   const [size, setSize] = useState<string>(COVER_SIZES[0].value);
+  const [tier, setTier] = useState('');
   const [count, setCount] = useState(2);
   const [title, setTitle] = useState(work.title);
   const [titleMode, setTitleMode] = useState<CoverTitleMode>('overlay');
@@ -88,7 +99,19 @@ export default function CoverManager({
   const [promptCost, setPromptCost] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  const c = coverStyle(work.cover_style);
+  const imageModel = imageModels.find((m) => m.id === imageModelId);
+  const tierConfig = useMemo(() => parseImageTierConfig(imageModel?.image_tiers), [imageModel?.image_tiers]);
+  const selectedTier = findTier(tierConfig, tier);
+  const selectedPreset = selectedTier ? getTierPreset(selectedTier.key) : undefined;
+  const selectedDims = selectedPreset ? tierDimensions(size, selectedPreset.longEdge) : null;
+  const tierReady = !!selectedTier && selectedTier.price > 0;
+
+  // 换模型或模型档位变化时，若当前档位不被支持就自动落到第一个可用档位
+  useEffect(() => {
+    const first = tierConfig.tiers[0]?.key ?? '';
+    setTier((prev) => (tierConfig.tiers.some((t) => t.key === prev) ? prev : first));
+  }, [tierConfig]);
+
   const anyBusy = genBusy || busy !== null || setting;
   const composed = composeCoverPrompt(fields, title.trim() || work.title, titleMode, titlePosition);
   const promptText = manualPrompt ?? composed;
@@ -140,6 +163,10 @@ export default function CoverManager({
       toast('先生成或填写提示词', 'error');
       return;
     }
+    if (!tierReady) {
+      toast('当前图像模型没有可用的清晰度档位价格，请先在管理后台配置', 'error');
+      return;
+    }
     if (genBusy) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
@@ -157,6 +184,7 @@ export default function CoverManager({
           prompt: promptText,
           modelId: imageModelId,
           size,
+          tier,
           count: replaceIndex === undefined ? count : 1,
         }),
         signal: ctrl.signal,
@@ -316,28 +344,14 @@ export default function CoverManager({
 
   return (
     <div>
-      <div
-        className={cn('relative mx-auto aspect-[3/4.2] w-[190px] overflow-hidden rounded-[7px] shadow-lift', current && '!p-0')}
-        style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
-      >
-        {current ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={current} alt={`${work.title} 封面`} className="h-full w-full object-cover" />
-        ) : (
-          <div className="flex h-full flex-col justify-between p-3.5" style={{ color: c.ink }}>
-            <span className="text-[7.5px] uppercase tracking-[0.22em]" style={{ opacity: 0.55 }}>
-              {work.genre}
-            </span>
-            <div>
-              <p className="font-serif text-[17px] font-medium leading-[1.35] tracking-[0.04em]">{work.title}</p>
-              <span className="mt-2.5 block h-[3px] w-7 rounded-full" style={{ background: c.accent, opacity: 0.85 }} />
-            </div>
-            <span className="text-[7px]" style={{ opacity: 0.45 }}>
-              主题封面 · {c.name}
-            </span>
-          </div>
-        )}
-      </div>
+      <WorkCover
+        coverUrl={current}
+        title={work.title}
+        genre={work.genre}
+        coverStyleKey={work.cover_style}
+        preset="manager"
+        className="mx-auto"
+      />
 
       <div className="mx-auto mt-3 flex w-[190px] flex-col gap-1.5">
         <input
@@ -368,11 +382,11 @@ export default function CoverManager({
           )}
         </div>
         {imageModels.length ? (
-          <p className="text-center text-[8.5px] leading-relaxed text-ink-400">AI 可生成竖版或方图，选定后才写入作品封面</p>
+          <p className="text-center text-[11px] leading-relaxed text-ink-400">AI 可生成竖版或方图，选定后才写入作品封面</p>
         ) : (
-          <p className="rounded-lg bg-amber-100/60 px-2 py-1.5 text-center text-[9px] leading-relaxed text-amber-900">
+          <p className="rounded-lg bg-amber-100/60 px-2 py-1.5 text-center text-[11px] leading-relaxed text-amber-900">
             暂未配置图像模型，AI 出图不可用；仍可上传本地封面。管理员在「管理后台 · 模型」接入
-            kind=image 并定价后会自动可用。
+            kind=image 并配置清晰度档位与价格后会自动可用。
           </p>
         )}
       </div>
@@ -397,10 +411,10 @@ export default function CoverManager({
               ) : (
                 <button
                   onClick={() => void generateCandidates()}
-                  disabled={!canEdit || !imageModels.length || !promptText.trim()}
+                  disabled={!canEdit || !imageModels.length || !promptText.trim() || !tierReady}
                   className="btn-primary !py-1.5 !text-[11px]"
                 >
-                  <ImageIcon size={11} /> 生成 {count} 张候选
+                  <ImageIcon size={11} /> 生成 {count} 张{selectedTier ? ` · ${tierLabel(selectedTier.key)}` : ''}
                 </button>
               )}
             </div>
@@ -413,7 +427,7 @@ export default function CoverManager({
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-[11px] font-medium text-ink-800">第一步 · 生成绘图提示词</p>
               {promptModel && (
-                <span className="text-[8.5px] text-ink-400">
+                <span className="text-[11px] text-ink-400">
                   {promptModel} · {promptCost} 积分
                 </span>
               )}
@@ -453,7 +467,7 @@ export default function CoverManager({
                   variant="field"
                   ariaLabel="选择书名处理方式"
                 />
-                <p className="mt-1 text-[8.5px] leading-relaxed text-ink-400">
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
                   {COVER_TITLE_MODES.find((m) => m.value === titleMode)?.hint}
                 </p>
               </div>
@@ -517,7 +531,7 @@ export default function CoverManager({
                 <div className="mt-3">
                   <div className="mb-1 flex items-center justify-between">
                     <label className="label !mb-0">最终提示词（可直接修改）</label>
-                    <span className="text-[8.5px] text-ink-400">{manualPrompt !== null ? '手动编辑中' : '按字段自动合并'}</span>
+                    <span className="text-[11px] text-ink-400">{manualPrompt !== null ? '手动编辑中' : '按字段自动合并'}</span>
                   </div>
                   <textarea
                     value={promptText}
@@ -540,7 +554,7 @@ export default function CoverManager({
           <section className="rounded-xl bg-white/50 p-3 hairline">
             <p className="mb-2 text-[11px] font-medium text-ink-800">第二步 · 出图</p>
             {!imageModels.length && (
-              <p className="mb-2 rounded-lg bg-amber-100/60 px-2.5 py-2 text-[10px] leading-relaxed text-amber-900">
+              <p className="mb-2 rounded-lg bg-amber-100/60 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900">
                 当前没有可用的图像模型，出图按钮会保持禁用。请管理员在「管理后台 · 模型」接入 kind=image 的供应商并完成定价；
                 在此之前可以先保存提示词，或直接上传本地封面。
               </p>
@@ -563,6 +577,47 @@ export default function CoverManager({
                   ariaLabel="选择封面尺寸"
                 />
               </div>
+            </div>
+            <div className="mt-3">
+              <label className="label">清晰度</label>
+              <Select
+                value={tier}
+                onChange={setTier}
+                options={tierConfig.tiers.map((t) => {
+                  const preset = getTierPreset(t.key);
+                  const dims = preset ? tierDimensions(size, preset.longEdge) : null;
+                  const priced = t.price > 0;
+                  return {
+                    value: t.key,
+                    label: `${tierLabel(t.key)}${dims ? ` · ${tierSizeText(dims)}` : ''}`,
+                    hint: priced ? `¥${formatPrice(t.price)}/张` : '未定价',
+                    disabled: !priced,
+                  };
+                })}
+                placeholder={tierConfig.tiers.length ? '选择清晰度' : '该模型未配置档位'}
+                disabled={!tierConfig.tiers.length}
+                variant="field"
+                ariaLabel="选择清晰度档位"
+              />
+              {selectedTier && selectedDims ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+                  <span className="num font-medium text-ink-800">{tierLabel(selectedTier.key)}</span>
+                  {' · '}长边 {selectedPreset?.longEdge}px
+                  {' · '}实际 {tierSizeText(selectedDims)}
+                  {' · '}每张 <span className="num text-ink-800">¥{formatPrice(selectedTier.price)}</span>
+                  {count > 1 && (
+                    <>
+                      {' · '}
+                      共 {count} 张约 <span className="num text-ink-800">¥{formatPrice(selectedTier.price * count)}</span>
+                    </>
+                  )}
+                  <span className="text-ink-400">（积分按账户会员折扣结算）</span>
+                </p>
+              ) : imageModels.length ? (
+                <p className="mt-2 rounded-lg bg-amber-100/60 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900">
+                  当前图像模型还没有配置可用的清晰度档位价格，出图不可用。请联系管理员在「管理后台 · 模型」补全档位与每档价格。
+                </p>
+              ) : null}
             </div>
             <div className="mt-3">
               <label className="label">候选张数</label>
@@ -690,3 +745,4 @@ export default function CoverManager({
     </div>
   );
 }
+

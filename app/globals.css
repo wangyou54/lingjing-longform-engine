@@ -452,3 +452,41 @@ input[type='range'] {
     scroll-behavior: auto;
   }
 }
+
+/* 落地页滚动渐显：默认可见，仅在 JS 就绪后隐藏“尚未进入视口”的内容。
+   位移只用 transform，不产生重排；减少动态效果时保持完全可见。 */
+.reveal-ready [data-reveal] {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+}
+.reveal-ready [data-reveal].is-revealed {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 0.5s var(--ease-out), transform 0.5s var(--ease-out);
+}
+.reveal-ready [data-reveal-delay='1'].is-revealed {
+  transition-delay: 50ms;
+}
+.reveal-ready [data-reveal-delay='2'].is-revealed {
+  transition-delay: 100ms;
+}
+.reveal-ready [data-reveal-delay='3'].is-revealed {
+  transition-delay: 150ms;
+}
+.reveal-ready [data-reveal-delay='4'].is-revealed {
+  transition-delay: 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal-ready [data-reveal] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* 首屏以下的整段内容延迟渲染：跳过离屏区块的样式/布局计算，滚动接近时再渲染。
+   仅影响渲染时机，不改变结构与可访问性；不支持该属性的浏览器按普通区块渲染。 */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
+}

@@ -133,7 +133,7 @@ export function PillNav({
               {item.badge ? (
                 <span
                   className={cn(
-                    'num ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] leading-none',
+                    'num ml-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[11px] leading-none',
                     active ? 'bg-white/25 text-white' : 'bg-seal-500/10 text-seal-600'
                   )}
                 >

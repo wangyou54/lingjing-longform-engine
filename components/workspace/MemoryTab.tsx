@@ -22,6 +22,7 @@ import {
   X,
   RefreshCw,
   ScanSearch,
+  Activity,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import type { Foreshadowing } from '@/lib/types';
@@ -29,11 +30,13 @@ import { appendCharacterState, deleteCharacter } from '@/lib/actions/prep';
 import { addTimelineEntry, deleteTimelineEntry, saveForeshadowing, setForeshadowingStatus, deleteForeshadowing, acceptMemoryCandidate, ignoreMemoryCandidate, runMemoryExtractionAction } from '@/lib/actions/memory';
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, Progress, SectionHeading } from '@/components/ui/primitives';
+import CharacterArcTimeline from '@/components/workspace/CharacterArcTimeline';
 import { useToast } from '@/components/ui/Toast';
 import { cn, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
 const DOMAINS = [
   { key: 'characters', label: '人物档案', icon: Users },
+  { key: 'arcs', label: '人物弧线', icon: Activity },
   { key: 'rules', label: '世界规则', icon: ShieldCheck },
   { key: 'timeline', label: '时间线', icon: Clock3 },
   { key: 'foreshadowing', label: '伏笔清单', icon: GitBranch },
@@ -179,10 +182,18 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
           )}
         </Card>
 
-        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
           {DOMAINS.map((d) => {
             const count =
-              d.key === 'characters' ? characters.length : d.key === 'rules' ? rules.length : d.key === 'timeline' ? timeline.length : foreshadowings.length;
+              d.key === 'characters'
+                ? characters.length
+                : d.key === 'arcs'
+                ? characterStates.length
+                : d.key === 'rules'
+                ? rules.length
+                : d.key === 'timeline'
+                ? timeline.length
+                : foreshadowings.length;
             return (
               <button
                 key={d.key}
@@ -197,9 +208,11 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
                   <span className={cn('num text-[16px] font-light', tab === d.key ? 'text-white' : 'text-ink-900')}>{count}</span>
                 </div>
                 <p className={cn('mt-2 text-[11px] font-medium', tab === d.key ? 'text-white' : 'text-ink-700')}>{d.label}</p>
-                <p className={cn('mt-0.5 text-[9px]', tab === d.key ? 'text-white/50' : 'text-ink-400')}>
+                <p className={cn('mt-0.5 text-[11px]', tab === d.key ? 'text-white/50' : 'text-ink-400')}>
                   {d.key === 'characters'
                     ? '实时状态与历史'
+                    : d.key === 'arcs'
+                    ? '按章节回看变化'
                     : d.key === 'rules'
                     ? '已定死 / 留白'
                     : d.key === 'timeline'
@@ -212,6 +225,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
         </div>
 
         {tab === 'characters' && <CharacterArchive data={data} />}
+        {tab === 'arcs' && <CharacterArcTimeline data={data} />}
         {tab === 'rules' && <RulesArchive data={data} />}
         {tab === 'timeline' && <TimelineArchive data={data} />}
         {tab === 'foreshadowing' && <ForeshadowArchive data={data} />}

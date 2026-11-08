@@ -2,7 +2,18 @@ import { createHash } from 'crypto';
 import { getDb } from '../db';
 import { decryptSecret, isEncryptedSecret } from '../secrets';
 import { debitUser, ensureModelUsable, getModelById, getModels, getPlanDiscount, getTaskPrice, pickImageModel, pickModel, refundUser } from '../billing';
-import { cachedCostPoints, estimateCost, estimateTokens, imageCostPoints, round3, textCostPoints } from '../pricing';
+import { cachedCostPoints, estimateCost, estimateTokens, imageTierCostPoints, round3, textCostPoints } from '../pricing';
+import {
+  findTier,
+  getTierPreset,
+  parseImageTierConfig,
+  ratioValue,
+  tierDimensions,
+  tierLabel,
+  tierUpstreamLabel,
+  validateImageTierConfig,
+  normalizeTierKey,
+} from '../image-tiers';
 import type { ModelConfig, User } from '../types';
 import { AIError } from './error';
 import { parseAnthropicStream, parseOpenAIStream } from './streams';
@@ -112,11 +123,22 @@ const REQUEST_TIMEOUT_MS = 150000;
 /** 把上游 HTTP 状态翻译成用户能看懂的中文错误 */
 function httpError(status: number, text: string): AIError {
   const detail = text.replace(/\s+/g, ' ').trim().slice(0, 160);
+  // 余额 / 额度类错误常被上游混在 400 / 401 / 403 里返回，单独识别，避免误导成 Key 失效
+  const balanceLike = /insufficient\s+(balance|quota|credit)|exceeded\s+your\s+current\s+quota|billing|arrears|余额不足|余额已用尽|欠费|配额不足|额度不足/i.test(
+    text
+  );
+  if (status === 402) {
+    return new AIError('模型账户余额或额度不足，请检查供应商账户后重试', 'INSUFFICIENT');
+  }
   if (status === 401 || status === 403) {
+    if (balanceLike) return new AIError('模型账户余额或额度不足，请检查供应商账户后重试', 'INSUFFICIENT');
     return new AIError('API Key 无效或没有该模型权限，请在设置中检查密钥与账号额度', 'AUTH_ERROR');
   }
   if (status === 404) {
     return new AIError('模型接口不存在，请检查 API Base 与模型 ID 配置', 'NOT_FOUND');
+  }
+  if (status === 408 || status === 504) {
+    return new AIError('模型服务响应超时，请稍后重试或切换模型', 'TIMEOUT');
   }
   if (status === 429) {
     return new AIError('模型服务限流或配额不足，请稍后重试或切换模型', 'RATE_LIMIT');
@@ -377,6 +399,95 @@ export async function callAnthropicStream(
 }
 
 const LIST_TIMEOUT_MS = 30000;
+
+export interface UpstreamProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+const PROBE_TIMEOUT_MS = 15000;
+const PROBE_MAX_TOKENS = 8;
+
+/**
+ * 最小请求探测：只发一次极短补全，用来判断「Key / Base / 模型 ID / 账户额度」是否真的可用。
+ * - 文本模型走 chat/completions（OpenAI 兼容）或 messages（Anthropic）；
+ * - 不重试、不流式、不写缓存，避免探测本身产生额外变量；
+ * - 失败只返回分类后的错误码与中文摘要，由调用方落库展示。
+ */
+export async function probeTextModel(
+  model: ModelConfig,
+  timeoutMs = PROBE_TIMEOUT_MS
+): Promise<UpstreamProbeResult> {
+  const started = Date.now();
+  try {
+    const creds = resolveCredentials(model);
+    if (!creds.base) throw new AIError('该模型没有配置服务地址（API Base）', 'NO_BASE');
+    if (!creds.keys.length) throw new AIError(`模型「${model.label}」还没有配置 API Key`, 'NO_KEY');
+    const proto = providerProtocolForModel(model);
+    const url = proto === 'anthropic' ? `${creds.base}/messages` : `${creds.base}/chat/completions`;
+    const headers: Record<string, string> =
+      proto === 'anthropic'
+        ? { 'Content-Type': 'application/json', 'x-api-key': creds.keys[0], 'anthropic-version': '2023-06-01' }
+        : { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` };
+    const makeBody = (tokenField: 'max_tokens' | 'max_completion_tokens', tokens: number) =>
+      proto === 'anthropic'
+        ? JSON.stringify({ model: model.model_id, max_tokens: tokens, messages: [{ role: 'user', content: 'ping' }] })
+        : JSON.stringify({
+            model: model.model_id,
+            messages: [{ role: 'user', content: 'ping' }],
+            [tokenField]: tokens,
+            stream: false,
+          });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const preferred = model.token_field === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens';
+      const send = (field: 'max_tokens' | 'max_completion_tokens', tokens: number) =>
+        fetch(url, { method: 'POST', headers, body: makeBody(field, tokens), signal: controller.signal });
+      let res = await send(preferred, PROBE_MAX_TOKENS);
+      let text = await res.text().catch(() => '');
+      // 新旧 token 字段不兼容时换一次，探测仍只发两次以内的请求
+      if (res.status === 400 && /max_tokens|max_completion_tokens|max output tokens/i.test(text)) {
+        const alt = preferred === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens';
+        res = await send(alt, Math.max(PROBE_MAX_TOKENS, 16));
+        text = await res.text().catch(() => '');
+      }
+      if (!res.ok) throw httpError(res.status, text);
+      let data: any;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new AIError('模型返回不是合法 JSON，请检查 API Base 是否正确', 'BAD_RESPONSE');
+      }
+      if (data?.error) {
+        const msg = String(data.error.message || data.error || '上游返回错误');
+        throw new AIError(msg.slice(0, 160), 'PROVIDER_ERROR');
+      }
+      const hasContent =
+        proto === 'anthropic' ? Array.isArray(data?.content) : Array.isArray(data?.choices);
+      if (!hasContent) throw new AIError('模型返回结构异常，未找到补全结果', 'BAD_RESPONSE');
+      return { ok: true, latencyMs: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    const aborted = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    const code = err instanceof AIError ? err.code : aborted ? 'TIMEOUT' : 'NETWORK';
+    const message =
+      err instanceof AIError
+        ? err.message
+        : aborted
+          ? `模型响应超时（${Math.round(timeoutMs / 1000)} 秒）`
+          : err instanceof Error
+            ? `无法连接模型服务：${err.message.slice(0, 140)}`
+            : '探测失败';
+    return { ok: false, latencyMs: Date.now() - started, errorCode: code, errorMessage: message };
+  }
+}
+
 
 /** 拉取厂商可用模型清单：OpenAI 兼容 /models；Anthropic 走同构 /v1/models。未传 Key 时回落到环境变量 */
 export async function listProviderModels(
@@ -925,7 +1036,33 @@ export interface ImageResult {
   model: string;
 }
 
-const IMAGE_TIMEOUT_MS = 180000;
+const IMAGE_TIMEOUT_MS = 240000;
+
+/** 从图片字节识别真实格式：上游 base64 常与声明的 mime 不一致，落盘扩展名跟着真实格式走 */
+function detectImageMime(buffer: Buffer): string | null {
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return 'image/png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (
+    buffer.length >= 12 &&
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/**
+ * 部分上游（OpenAI 系 gpt-image / dall-e）只接受固定尺寸，
+ * 不接受按档位长边算出的任意像素；被拒后用最接近画幅比例的通用尺寸重试一次。
+ */
+function safeImageSize(ratio: string): string {
+  const base = ratioValue(ratio);
+  if (base.width === base.height) return '1024x1024';
+  return base.height > base.width ? '1024x1536' : '1536x1024';
+}
 
 /**
  * 图像生成（封面用）。
@@ -941,7 +1078,10 @@ export async function generateImage(
   user: User,
   opts: {
     prompt: string;
+    /** 画幅比例，例如 1024x1536；实际像素由该比例与档位长边计算 */
     size?: string;
+    /** 清晰度档位 key，例如 1k / 1.5k / 2k / 4k；必须由调用方显式传入，不做默认兜底 */
+    tier?: string;
     modelId?: number | null;
     taskKey?: string;
     workId?: number | null;
@@ -959,19 +1099,40 @@ export async function generateImage(
   if (!creds.keys.length) throw new AIError(`图像模型「${model.label}」还没有配置 API Key`, 'NO_KEY');
   if (!creds.base) throw new AIError('图像模型没有配置服务地址（API Base）', 'NO_BASE');
 
-  if (model.price_unit !== 'per_image' && (model.image_tokens ?? 0) <= 0) {
+  const tierConfig = parseImageTierConfig(model.image_tiers);
+  const tierIssue = validateImageTierConfig(tierConfig);
+  if (tierIssue) {
     throw new AIError(
-      `图像模型「${model.label}」按 1M tokens 报价，请先在运营后台填写「每张估算 tokens」后再启用`,
-      'IMAGE_TOKENS_REQUIRED'
+      `图像模型「${model.label}」未配置可用的清晰度档位价格（${tierIssue}），请联系管理员在运营后台补全后再生成`,
+      'PRICE_MISSING'
     );
   }
+  const requestedKey = normalizeTierKey(opts.tier);
+  if (!requestedKey) {
+    throw new AIError('请先选择清晰度档位后再生成封面', 'IMAGE_TIER_REQUIRED');
+  }
+  const tier = findTier(tierConfig, requestedKey);
+  if (!tier) {
+    const supported = tierConfig.tiers.map((t) => tierLabel(t.key)).join(' / ');
+    throw new AIError(
+      `图像模型「${model.label}」不支持 ${tierLabel(requestedKey)} 档位；当前可选：${supported}`,
+      'IMAGE_TIER_UNSUPPORTED'
+    );
+  }
+  if (!(tier.price > 0)) {
+    throw new AIError(
+      `图像模型「${model.label}」的 ${tierLabel(tier.key)} 档位还没有配置价格，请联系管理员在运营后台补全`,
+      'PRICE_MISSING'
+    );
+  }
+  const preset = getTierPreset(tier.key);
+  if (!preset) throw new AIError(`未知清晰度档位：${tier.key}`, 'IMAGE_TIER_UNSUPPORTED');
+  const dims = tierDimensions(opts.size || '1024x1536', preset.longEdge);
+  const tierNote = `${tierLabel(tier.key)} ${dims.width}x${dims.height}`;
+  const tierPrice = tier.price;
 
   const promptTokens = estimateTokens(opts.prompt);
-  const estimate = imageCostPoints(
-    model,
-    { count: 1, inputTokens: promptTokens, outputTokens: model.price_unit === 'per_image' ? 0 : model.image_tokens },
-    user.plan
-  );
+  const estimate = imageTierCostPoints(tierPrice, user.plan, 1);
   let charged = { quotaUsed: 0, pointsUsed: 0 };
 
   if (estimate > 0 && user.role !== 'admin') {
@@ -981,7 +1142,7 @@ export async function generateImage(
     if (!balance || balance.points + balance.quota_points < estimate) {
       throw new AIError(`积分不足。本次图片生成预计需要 ${estimate} 积分。`, 'INSUFFICIENT');
     }
-    charged = debitUser(user, estimate, `${task?.name ?? '图片生成'} · ${model.label}`);
+    charged = debitUser(user, estimate, `${task?.name ?? '图片生成'} · ${model.label} · ${tierNote}`);
   }
 
   const logUsage = (status: string, note: string, points = 0, inputTokens = 0, outputTokens = 0) =>
@@ -1010,6 +1171,9 @@ export async function generateImage(
 
   let buffer: Buffer | null = null;
   let mime = 'image/png';
+  const requestedSize = `${dims.width}x${dims.height}`;
+  let actualSize = requestedSize;
+  let sizeAdapted = false;
   // 客户端中断 + 超时共用一个 controller：任一触发都会中止上游请求并进入退款分支
   const abortCtrl = new AbortController();
   const onAbort = () => abortCtrl.abort();
@@ -1019,30 +1183,107 @@ export async function generateImage(
   }
   const timer = setTimeout(() => abortCtrl.abort(), IMAGE_TIMEOUT_MS);
 
-  try {
+  const makePayload = (size?: string) => {
+    // 不传 response_format：gpt-image 系模型不认该字段会直接 400，
+    // 而它默认返回 b64_json；dall-e 默认返回 url，下面两种格式都能解析。
+    const payload: Record<string, unknown> = { model: model.model_id, prompt: opts.prompt, n: 1 };
+    if (tierConfig.mode === 'quality') {
+      // 只认 quality 的厂商：优先用管理员配置的厂商参数（如 high / 2k），留空回退档位名；不传 size
+      payload.quality = tierUpstreamLabel(tier);
+    } else if (size) {
+      // 默认传精确宽高：长边来自档位，短边按比例计算并对齐到 16，客户端无法伪造像素
+      payload.size = size;
+    }
+    return payload;
+  };
+
+  const callImage = async (payload: Record<string, unknown>): Promise<any> => {
     const res = await fetch(`${creds.base}/images/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.keys[0]}` },
       signal: abortCtrl.signal,
-      body: JSON.stringify({
-        model: model.model_id,
-        prompt: opts.prompt,
-        n: 1,
-        size: opts.size ?? '1024x1536',
-        response_format: 'b64_json',
-      }),
+      body: JSON.stringify(payload),
     });
+    const text = await res.text().catch(() => '');
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw httpError(res.status, text);
+      const err = httpError(res.status, text);
+      // 保留原始错误体，供尺寸不兼容时判断是否值得换标准尺寸重试
+      (err as AIError & { upstreamDetail?: string }).upstreamDetail = text;
+      throw err;
     }
-    const data: any = await res.json();
-    const item = data?.data?.[0];
-    if (typeof item?.b64_json === 'string' && item.b64_json) {
-      buffer = Buffer.from(item.b64_json, 'base64');
-    } else if (typeof item?.url === 'string' && item.url) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new AIError('图片接口返回不是合法 JSON，请检查 API Base 是否正确', 'BAD_RESPONSE');
+    }
+  };
+
+  try {
+    let data: any;
+    try {
+      data = await callImage(makePayload(tierConfig.mode === 'quality' ? undefined : requestedSize));
+    } catch (err) {
+      const detail = `${(err as { upstreamDetail?: string }).upstreamDetail ?? ''} ${
+        err instanceof Error ? err.message : ''
+      }`;
+      const sizeRejected =
+        tierConfig.mode === 'size' &&
+        err instanceof AIError &&
+        err.code === 'PROVIDER_ERROR' &&
+        /size|width|height|dimension|resolution|invalid value|unsupported/i.test(detail);
+      const fallback = safeImageSize(opts.size || '1024x1536');
+      if (!sizeRejected || fallback === requestedSize) throw err;
+      // 固定尺寸类上游：换最接近画幅比例的通用尺寸再试一次，避免整条出图链路直接失败
+      actualSize = fallback;
+      sizeAdapted = true;
+      try {
+        data = await callImage(makePayload(fallback));
+      } catch (retryErr) {
+        const message = retryErr instanceof Error ? retryErr.message : '图片生成失败';
+        throw new AIError(
+          `上游不接受 ${requestedSize} 尺寸，自动改用 ${fallback} 后仍失败：${message}`,
+          'PROVIDER_ERROR'
+        );
+      }
+    }
+
+    const first = data?.data?.[0] ?? data?.images?.[0] ?? data?.output?.[0];
+    const inline =
+      data?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData ??
+      data?.inline_data;
+    const rawB64 =
+      (typeof first === 'string'
+        ? /^data:image\//i.test(first)
+          ? first
+          : /^https?:/i.test(first)
+            ? ''
+            : first
+        : '') ||
+      first?.b64_json ||
+      first?.b64 ||
+      first?.base64 ||
+      first?.image_base64 ||
+      inline?.data ||
+      '';
+    const b64 = typeof rawB64 === 'string' ? rawB64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '') : '';
+    const remoteUrl =
+      typeof first === 'string'
+        ? /^https?:/i.test(first)
+          ? first
+          : ''
+        : typeof first?.url === 'string'
+          ? first.url
+          : typeof first?.image_url === 'string'
+            ? first.image_url
+            : typeof first?.image_url?.url === 'string'
+              ? first.image_url.url
+              : '';
+
+    if (b64) {
+      buffer = Buffer.from(b64, 'base64');
+    } else if (remoteUrl) {
       // 部分厂商只回 URL，这里下载下来统一存本地，避免外链过期
-      const img = await fetch(item.url, { signal: abortCtrl.signal });
+      const img = await fetch(remoteUrl, { signal: abortCtrl.signal });
       if (!img.ok) throw new AIError('图片下载失败，请重试', 'BAD_RESPONSE');
       buffer = Buffer.from(await img.arrayBuffer());
       mime = img.headers.get('content-type') || 'image/png';
@@ -1050,54 +1291,37 @@ export async function generateImage(
     if (!buffer || buffer.length < 800) {
       throw new AIError('模型没有返回有效图片，请换一个图像模型或调整描述后重试', 'EMPTY_RESPONSE');
     }
+    mime = detectImageMime(buffer) || mime;
 
-    // 图片模型优先按厂商返回的实际 token 用量结算；按张模型则固定按张数结算
+    // 档位价是唯一结算依据：每张固定按所选档位价格，不再按 token 用量二次补扣
     const usageIn = Number(data?.usage?.input_tokens ?? data?.usage?.prompt_tokens ?? 0) || 0;
     const usageOut = Number(data?.usage?.output_tokens ?? data?.usage?.completion_tokens ?? 0) || 0;
-    const actualCost =
-      model.price_unit === 'per_image'
-        ? imageCostPoints(model, { count: 1 }, user.plan)
-        : imageCostPoints(
-            model,
-            {
-              count: 1,
-              inputTokens: usageIn || promptTokens,
-              outputTokens: usageOut || model.image_tokens,
-            },
-            user.plan
-          );
-    if (user.role !== 'admin') {
-      const diff = round3(actualCost - estimate);
-      if (diff > 0.005) {
-        try {
-          const extra = debitUser(user, diff, `${task?.name ?? '图片生成'} · 用量补扣`);
-          charged = {
-            quotaUsed: charged.quotaUsed + extra.quotaUsed,
-            pointsUsed: charged.pointsUsed + extra.pointsUsed,
-          };
-        } catch {
-          // 补扣失败不阻断产出，按预扣结算
-        }
-      } else if (diff < -0.005) {
-        const refundTotal = Math.min(round3(-diff), charged.quotaUsed + charged.pointsUsed);
-        const refundPoints = Math.min(refundTotal, charged.pointsUsed);
-        const refundQuota = Math.min(round3(refundTotal - refundPoints), charged.quotaUsed);
-        if (refundPoints + refundQuota > 0) {
-          refundUser(user.id, refundQuota, refundPoints, '图片用量结算 · 退还差额');
-          charged.quotaUsed = round3(charged.quotaUsed - refundQuota);
-          charged.pointsUsed = round3(charged.pointsUsed - refundPoints);
-        }
-      }
-    }
+    const actualCost = imageTierCostPoints(tierPrice, user.plan, 1);
+    const sizeNote = `${tierLabel(tier.key)} ${actualSize}${sizeAdapted ? '（上游尺寸适配）' : ''}`;
 
-    logUsage('success', opts.note ?? '封面生成', actualCost, usageIn || promptTokens, usageOut);
+    logUsage('success', `${opts.note ?? '封面生成'} · ${sizeNote}`, actualCost, usageIn || promptTokens, usageOut);
     return { buffer, mime, cost: actualCost, model: model.label };
   } catch (err) {
     if (charged.quotaUsed || charged.pointsUsed) {
       refundUser(user.id, charged.quotaUsed, charged.pointsUsed, '封面生成失败 · 自动退还');
     }
-    logUsage('failed', opts.signal?.aborted ? '用户中断，已退款' : err instanceof Error ? err.message : '封面生成失败');
-    if (opts.signal?.aborted) throw new AIError('已中断封面生成，本次费用已退还', 'ABORTED');
+    const userAborted = !!opts.signal?.aborted;
+    // 注意：超时是我们自己的 timer 触发的 abort，此时 opts.signal 并没有被中止，
+    // 不能把它当成用户中断，否则只会看到底层 "This operation was aborted"。
+    const timedOut =
+      !userAborted && err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    const timeoutNote = `生成超时（${Math.round(IMAGE_TIMEOUT_MS / 1000)} 秒），已退款`;
+    logUsage(
+      'failed',
+      userAborted ? '用户中断，已退款' : timedOut ? timeoutNote : err instanceof Error ? err.message : '封面生成失败'
+    );
+    if (userAborted) throw new AIError('已中断封面生成，本次费用已退还', 'ABORTED');
+    if (timedOut) {
+      throw new AIError(
+        `图片生成超时（${Math.round(IMAGE_TIMEOUT_MS / 1000)} 秒），本次不计费。可稍后重试、减少候选张数，或换用更快的图像模型`,
+        'TIMEOUT'
+      );
+    }
     throw err instanceof AIError ? err : new AIError(err instanceof Error ? err.message : '封面生成失败', 'PROVIDER_ERROR');
   } finally {
     clearTimeout(timer);

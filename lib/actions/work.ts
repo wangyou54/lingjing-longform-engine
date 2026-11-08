@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
 import { assertWorkManager, assertWorkOwner, getCurrentUser } from '../auth';
 import { logActivity } from '../activity';
+import { pruneChapterTrash } from '../chapter-trash';
 import type { Work } from '../types';
 
 async function user() {
@@ -353,6 +354,9 @@ export async function deleteChapter(chapterId: number) {
       return Number(info.lastInsertRowid);
     })();
 
+    // 快照会随删除累积：每次删除后按「每作品 20 条 / 30 天」清理一次
+    pruneChapterTrash(ch.work_id);
+
     logActivity(ch.work_id, u.id, 'chapter_delete', `删除第 ${ch.idx} 章《${ch.title}》，正文/版本/摘要已快照到回收站 #${trashId}`, {
       chapterId,
       trashId,
@@ -404,8 +408,30 @@ export async function restoreChapterFromTrash(trashId: number) {
 
     logActivity(row.work_id, u.id, 'chapter_delete', `从回收站 #${trashId} 恢复章节`, { trashId, chapterId: row.chapter_id });
     touch(row.work_id);
+    revalidatePath('/app/archive');
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '恢复失败' };
+  }
+}
+
+/** 彻底删除回收站条目：连同快照里的正文/版本/摘要一起销毁，不可恢复 */
+export async function purgeChapterTrash(trashId: number) {
+  try {
+    const u = await user();
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM chapter_trash WHERE id = ?`).get(trashId) as
+      | { work_id: number; chapter_idx: number; title: string }
+      | undefined;
+    if (!row) return { ok: false, error: '回收站记录不存在' };
+    assertWorkManager(row.work_id, u);
+    db.prepare(`DELETE FROM chapter_trash WHERE id = ?`).run(trashId);
+    logActivity(row.work_id, u.id, 'chapter_delete', `彻底删除回收站快照 #${trashId}（第 ${row.chapter_idx} 章《${row.title}》）`, {
+      trashId,
+    });
+    revalidatePath('/app/archive');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '删除失败' };
   }
 }

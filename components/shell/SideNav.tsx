@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { WorkCover } from '@/components/ui/WorkCover';
-import { cn, coverStyle } from '@/lib/utils';
+import { cn } from '@/lib/utils';
 import { logoutAction } from '@/lib/actions/auth';
 
 interface SideWork {
@@ -42,7 +42,7 @@ export function SideNav({
     { href: '/app/skills', label: '技能广场', icon: Package },
     { href: '/app/styles', label: '文风广场', icon: Palette },
     { href: '/app/review', label: '随身审阅', icon: ClipboardCheck },
-    { href: '/app/archive', label: '作品回收站', icon: Archive },
+    { href: '/app/archive', label: '回收站', icon: Archive },
     { href: '/app/billing', label: '算力与计费', icon: Sparkles },
     { href: '/app/settings', label: '设置', icon: Settings },
   ];
@@ -82,7 +82,6 @@ export function SideNav({
 
       <div className="mt-2 flex-1 space-y-1 overflow-y-auto">
         {works.slice(0, 6).map((w) => {
-          const c = coverStyle(w.cover_style);
           return (
             <Link
               key={w.id}
@@ -95,11 +94,11 @@ export function SideNav({
               <WorkCover
                 coverUrl={w.cover_url}
                 title={w.title}
-                className="flex h-8 w-6 shrink-0 items-end justify-center rounded-[4px] pb-0.5 text-[7px]"
-                style={{ background: `linear-gradient(150deg, ${c.from}, ${c.to})`, color: c.ink }}
-              >
-                <span className="opacity-80">{w.title.slice(0, 2)}</span>
-              </WorkCover>
+                genre={w.genre}
+                coverStyleKey={w.cover_style}
+                preset="side"
+                className="shrink-0"
+              />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12.5px] font-medium text-ink-700">{w.title}</span>
                 <span className="mt-0.5 block truncate text-[10px] text-ink-400">{w.genre}</span>

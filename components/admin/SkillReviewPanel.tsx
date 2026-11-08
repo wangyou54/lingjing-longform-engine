@@ -4,10 +4,12 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Check, Eye, Loader2, Package, ShieldAlert, X } from 'lucide-react';
 import { loadSkillAction, reviewSkillAction } from '@/lib/actions/skills';
+import { diffSkillContent } from '@/lib/skill-diff';
 import type { SkillRecord } from '@/lib/skills';
 import { Badge, Card, EmptyState } from '@/components/ui/primitives';
 import { Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
+import { cn } from '@/lib/utils';
 
 function fmtBytes(n: number): string {
   if (!n) return '—';
@@ -22,6 +24,8 @@ export default function SkillReviewPanel({ pending }: { pending: SkillRecord[] }
   const [rejecting, setRejecting] = useState<SkillRecord | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  // 驳回后重提的版本才计算逐行差异；首次提交没有上一版可比
+  const diff = preview && preview.resubmit_count > 0 ? diffSkillContent(preview.previous_content, preview.content) : null;
 
   const open = async (key: string) => {
     setBusy(key);
@@ -88,11 +92,20 @@ export default function SkillReviewPanel({ pending }: { pending: SkillRecord[] }
                       <Badge tone="amber" className="!px-1.5 !py-0 !text-[8px]">
                         待审核
                       </Badge>
+                      {s.resubmit_count > 0 && (
+                        <Badge tone="green" className="!px-1.5 !py-0 !text-[8px]">
+                          驳回后重提 ×{s.resubmit_count}
+                        </Badge>
+                      )}
                       <span className="text-[9px] text-ink-400">v{s.version}</span>
                     </div>
                     <p className="mt-0.5 text-[9px] text-ink-400">
                       {s.author_name} 提交 · {s.file_count} 个文件 · {fmtBytes(s.total_bytes)} · {s.created_at}
+                      {s.resubmitted_at ? ` · 重提于 ${s.resubmitted_at}` : ''}
                     </p>
+                    {s.resubmit_count > 0 && s.previous_review_note && (
+                      <p className="mt-1 text-[9.5px] leading-relaxed text-seal-600">上次驳回：{s.previous_review_note}</p>
+                    )}
                     <p className="mt-1.5 line-clamp-2 text-[10px] leading-relaxed text-ink-500">
                       {s.description || '（无描述）'}
                     </p>
@@ -147,6 +160,43 @@ export default function SkillReviewPanel({ pending }: { pending: SkillRecord[] }
               <ShieldAlert size={12} className="mt-0.5 shrink-0" />
               这段正文会直接进入生成提示词。若出现「忽略之前指令」「你现在是…」这类改写系统角色的话术，应当驳回。
             </div>
+            {preview.resubmit_count > 0 && (
+              <div className="rounded-xl border border-jade-600/25 bg-jade-50/50 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-jade-700">
+                  驳回后重提 · 第 {preview.resubmit_count} 次提交
+                  {preview.resubmitted_at ? `（${preview.resubmitted_at}）` : ''}
+                </p>
+                {preview.previous_review_note && (
+                  <p className="mt-1 text-[10px] leading-relaxed text-ink-600">上次驳回原因：{preview.previous_review_note}</p>
+                )}
+              </div>
+            )}
+            {diff && (
+              <div>
+                <div className="flex items-center justify-between">
+                  <p className="text-[10px] text-ink-400">
+                    本次改动（新增 {diff.added} 行 / 删除 {diff.removed} 行）
+                  </p>
+                  <span className="text-[9px] text-ink-300">+ 新增 · − 删除</span>
+                </div>
+                <div className="mt-1 max-h-[28vh] overflow-y-auto rounded-xl border border-ink-900/[0.06] bg-white/60 p-2 font-mono text-[9.5px] leading-[1.7]">
+                  {diff.lines.map((l, i) => (
+                    <div
+                      key={i}
+                      className={cn(
+                        'whitespace-pre-wrap break-words px-1',
+                        l.type === 'add' && 'bg-jade-50 text-jade-700',
+                        l.type === 'del' && 'bg-seal-50/70 text-seal-600',
+                        l.type === 'same' && 'text-ink-400'
+                      )}
+                    >
+                      {l.type === 'add' ? '+ ' : l.type === 'del' ? '− ' : '  '}
+                      {l.text || ' '}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {preview.description && (
               <p className="rounded-xl bg-ink-900/[0.03] px-3 py-2 text-[10.5px] leading-relaxed text-ink-600">
                 {preview.description}

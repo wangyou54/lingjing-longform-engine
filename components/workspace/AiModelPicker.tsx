@@ -86,7 +86,6 @@ export function AiModelPicker({ models, value, onChange, label = '生成模型',
         options={models.map((m) => ({
           value: String(m.id),
           label: m.label,
-          group: m.group_name || undefined,
           hint: m.whitelist_only ? '仅会员' : undefined,
         }))}
         placeholder={isImage ? '选择图像模型' : '选择模型'}

@@ -159,6 +159,7 @@ export function ConfirmDialog({
   desc,
   confirmText = '确认删除',
   cancelText = '取消',
+  requireText,
 }: {
   open: boolean;
   onClose: () => void;
@@ -167,7 +168,15 @@ export function ConfirmDialog({
   desc?: string;
   confirmText?: string;
   cancelText?: string;
+  /** 传入后必须手动输入同样内容才能确认，用于清空一类不可逆操作 */
+  requireText?: string;
 }) {
+  const [typed, setTyped] = useState('');
+  useEffect(() => {
+    if (!open) setTyped('');
+  }, [open]);
+  const matched = !requireText || typed.trim() === requireText;
+  const inputId = useId();
   return (
     <Modal
       open={open}
@@ -177,13 +186,15 @@ export function ConfirmDialog({
       width="max-w-md"
       footer={
         <>
-          <button type="button" className="btn-secondary" onClick={onClose} data-autofocus>
+          <button type="button" className="btn-secondary" onClick={onClose} data-autofocus={requireText ? undefined : true}>
             {cancelText}
           </button>
           <button
             type="button"
-            className="btn-danger-solid"
+            disabled={!matched}
+            className="btn-danger-solid disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() => {
+              if (!matched) return;
               onConfirm();
               onClose();
             }}
@@ -193,9 +204,26 @@ export function ConfirmDialog({
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-ink-600">
-        {desc ?? '该操作不可撤销，请确认后继续。'}
-      </p>
+      {requireText ? (
+        <>
+          <label htmlFor={inputId} className="text-[13px] leading-relaxed text-ink-600">
+            请输入「{requireText}」以确认：
+          </label>
+          <input
+            id={inputId}
+            className="field mt-2"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            autoComplete="off"
+            data-autofocus
+          />
+          <p className="mt-2 text-[11px] text-ink-400">输入不匹配时确认按钮不可点击。</p>
+        </>
+      ) : (
+        <p className="text-[13px] leading-relaxed text-ink-600">
+          {desc ?? '该操作不可撤销，请确认后继续。'}
+        </p>
+      )}
     </Modal>
   );
 }

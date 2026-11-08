@@ -3,7 +3,15 @@
 import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
 import { getCurrentUser, workRoleFor } from '../auth';
-import { applySkillReview, getSkillAnyStatus, listMySubmissions, listPendingSkills, listSkills } from '../skills';
+import {
+  applySkillResubmit,
+  applySkillReview,
+  getSkillAnyStatus,
+  listMySubmissions,
+  listPendingSkills,
+  listSkills,
+  skillAvailability,
+} from '../skills';
 
 /** 广场详情：SKILL.md 与参考资料体量较大，列表页不带，点开时按需取 */
 export async function loadSkillAction(key: string) {
@@ -16,7 +24,7 @@ export async function loadSkillAction(key: string) {
     if (skill.status !== 'published' && u.role !== 'admin' && skill.owner_id !== u.id) {
       return { ok: false as const, error: '技能包不存在或还在审核中' };
     }
-    return { ok: true as const, skill };
+    return { ok: true as const, skill, availability: skillAvailability(skill) };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '读取失败' };
   }
@@ -62,6 +70,25 @@ export async function reviewSkillAction(key: string, decision: 'approve' | 'reje
     return { ok: true as const, status: result.status };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '审核失败' };
+  }
+}
+
+/** 驳回后重提：作者直接改原技能的正文，旧版与驳回原因会保留给审核端核对 */
+export async function resubmitSkillAction(key: string, input: { content: string; description?: string }) {
+  try {
+    const u = await getCurrentUser();
+    if (!u) return { ok: false as const, error: '请先登录' };
+    const db = getDb();
+    const result = applySkillResubmit(db, key, u.id, input);
+    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '驳回后重提技能包', ?)`).run(
+      u.id,
+      `${key} · v${result.version} · 第 ${result.resubmitCount} 次重提 · ${result.sourceChars} 字 · 重新进入待审`
+    );
+    revalidatePath('/app/skills');
+    revalidatePath('/admin/skills');
+    return { ok: true as const, ...result };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '重新提交失败' };
   }
 }
 

@@ -42,6 +42,7 @@ export default async function AdminDashboard() {
         desc="模型路由、算力消耗、用户账务与提示词版本，一处查看。"
         actions={
           <>
+            <a href="/api/admin/backup" className="btn-secondary" title="生成一致性快照并下载，不修改线上库">下载数据库备份</a>
             <Link href="/admin/models" className="btn-secondary">模型与网关</Link>
             <Link href="/admin/users" className="btn-primary">用户与账务 <ArrowRight size={13} /></Link>
           </>

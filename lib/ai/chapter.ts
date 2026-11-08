@@ -13,7 +13,7 @@ export async function generateChapterContent(user: User, chapterId: number, mode
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
   const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
-  const { prompt, blocks } = buildChapterPrompt(bundle);
+  const { prompt, blocks, skillReport } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
   const result: GenerateResult = await generate({
     taskKey: 'write_chapter',
@@ -51,7 +51,7 @@ export async function generateChapterContent(user: User, chapterId: number, mode
     const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
     for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
   }
-  return { ...result, chapter, prompt, blocks, stats };
+  return { ...result, chapter, prompt, blocks, stats, skillReport };
 }
 
 /**
@@ -106,7 +106,7 @@ export async function generateChapterStream(
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
   const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
-  const { prompt, blocks } = buildChapterPrompt(bundle);
+  const { prompt, blocks, skillReport } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
 
   const result = await generateStream(
@@ -150,7 +150,7 @@ export async function generateChapterStream(
     const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
     for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
   }
-  return { ...result, chapter, stats, words };
+  return { ...result, chapter, stats, words, skillReport };
 }
 
 /**
@@ -173,7 +173,7 @@ export async function generateChapterSegments(
   assertWorkOwner(chapter.work_id, user);
 
   const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
-  const { prompt: basePrompt } = buildChapterPrompt(bundle);
+  const { prompt: basePrompt, skillReport } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
 
   const target = Math.max(1200, bundle.work.chapter_words || 3000);
@@ -287,6 +287,7 @@ ${tail || '（这是本章开头，还没有任何内容）'}
     words,
     segments: total,
     stats,
+    skillReport,
     cost: Math.round(totalCost * 10) / 10,
     inputTokens: lastIn,
     outputTokens: lastOut,

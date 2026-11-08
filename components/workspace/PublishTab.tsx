@@ -28,7 +28,7 @@ import { Select } from '@/components/ui/Select';
 import { useToast } from '@/components/ui/Toast';
 import { cn, countWords, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
-type ExportFormat = 'txt' | 'md' | 'docx' | 'split' | 'epub' | 'pdf';
+type ExportFormat = 'txt' | 'md' | 'docx' | 'split' | 'epub' | 'pdf' | 'comments';
 
 const EXPORT_EXT: Record<ExportFormat, string> = {
   txt: 'txt',
@@ -37,16 +37,24 @@ const EXPORT_EXT: Record<ExportFormat, string> = {
   split: 'zip',
   epub: 'epub',
   pdf: 'pdf',
+  comments: 'md',
 };
 
 const EXPORT_LABEL: Record<ExportFormat, string> = {
   txt: 'TXT',
   md: 'Markdown',
   docx: 'Word',
-  split: '分章 ZIP',
+  split: 'ZIP',
   epub: 'EPUB',
   pdf: 'PDF',
+  comments: '批注',
 };
+
+const SCRIPT_OPTIONS = [
+  { value: 'original', label: '保持原文' },
+  { value: 'simplified', label: '转简体' },
+  { value: 'traditional', label: '转繁体' },
+] as const;
 
 const PLATFORM_REF: Record<string, { words: string; opening: string; rhythm: string }> = {
   起点中文网: { words: '单章 2500—4000 字，重要章节可到 5000', opening: '第一章 3000 字内抛出核心冲突或金手指，前 3 章完成第一次小高潮', rhythm: '日更 4000—6000 字，每章结尾挂钩，每 3—5 章一个小高潮' },
@@ -78,6 +86,8 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
   });
   const [pending, start] = useTransition();
   const [exporting, setExporting] = useState<string | null>(null);
+  const [scriptMode, setScriptMode] = useState<'original' | 'simplified' | 'traditional'>('original');
+  const [exportVolume, setExportVolume] = useState<string>('all');
   const { toast } = useToast();
   const router = useRouter();
   const titleAssets = assets.filter((a) => a.kind === 'title');
@@ -169,13 +179,16 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
     });
 
   /**
-   * 六种格式统一走 fetch 下载：失败时能读取服务端返回的可读原因并 toast，
+   * 七种格式统一走 fetch 下载：失败时能读取服务端返回的可读原因并 toast，
    * 避免 TXT/MD/DOCX/ZIP 直链把 401/403/503 的纯文本错误页当成文件下给用户。
    */
   const downloadFormat = async (format: ExportFormat) => {
     setExporting(format);
     try {
-      const res = await fetch(`/api/export/${work.id}?format=${format}`);
+      const params = new URLSearchParams({ format });
+      if (scriptMode !== 'original') params.set('script', scriptMode);
+      if (exportVolume !== 'all') params.set('volume', exportVolume);
+      const res = await fetch(`/api/export/${work.id}?${params.toString()}`);
       if (!res.ok) {
         const detail = (await res.text()).slice(0, 160);
         throw new Error(detail || '导出失败');
@@ -184,7 +197,9 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${work.title}.${EXPORT_EXT[format]}`;
+      const volumeName = exportVolume === 'all' ? '' : `_${data.volumes.find((v) => String(v.id) === exportVolume)?.title || ''}`;
+      const tag = format === 'comments' ? `${volumeName}_批注` : volumeName;
+      a.download = `${work.title}${tag}.${EXPORT_EXT[format]}`;
       a.click();
       URL.revokeObjectURL(url);
       toast(`${EXPORT_LABEL[format]} 已生成并开始下载`, 'success');
@@ -326,32 +341,60 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
                 <FileText size={14} className="text-ink-500" />
                 <p className="text-[11.5px] font-medium text-ink-800">合稿导出</p>
               </div>
-              <p className="mt-1 text-[9.5px] leading-relaxed text-ink-400">带章节标题的整本合稿，可直接交给平台或排版工具。超出当前平台单章上限的长章会按段落自动切分。</p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-400">带章节标题的整本合稿，可直接交给平台或排版工具。超出当前平台单章上限的长章会按段落自动切分。</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Select
+                  className="!w-auto !py-1.5 !text-[11px]"
+                  value={scriptMode}
+                  onChange={(v) => setScriptMode(v as typeof scriptMode)}
+                  menuWidth={130}
+                  ariaLabel="字形"
+                  options={SCRIPT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                />
+                <Select
+                  className="!w-auto !py-1.5 !text-[11px]"
+                  value={exportVolume}
+                  onChange={setExportVolume}
+                  menuWidth={160}
+                  ariaLabel="导出范围"
+                  options={[
+                    { value: 'all', label: '全书' },
+                    ...data.volumes.map((v) => ({ value: String(v.id), label: `第 ${v.idx} 卷 · ${v.title}` })),
+                  ]}
+                />
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-2">
                 {(['txt', 'md', 'docx', 'split', 'epub', 'pdf'] as ExportFormat[]).map((format) => (
                   <button
                     key={format}
                     onClick={() => downloadFormat(format)}
                     disabled={!!exporting}
-                    className="btn-secondary flex-1 !py-2 !text-[10.5px]"
+                    className="btn-secondary !py-2 !text-[11px]"
                   >
                     {exporting === format ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
                     {' '}{EXPORT_LABEL[format]}
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-[8.5px] leading-relaxed text-ink-400">EPUB 适合手机阅读器；PDF 使用本机 Chrome / Edge 无头打印，首次生成可能需要几秒。</p>
+              <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-[11px] leading-relaxed text-ink-400">
+                  繁简为常用字对照，简转繁遇到一词多形会保留原字；EPUB 适合手机阅读器；PDF 用本机 Chrome / Edge 无头打印。
+                </p>
+                <button onClick={() => downloadFormat('comments')} disabled={!!exporting} className="shrink-0 self-start rounded-full bg-white/85 px-2.5 py-1.5 text-[11px] text-ink-600 hairline hover:bg-white sm:self-auto">
+                  {exporting === 'comments' ? <Loader2 size={10} className="animate-spin" /> : <MessageSquare size={10} />} 导出批注
+                </button>
+              </div>
             </div>
             <div className="rounded-xl bg-white/55 p-4 hairline">
               <div className="flex items-center gap-2">
                 <Package size={14} className="text-ink-500" />
                 <p className="text-[11.5px] font-medium text-ink-800">存稿缓冲</p>
               </div>
-              <p className="mt-1 text-[9.5px] leading-relaxed text-ink-400">保持十天到两周的存稿，避免断更。</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-400">保持十天到两周的存稿，避免断更。</p>
               <div className="mt-3">
                 <div className="flex items-end justify-between">
-                  <p className="num text-[22px] font-light text-ink-900">{buffer} <span className="text-[10px] text-ink-400">章缓冲</span></p>
-                  <span className="text-[9px] text-ink-400">建议 10—14 章</span>
+                  <p className="num text-[22px] font-light text-ink-900">{buffer} <span className="text-[11px] text-ink-400">章缓冲</span></p>
+                  <span className="text-[11px] text-ink-400">建议 10—14 章</span>
                 </div>
                 <Progress value={buffer} max={14} tone={buffer >= 10 ? 'jade' : 'seal'} className="mt-2" />
               </div>
@@ -359,7 +402,7 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             {pendingSummary.length > 0 && (
-              <p className="text-[9.5px] text-seal-500">有 {pendingSummary.length} 章尚未确认摘要，建议先完成回写再导出。</p>
+              <p className="text-[11px] text-seal-500">有 {pendingSummary.length} 章尚未确认摘要，建议先完成回写再导出。</p>
             )}
           </div>
         </Card>

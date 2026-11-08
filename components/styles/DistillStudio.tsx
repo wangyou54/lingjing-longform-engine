@@ -1,12 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, FileUp, Loader2, Save, Sparkles } from 'lucide-react';
-import { distillStyleAction, saveStyleProfileAction, updateStyleProfileAction } from '@/lib/actions/styles';
-import type { StyleProfileView } from '@/lib/styles';
+import { ArrowLeft, FileUp, Loader2, Plus, RotateCcw, Save, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  distillStyleAction,
+  previewStyleProfilePromptAction,
+  saveStyleProfileAction,
+  updateStyleProfileAction,
+} from '@/lib/actions/styles';
+import type { StyleExample, StyleProfileView } from '@/lib/styles';
 import type { DistillDraft } from '@/lib/actions/styles';
+import type { StyleProfilePromptPreview } from '@/lib/memory';
 import { Card, PageHeader, EmptyState } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { ChipGroup } from '@/components/ui/ChipGroup';
@@ -27,6 +33,130 @@ function splitTags(v: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 8);
+}
+
+/** 蒸馏初版快照：保存时写入 source_meta.distilled，编辑页据此一键还原 */
+type DistilledSnapshot = {
+  instruction: string;
+  examples: StyleExample[];
+  genres: string[];
+  tones: string[];
+  subjects: string[];
+};
+
+function readDistilled(initial: StyleProfileView | null | undefined): DistilledSnapshot | null {
+  const raw = initial?.sourceMeta?.distilled as Partial<DistilledSnapshot> | undefined;
+  if (!raw || typeof raw !== 'object' || typeof raw.instruction !== 'string') return null;
+  return {
+    instruction: raw.instruction,
+    examples: Array.isArray(raw.examples) ? raw.examples : [],
+    genres: Array.isArray(raw.genres) ? raw.genres : [],
+    tones: Array.isArray(raw.tones) ? raw.tones : [],
+    subjects: Array.isArray(raw.subjects) ? raw.subjects : [],
+  };
+}
+
+function ExampleEditor({
+  values,
+  onChange,
+}: {
+  values: StyleExample[];
+  onChange: (next: StyleExample[]) => void;
+}) {
+  const update = (i: number, patch: Partial<StyleExample>) => {
+    onChange(values.map((e, idx) => (idx === i ? { ...e, ...patch } : e)));
+  };
+
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <label className="text-[10.5px] text-ink-400">原文例证（最多 5 条，用于说明文风来源，不直接注入提示词）</label>
+        {values.length < 5 && (
+          <button
+            type="button"
+            onClick={() => onChange([...values, { quote: '', note: '' }])}
+            className="btn-secondary !px-2 !py-1 !text-[11px]"
+          >
+            <Plus size={11} /> 添加例证
+          </button>
+        )}
+      </div>
+      {values.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-ink-900/12 px-3 py-2 text-[11px] text-ink-400">暂无需展示的例证。</p>
+      ) : (
+        <div className="space-y-2">
+          {values.map((e, i) => (
+            <div key={i} className="rounded-xl border border-ink-900/[0.07] bg-white/50 p-2">
+              <div className="flex items-start gap-2">
+                <input
+                  className="field flex-1"
+                  value={e.quote}
+                  maxLength={80}
+                  placeholder="原文摘录（≤80 字）"
+                  onChange={(ev) => update(i, { quote: ev.target.value })}
+                />
+                <button
+                  type="button"
+                  aria-label="删除这条例证"
+                  onClick={() => onChange(values.filter((_, idx) => idx !== i))}
+                  className="btn-secondary !px-2 !py-1.5"
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+              <input
+                className="field mt-1.5"
+                value={e.note}
+                maxLength={80}
+                placeholder="特征说明（可选，≤80 字）"
+                onChange={(ev) => update(i, { note: ev.target.value })}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PromptPreview({
+  preview,
+  loading,
+  error,
+}: {
+  preview: StyleProfilePromptPreview | null;
+  loading: boolean;
+  error: string;
+}) {
+  return (
+    <div className="mt-3 rounded-xl border border-ink-900/[0.08] bg-white/50 p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] font-medium text-ink-700">生成时的实际注入预览</p>
+        {preview && (
+          <p className="text-[10.5px] text-ink-400">
+            实际占用 {preview.chars} / {preview.budget} 字{preview.trimmed ? '，超出已按预算截断' : '，未触发截断'}
+          </p>
+        )}
+      </div>
+      <p className="mb-2 text-[10.5px] leading-relaxed text-ink-400">
+        {preview
+          ? preview.mode === 'appended'
+            ? '当前 chapter_generate 模板没有 {{style_profile}} 占位符：画像以「【文风画像】」独立段追加在提示词末尾（技能包之前），不挤占风格样本的 900 字预算。'
+            : `当前 chapter_generate 模板含 {{style_profile}} 占位符：画像会在模板第 ${preview.line ?? '?'} 行原位替换。`
+          : '与生成共用同一套拼装和截断规则（CONTEXT_BUDGET.style_profile），预览不产生任何计费。'}
+      </p>
+      {loading && <p className="flex items-center gap-1.5 text-[11px] text-ink-400"><Loader2 size={12} className="animate-spin" /> 正在按真实规则拼装…</p>}
+      {error && <p className="text-[11px] text-red-600">{error}</p>}
+      {!loading && preview && (
+        <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink-900/[0.03] p-3 text-[11px] leading-[1.85] text-ink-700">
+          {preview.block}
+        </pre>
+      )}
+      {!loading && !preview && !error && (
+        <p className="text-[11px] text-ink-400">写作指令为空，生成时不会注入文风画像。</p>
+      )}
+    </div>
+  );
 }
 
 export default function DistillStudio({
@@ -53,9 +183,116 @@ export default function DistillStudio({
   const [genres, setGenres] = useState(initial?.profile.genres.join('、') || '');
   const [tones, setTones] = useState(initial?.profile.tones.join('、') || '');
   const [subjects, setSubjects] = useState(initial?.profile.subjects.join('、') || '');
+  const [examples, setExamples] = useState<StyleExample[]>(initial?.examples ?? []);
   const [saving, setSaving] = useState(false);
 
   const chapters = works.find((w) => String(w.id) === workId)?.chapters ?? [];
+
+  const baseline = useMemo(() => {
+    if (!initial) return null;
+    return {
+      name: initial.name,
+      intro: initial.intro,
+      instruction: initial.instruction,
+      genres: initial.profile.genres.join('、'),
+      tones: initial.profile.tones.join('、'),
+      subjects: initial.profile.subjects.join('、'),
+      examples: initial.examples,
+    };
+  }, [initial]);
+
+  const distilled = useMemo(() => readDistilled(initial), [initial]);
+
+  // 编辑页比较字段差异；未保存的蒸馏结果本身也算未保存（离开会丢失已计费的结果）
+  const dirty = editing
+    ? !!baseline &&
+      (name !== baseline.name ||
+        intro !== baseline.intro ||
+        instruction !== baseline.instruction ||
+        genres !== baseline.genres ||
+        tones !== baseline.tones ||
+        subjects !== baseline.subjects ||
+        JSON.stringify(examples) !== JSON.stringify(baseline.examples))
+    : !!draft;
+
+  useEffect(() => {
+    if (!dirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [dirty]);
+
+  // 预览：与生成同一套拼装规则，输入停顿 300ms 后重新计算
+  const [preview, setPreview] = useState<StyleProfilePromptPreview | null>(null);
+  const [previewError, setPreviewError] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  useEffect(() => {
+    if (!editing && !draft) return;
+    if (!instruction.trim()) {
+      setPreview(null);
+      setPreviewError('');
+      setPreviewLoading(false);
+      return;
+    }
+    let alive = true;
+    setPreviewLoading(true);
+    const timer = setTimeout(() => {
+      previewStyleProfilePromptAction(instruction)
+        .then((res) => {
+          if (!alive) return;
+          if (res.ok) {
+            setPreview(res.preview);
+            setPreviewError('');
+          } else {
+            setPreview(null);
+            setPreviewError(res.error);
+          }
+        })
+        .catch(() => {
+          if (alive) setPreviewError('预览失败，请稍后重试');
+        })
+        .finally(() => {
+          if (alive) setPreviewLoading(false);
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [instruction, editing, draft]);
+
+  const leaveWithoutSaving = (message: string) => {
+    if (dirty && !window.confirm(message)) return false;
+    router.push('/app/styles');
+    return true;
+  };
+
+  const reset = () => {
+    if (dirty && !window.confirm('重置会丢弃当前未保存的修改，继续？')) return;
+    if (distilled) {
+      setName(baseline?.name ?? name);
+      setIntro(baseline?.intro ?? intro);
+      setInstruction(distilled.instruction);
+      setGenres(distilled.genres.join('、'));
+      setTones(distilled.tones.join('、'));
+      setSubjects(distilled.subjects.join('、'));
+      setExamples(distilled.examples);
+      toast('已重置到蒸馏初版', 'success');
+      return;
+    }
+    if (!baseline) return;
+    setName(baseline.name);
+    setIntro(baseline.intro);
+    setInstruction(baseline.instruction);
+    setGenres(baseline.genres);
+    setTones(baseline.tones);
+    setSubjects(baseline.subjects);
+    setExamples(baseline.examples);
+    toast('已重置到最近保存的版本', 'success');
+  };
 
   const readFile = async (file: File) => {
     if (!/\.(txt|md|markdown)$/i.test(file.name)) {
@@ -93,6 +330,7 @@ export default function DistillStudio({
       if (!genres) setGenres(res.draft.profile.genres.join('、'));
       if (!tones) setTones(res.draft.profile.tones.join('、'));
       if (!subjects) setSubjects(res.draft.profile.subjects.join('、'));
+      if (!examples.length) setExamples(res.draft.examples);
       toast(`蒸馏完成${res.pointsUsed ? `，消耗 ${res.pointsUsed} 积分` : ''}`, 'success');
     } finally {
       setLoading(false);
@@ -110,6 +348,9 @@ export default function DistillStudio({
     }
     setSaving(true);
     try {
+      const cleanExamples = examples
+        .map((e) => ({ quote: e.quote.trim(), note: e.note.trim() }))
+        .filter((e) => e.quote);
       if (editing && initial) {
         const res = await updateStyleProfileAction(initial.id, {
           name,
@@ -118,6 +359,7 @@ export default function DistillStudio({
           genres: splitTags(genres),
           tones: splitTags(tones),
           subjects: splitTags(subjects),
+          examples: cleanExamples,
         });
         if (!res.ok) {
           toast(res.error, 'error');
@@ -137,8 +379,12 @@ export default function DistillStudio({
         intro: intro || draft.profile.summary,
         draft: {
           ...draft,
+          instruction,
+          examples: cleanExamples,
           profile: {
             ...draft.profile,
+            instruction,
+            examples: cleanExamples,
             genres: splitTags(genres),
             tones: splitTags(tones),
             subjects: splitTags(subjects),
@@ -157,6 +403,15 @@ export default function DistillStudio({
     }
   };
 
+  const editedProfile = (base: DistillDraft['profile']) => ({
+    ...base,
+    genres: splitTags(genres),
+    tones: splitTags(tones),
+    subjects: splitTags(subjects),
+    instruction,
+    examples,
+  });
+
   return (
     <div className="mx-auto max-w-4xl">
       <PageHeader
@@ -164,7 +419,13 @@ export default function DistillStudio({
         title={editing ? `编辑：${initial?.name}` : '文风蒸馏'}
         desc="从文本中提炼结构化文风画像。平均句长、对话占比、段落长度、标点与视角由原文直接统计，模型描述与之冲突时以统计值为准。"
         actions={
-          <Link href="/app/styles" className="btn-secondary !py-2 !text-[11.5px]">
+          <Link
+            href="/app/styles"
+            onClick={(e) => {
+              if (dirty && !window.confirm('有未保存的内容，确定离开？')) e.preventDefault();
+            }}
+            className="btn-secondary !py-2 !text-[11.5px]"
+          >
             <ArrowLeft size={12} /> 返回广场
           </Link>
         }
@@ -200,22 +461,31 @@ export default function DistillStudio({
               <textarea className="field-area min-h-[180px]" value={instruction} onChange={(e) => setInstruction(e.target.value)} maxLength={600} />
               <p className="mt-1 text-right text-[9.5px] text-ink-400">{instruction.length} / 600</p>
             </div>
-            <button onClick={() => void save()} disabled={saving} className="btn-primary !py-2 !text-[12px]">
-              {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存修改
-            </button>
+            <ExampleEditor values={examples} onChange={setExamples} />
+            <PromptPreview preview={preview} loading={previewLoading} error={previewError} />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-900/[0.07] pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <button onClick={() => leaveWithoutSaving('有未保存的修改，确定取消编辑？')} className="btn-secondary !py-2 !text-[12px]">
+                  <X size={12} /> 取消
+                </button>
+                <button onClick={reset} className="btn-secondary !py-2 !text-[12px]" title={distilled ? '丢弃修改，回到蒸馏产出的初版' : '此画像没有蒸馏初版快照，将回到最近保存的版本'}>
+                  <RotateCcw size={12} /> {distilled ? '重置到蒸馏初版' : '重置到已保存版本'}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                {dirty && <span className="text-[10.5px] text-[#8a6417]">有未保存的修改</span>}
+                <button onClick={() => void save()} disabled={saving} className="btn-primary !py-2 !text-[12px]">
+                  {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存修改
+                </button>
+              </div>
+            </div>
           </div>
           {initial && (
             <div className="mt-6 border-t border-ink-900/[0.07] pt-5">
               <StyleProfileDetail
-                profile={{
-                  ...initial.profile,
-                  genres: splitTags(genres),
-                  tones: splitTags(tones),
-                  subjects: splitTags(subjects),
-                  instruction,
-                }}
+                profile={editedProfile(initial.profile)}
                 stats={initial.stats}
-                examples={initial.examples}
+                examples={examples}
                 instruction={instruction}
               />
             </div>
@@ -313,7 +583,7 @@ export default function DistillStudio({
             <Card>
               <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
                 <p className="text-[13px] font-medium text-ink-800">2. 检查并保存画像</p>
-                <p className="text-[10px] text-ink-400">统计指标不可修改；名称、简介与标签可调整</p>
+                <p className="text-[10px] text-ink-400">统计指标不可修改；名称、简介、标签、写作指令与例证可调整</p>
               </div>
               <div className="mb-4 grid gap-2 sm:grid-cols-2">
                 <div>
@@ -343,25 +613,28 @@ export default function DistillStudio({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-ink-900/[0.07] bg-white/40 p-4">
-                <StyleProfileDetail
-                  profile={{
-                    ...draft.profile,
-                    genres: splitTags(genres),
-                    tones: splitTags(tones),
-                    subjects: splitTags(subjects),
-                    instruction,
-                  }}
-                  stats={draft.stats}
-                  examples={draft.examples}
-                  instruction={instruction}
-                />
+              <ExampleEditor values={examples} onChange={setExamples} />
+              <PromptPreview preview={preview} loading={previewLoading} error={previewError} />
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <button onClick={() => leaveWithoutSaving('蒸馏结果还没有保存，确定放弃并离开？')} className="btn-secondary !py-2 !text-[12px]">
+                  <X size={12} /> 取消
+                </button>
+                <div className="flex items-center gap-2">
+                  {dirty && <span className="text-[10.5px] text-[#8a6417]">未保存</span>}
+                  <button onClick={() => void save()} disabled={saving} className="btn-primary !py-2 !text-[12px]">
+                    {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存到我的文风
+                  </button>
+                </div>
               </div>
 
-              <div className="mt-4 flex justify-end">
-                <button onClick={() => void save()} disabled={saving} className="btn-primary !py-2 !text-[12px]">
-                  {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} 保存到我的文风
-                </button>
+              <div className="mt-4 rounded-xl border border-ink-900/[0.07] bg-white/40 p-4">
+                <StyleProfileDetail
+                  profile={editedProfile(draft.profile)}
+                  stats={draft.stats}
+                  examples={examples}
+                  instruction={instruction}
+                />
               </div>
             </Card>
           )}

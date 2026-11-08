@@ -1,10 +1,15 @@
 import { NextRequest } from 'next/server';
+import { revalidatePath } from 'next/cache';
+import sharp from 'sharp';
 import { getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { removeCoverFile, saveCoverFile } from '@/lib/ai/cover';
 
 const MAX_UPLOAD = 6 * 1024 * 1024;
 const ALLOWED = ['image/png', 'image/jpeg', 'image/webp'];
+// 站内最大展示位是移动端封面大图 214×300 CSS px，2x 屏需要 428×600 的真实像素
+const MIN_WIDTH = 428;
+const MIN_HEIGHT = 600;
 
 /** 本地上传封面：存到 data/covers，并替换 works.cover_url */
 export async function POST(req: NextRequest) {
@@ -40,9 +45,36 @@ export async function POST(req: NextRequest) {
   if (!work) return Response.json({ ok: false, error: '作品不存在' }, { status: 404 });
 
   const buffer = Buffer.from(await file.arrayBuffer());
+
+  // 原图原样落盘，不做压缩；但低于 2x 展示所需像素的图在卡片/大图上必然发虚，直接拦下并给出可用尺寸
+  let width = 0;
+  let height = 0;
+  let format = '';
+  try {
+    const meta = await sharp(buffer).metadata();
+    width = meta.width ?? 0;
+    height = meta.height ?? 0;
+    format = meta.format ?? '';
+  } catch {
+    return Response.json({ ok: false, error: '图片文件已损坏或无法识别' }, { status: 400 });
+  }
+  const expectedFormat = file.type === 'image/jpeg' ? 'jpeg' : file.type.split('/')[1];
+  if (format !== expectedFormat) {
+    return Response.json({ ok: false, error: '图片内容与文件格式不一致，请重新导出后再上传' }, { status: 400 });
+  }
+  if (width < MIN_WIDTH || height < MIN_HEIGHT) {
+    return Response.json(
+      { ok: false, error: `图片分辨率 ${width}×${height} 太低，显示会发虚；封面至少需要 ${MIN_WIDTH}×${MIN_HEIGHT}（建议 1024×1536）` },
+      { status: 400 }
+    );
+  }
+
   const url = saveCoverFile(workId, buffer, file.type);
   removeCoverFile(work.cover_url);
   db.prepare(`UPDATE works SET cover_url = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(url, workId);
+  // 与 AI 生成封面保持一致：让工作台作品卡片与详情页的服务端缓存同时失效
+  revalidatePath('/app');
+  revalidatePath(`/app/works/${workId}`);
 
   return Response.json({ ok: true, url });
 }

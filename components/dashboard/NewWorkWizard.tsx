@@ -24,7 +24,7 @@ export function NewWorkWizard({
 }: {
   autoOpen?: boolean;
   trigger?: 'button' | 'card';
-  models?: { id: number; label: string; whitelist_only: number; is_default: number; group_name?: string }[];
+  models?: { id: number; label: string; whitelist_only: number; is_default: number }[];
 }) {
   const [open, setOpen] = useState(autoOpen);
   const [step, setStep] = useState(1);

@@ -25,7 +25,13 @@ export async function assistWriteAction(
   content: string,
   selection?: { start: number; end: number } | null,
   instruction?: string,
-  skillKeys?: string[]
+  skillKeys?: string[],
+  options?: {
+    modelId?: number | null;
+    directions?: string[];
+    targetWords?: number;
+    cursor?: number | null;
+  }
 ) {
   try {
     const u = await getCurrentUser();
@@ -35,7 +41,12 @@ export async function assistWriteAction(
     if (!role) throw new Error('无权访问该作品');
     if (role !== 'owner' && role !== 'editor')
       throw new Error(role === 'reviewer' ? '审阅成员不能使用辅助写作' : '只读成员不能使用辅助写作');
-    const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction, skillKeys);
+    const res = await runAssist(u, workId, chapterId, mode, content, selection, instruction, skillKeys, {
+      modelId: options?.modelId ?? null,
+      directions: Array.isArray(options?.directions) ? options.directions.map(String).slice(0, 4) : undefined,
+      targetWords: options?.targetWords,
+      cursor: options?.cursor,
+    });
     return { ok: true, ...res };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '辅助失败' };

@@ -2,6 +2,7 @@ import { getDb } from '../db';
 import { buildMemoryBundle, assembleChapterBlocks } from '../memory';
 import { fiveStandardCheck } from '../checks';
 import { generate, generateStream } from './gateway';
+import { continueDirectionRules, polishDirectionRules } from './writing-directions';
 import type { Chapter, User, Work } from '../types';
 
 export type AssistMode =
@@ -50,6 +51,12 @@ export async function runAssist(
     signal?: AbortSignal;
     onDelta?: (text: string) => void;
     modelId?: number | null;
+    /** 方向 key，见 lib/ai/writing-directions.ts */
+    directions?: string[];
+    /** 续写目标字数；不传按各模式默认值 */
+    targetWords?: number;
+    /** 从光标处续写：只读取光标前的正文作为上下文 */
+    cursor?: number | null;
   }
 ): Promise<AssistResult> {
   const db = getDb();
@@ -116,13 +123,14 @@ ${tail}
   if (mode === 'polish') {
     const target = selected || tail;
     if (!target) throw new Error('先选中要润色的段落，或先写一段');
+    const directionRules = polishDirectionRules(opts?.directions);
     const prompt = `你是小说润色助手。只润色下面这段，不改情节、信息与人物动作顺序，只改表达与节奏。
 
 ${context}
 
 【待润色段落】
 ${target}
-
+${directionRules ? `\n【本次方向（优先满足）】\n${directionRules}\n` : ''}
 【要求】
 1. 对齐上述文风与人物说话习惯，对白不写成解释性旁白；
 2. 删掉“非常、十分、极其”这类空泛程度词，情绪落到动作与停顿；
@@ -136,10 +144,16 @@ ${target}
 
   // 段落级四件套：扩写 / 缩写 / 改写 / 按续
   if (mode === 'expand' || mode === 'condense' || mode === 'rewrite' || mode === 'from') {
+    // 续写支持从光标处接：只把光标前的正文交给模型，且不覆盖光标后的内容
+    const cursor = typeof opts?.cursor === 'number' ? Math.max(0, Math.min(content.length, opts.cursor)) : null;
+    const prefixTail = cursor != null ? content.slice(0, cursor).slice(-1200) : tail;
     // 没选中时统一取正文末尾片段：把整章塞进 prompt 既贵又容易让模型丢失重点
-    const target = selected || tail;
+    const target = mode === 'from' ? selected || prefixTail : selected || tail;
     if (!target) throw new Error('先选中要处理的段落，或先写一段');
     const extra = (instruction || '').trim().slice(0, 200);
+    const directionRules = polishDirectionRules(opts?.directions);
+    const continueRules = continueDirectionRules(opts?.directions);
+    const targetWords = Math.max(120, Math.min(1200, Math.round(opts?.targetWords || 400)));
 
     const specs: Record<
       string,
@@ -179,13 +193,14 @@ ${target}
         taskKey: 'assist_from',
         intro: '你是协助作者续写的助手。从下面这段之后的停顿处继续写，不要重写已有内容。',
         rules: `1. 严格按作者意图推进：${extra || '顺着当前情绪与冲突往下走'}；
-2. 250—400 字，人物言行符合人物卡与说话习惯；
+2. 约 ${targetWords} 字，人物言行符合人物卡与说话习惯；
 3. 只输出续写正文，不要标题、解释或“以下是”之类的提示。`,
         outMul: 0.5,
         maxMul: 1.5,
       },
     };
     const spec = specs[mode];
+    const extraRules = mode === 'from' ? continueRules : directionRules;
     const prompt = `${spec.intro}
 
 ${context}
@@ -194,9 +209,12 @@ ${context}
 ${target}
 
 【要求】
-${spec.rules}`;
+${spec.rules}${extraRules ? `\n${extraRules}` : ''}`;
     const base = Math.max(200, target.length);
-    const result = await run(spec.taskKey, prompt, Math.round(Math.min(1200, base * spec.outMul)), Math.round(Math.min(2400, base * spec.maxMul)));
+    const expected =
+      mode === 'from' ? Math.round(Math.min(1600, targetWords)) : Math.round(Math.min(1200, base * spec.outMul));
+    const max = mode === 'from' ? Math.round(Math.min(2400, targetWords * 2)) : Math.round(Math.min(2400, base * spec.maxMul));
+    const result = await run(spec.taskKey, prompt, expected, max);
     return {
       content: result.content.trim(),
       meta: { cost: result.cost, model: result.modelLabel, via: result.via, cacheHit: result.cacheHit },

@@ -447,6 +447,8 @@ export interface MemoryGateRow {
 
 const DEFAULT_SINGLE_LIMIT = 20;
 const DEFAULT_DAILY_LIMIT = 100;
+/** 待确认项超过这个天数仍未处理则自动过期，避免长期堆积成无法辨认的旧任务 */
+export const GATE_PENDING_TTL_DAYS = 30;
 
 /** 读取用户当前的自动记忆预算与今日已消耗（只统计长线记忆模块的真实流水） */
 export function memoryBudget(userId: number): MemoryBudget {
@@ -474,9 +476,23 @@ export function memoryBudget(userId: number): MemoryBudget {
 }
 
 export function listMemoryGatePending(workId: number): MemoryGateRow[] {
-  return getDb()
+  const db = getDb();
+  // 读取前先过期：30 天前的待确认项对应的摘要上下文多半已经变化，不该再让用户面对
+  db.prepare(
+    `UPDATE memory_gate_pending SET status = 'expired'
+     WHERE work_id = ? AND status = 'pending' AND created_at < datetime('now','localtime', ?)`
+  ).run(workId, `-${GATE_PENDING_TTL_DAYS} days`);
+  return db
     .prepare(`SELECT * FROM memory_gate_pending WHERE work_id = ? AND status = 'pending' ORDER BY id`)
     .all(workId) as MemoryGateRow[];
+}
+
+/** 用户手动忽略某条待确认项：只改状态，不触发任何扣费 */
+export function dismissMemoryGatePending(workId: number, id: number): boolean {
+  const r = getDb()
+    .prepare(`UPDATE memory_gate_pending SET status = 'dismissed' WHERE id = ? AND work_id = ? AND status = 'pending'`)
+    .run(id, workId);
+  return r.changes > 0;
 }
 
 export function markMemoryGateExecuted(ids: number[]) {

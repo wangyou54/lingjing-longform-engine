@@ -99,7 +99,7 @@ export function PriceManager({ models }: { models: any[] }) {
         <thead className="bg-ink-900/[0.03] text-[9px] uppercase tracking-wide text-ink-400">
           <tr>
             <th className="px-3 py-2 font-medium">模型</th>
-            <th className="px-2 py-2 font-medium">分类 / 分组</th>
+            <th className="px-2 py-2 font-medium">分类 / 分组（可选）</th>
             <th className="px-2 py-2 text-right font-medium">输入价</th>
             <th className="px-2 py-2 text-right font-medium">输出价</th>
             <th className="px-2 py-2 text-right font-medium">每张 tokens</th>
@@ -128,7 +128,7 @@ export function PriceManager({ models }: { models: any[] }) {
                     className="field !mt-1 !py-0.5 !text-[9px]"
                     value={d.group_name}
                     onChange={(e) => update(m.id, { group_name: e.target.value })}
-                    placeholder="分组 / 倍率"
+                    placeholder="分组（可选备注）"
                   />
                 </td>
                 <td className="px-2 py-2 text-right">

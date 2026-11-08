@@ -134,15 +134,18 @@ export async function setCoverWithTitleAction(
 export async function genCoverImageAction(
   workId: number,
   promptText: string,
-  opts: { modelId?: number | null; size?: string } = {}
+  opts: { modelId?: number | null; size?: string; tier?: string } = {}
 ) {
   try {
     const u = await guard(workId);
     const text = promptText.trim();
     if (text.length < 10) return { ok: false as const, error: '画面描述太短，请补充后再生成' };
+    const tier = String(opts.tier || '').trim();
+    if (!tier) return { ok: false as const, error: '请先选择清晰度档位' };
     const res = await generateCoverImage(u, workId, text.slice(0, 1600), {
       modelId: opts.modelId ?? null,
       size: opts.size,
+      tier,
     });
     invalidate(workId);
     return { ok: true as const, ...res };

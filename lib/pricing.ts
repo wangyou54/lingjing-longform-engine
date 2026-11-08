@@ -122,6 +122,15 @@ export function imageCostPoints(
 }
 
 /**
+ * 封面按清晰度档位结算：每张价格来自模型档位配置（元 / 张），再按会员折扣换算成积分。
+ * 不读 price_in，避免不同档位被统一价格覆盖。
+ */
+export function imageTierCostPoints(tierPrice: number, plan: Plan, count = 1): number {
+  const yuan = Math.max(0, Number(tierPrice) || 0) * Math.max(1, Number(count) || 1);
+  return round3(yuanToPoints(yuan) * planDiscount(plan));
+}
+
+/**
  * 缓存命中结算：只对输入 token 计费，输入单价打 30%，输出 token 不计费。
  */
 export function cachedCostPoints(model: ModelConfig | undefined, inputTokens: number, plan: Plan): number {

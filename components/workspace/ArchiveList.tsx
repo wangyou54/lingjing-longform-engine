@@ -7,14 +7,16 @@ import { ArrowRight, Loader2, RotateCcw, Trash2 } from 'lucide-react';
 import { purgeWork, restoreWork } from '@/lib/actions/work';
 import { ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState } from '@/components/ui/primitives';
+import { WorkCover } from '@/components/ui/WorkCover';
 import { useToast } from '@/components/ui/Toast';
-import { coverStyle, fmt, timeAgo } from '@/lib/utils';
+import { fmt, timeAgo } from '@/lib/utils';
 
 export interface ArchiveItem {
   id: number;
   title: string;
   genre: string;
   cover_style: string;
+  cover_url?: string | null;
   synopsis: string;
   updated_at: string;
   chapter_count: number;
@@ -51,18 +53,17 @@ export default function ArchiveList({ items }: { items: ArchiveItem[] }) {
   return (
     <div className="space-y-3">
       {items.map((item) => {
-        const c = coverStyle(item.cover_style);
         return (
           <Card key={item.id} className="!p-4">
             <div className="flex items-start gap-4">
-              <div
-                className="relative flex h-[86px] w-[62px] shrink-0 flex-col justify-between overflow-hidden rounded-[5px] p-2"
-                style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
-              >
-                <span className="text-[6px] uppercase tracking-[0.16em]" style={{ color: c.ink, opacity: 0.55 }}>{item.genre}</span>
-                <span className="font-serif text-[11px] font-medium leading-[1.3] tracking-[0.05em]" style={{ color: c.ink }}>{item.title}</span>
-                <span className="h-[2px] w-4 rounded-full" style={{ background: c.accent, opacity: 0.8 }} />
-              </div>
+              <WorkCover
+                coverUrl={item.cover_url}
+                title={item.title}
+                genre={item.genre}
+                coverStyleKey={item.cover_style}
+                preset="archive"
+                className="shrink-0"
+              />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-[14px] font-medium tracking-tight text-ink-900">{item.title}</h3>

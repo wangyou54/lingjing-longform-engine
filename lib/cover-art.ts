@@ -42,7 +42,7 @@ export const COVER_PROMPT_FIELDS: { key: keyof CoverPromptFields; label: string;
   { key: 'composition', label: '构图', placeholder: '竖版 2:3，主体位置，留白区域' },
   { key: 'lighting', label: '光线', placeholder: '光源方向、明暗对比、氛围' },
   { key: 'palette', label: '色调', placeholder: '主色与点缀色，饱和度与冷暖' },
-  { key: 'style', label: '画风', placeholder: '写实电影感 / 国风工笔 / 二次元 / 暗黑哥特' },
+  { key: 'style', label: '画风', placeholder: '写实电影感 / 国风工笔 / 二次元 / 暗黑国风' },
   { key: 'negative', label: '负向提示', placeholder: '不要出现的东西：多余文字、水印、畸变肢体…' },
 ];
 
@@ -53,7 +53,7 @@ export const EMPTY_COVER_FIELDS: CoverPromptFields = {
   lighting: '',
   palette: '',
   style: '',
-  negative: '不要多余文字、水印、签名、畸变肢体、低清晰度、过曝',
+  negative: '不要多余文字、水印、签名、畸变肢体、扁平卡通、杂乱拼贴、低清晰度、过曝',
 };
 
 export function normalizeCoverFields(raw: unknown): CoverPromptFields {

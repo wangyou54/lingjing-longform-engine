@@ -5,8 +5,10 @@ import { getDb } from '../db';
 import { getCurrentUser } from '../auth';
 import { decryptSecret, encryptSecret } from '../secrets';
 import { modelEnableIssue } from '../billing';
+import { lowestTierPrice, parseImageTierConfig, serializeImageTierConfig, validateImageTierConfig } from '../image-tiers';
 import { applySyncChanges, isSyncSourceRegistered, syncAllSources, type ApplySyncPayload } from '../model-sync';
 import { listProviderModels } from '../ai/gateway';
+import { listProbeCandidates, probeModel, probeModels, type ModelProbeResult } from '../model-probe';
 import {
   clearModelConfigs,
   deleteProviderProfile,
@@ -31,6 +33,11 @@ export async function adminUpdateModel(id: number, patch: Record<string, string 
     const db = getDb();
     const before = db.prepare(`SELECT * FROM models WHERE id = ?`).get(id) as Record<string, any> | undefined;
     if (!before) return { ok: false, error: '模型不存在' };
+    if (typeof patch.image_tiers === 'string') {
+      const tierIssue = validateImageTierConfig(patch.image_tiers);
+      if (tierIssue) return { ok: false, error: tierIssue };
+      patch.image_tiers = serializeImageTierConfig(parseImageTierConfig(patch.image_tiers));
+    }
     const allowed = [
       'label',
       'provider',
@@ -90,9 +97,24 @@ export async function adminUpdateModel(id: number, patch: Record<string, string 
       db.prepare(`UPDATE models SET ${k} = ? WHERE id = ?`).run(v, id);
     }
     syncDerivedRates(db, id);
+    // 供应商 / Base / 模型 ID / Key 变化后，旧探测结论不再可信，重置为「未验证」
+    if (['provider', 'model_id', 'api_base', 'api_key'].some((k) => k in patch)) {
+      db.prepare(
+        `UPDATE models SET probe_status = 'unknown', probe_at = NULL, probe_latency_ms = 0,
+                probe_error_code = '', probe_error = '' WHERE id = ?`
+      ).run(id);
+    }
+    // 档位价是计费唯一依据；price_in 只同步为最低档「起步价」，让旧的价格列与可用模型 SQL 继续有效
+    if (typeof patch.image_tiers === 'string') {
+      const rowKind = db.prepare(`SELECT kind FROM models WHERE id = ?`).get(id) as { kind: string } | undefined;
+      if (rowKind?.kind === 'image') {
+        const lowest = lowestTierPrice(parseImageTierConfig(patch.image_tiers));
+        db.prepare(`UPDATE models SET price_in = ?, price_unit = 'per_image', image_tokens = 0 WHERE id = ?`).run(lowest, id);
+      }
+    }
 
     const row = db.prepare(`SELECT * FROM models WHERE id = ?`).get(id) as any;
-    // 只有「已定价 + 已填分组 + 类型支持」才允许上线；未定价一律留在待配置
+    // 只有「已定价 + 类型支持」才允许上线；未定价一律留在待配置（分组仅作备注，不参与判断）
     if (statusPatch === 'retired') {
       db.prepare(
         `UPDATE models SET status = 'retired', enabled = 0, is_default = 0, retired_at = datetime('now','localtime') WHERE id = ?`
@@ -177,6 +199,7 @@ export async function adminCreateModel(data: {
   group_name?: string;
   vendor?: string;
   image_tokens?: number;
+  image_tiers?: string;
   pricing_note?: string;
   capabilities?: string;
   supports_temperature?: number;
@@ -206,14 +229,21 @@ export async function adminCreateModel(data: {
     const apiKey = String(data.api_key || '').trim();
     const encryptedKey = apiKey ? encryptSecret(apiKey) : null;
     const kind = data.kind === 'image' ? 'image' : data.kind === 'unsupported' ? 'unsupported' : 'text';
-    const priceIn = Number(data.price_in ?? 0) || 0;
+    let imageTiers = '[]';
+    if (kind === 'image') {
+      const tierIssue = validateImageTierConfig(String(data.image_tiers || '[]'));
+      if (tierIssue) return { ok: false, error: `图像模型需先配置清晰度档位：${tierIssue}` };
+      imageTiers = serializeImageTierConfig(parseImageTierConfig(String(data.image_tiers)));
+    }
+    const tierStartPrice = kind === 'image' ? lowestTierPrice(parseImageTierConfig(imageTiers)) : 0;
+    const priceIn = (kind === 'image' ? tierStartPrice : Number(data.price_in ?? 0)) || 0;
     const priceOut = Number(data.price_out ?? 0) || 0;
-    const priceUnit = data.price_unit === 'per_image' ? 'per_image' : 'per_1m_tokens';
+    const priceUnit = kind === 'image' ? 'per_image' : data.price_unit === 'per_image' ? 'per_image' : 'per_1m_tokens';
     const inputRate = kind === 'text' && priceUnit === 'per_1m_tokens' ? Math.round(priceIn * 0.1 * 1000) / 1000 : 0;
     const outputRate = kind === 'text' && priceUnit === 'per_1m_tokens' ? Math.round(priceOut * 0.1 * 1000) / 1000 : 0;
     const per1000 = kind === 'text' && priceUnit === 'per_1m_tokens' ? Math.round(priceOut * 0.09 * 100) / 100 : 0;
     const groupName = String(data.group_name || '').trim();
-    const candidate = { kind, price_in: priceIn, price_out: priceOut, price_unit: priceUnit, image_tokens: Number(data.image_tokens ?? 0) || 0, group_name: groupName };
+    const candidate = { kind, price_in: priceIn, price_out: priceOut, price_unit: priceUnit, image_tokens: Number(data.image_tokens ?? 0) || 0, image_tiers: imageTiers, group_name: groupName };
     const wantEnable = Number(data.enabled ?? 1) === 1;
     const issue = modelEnableIssue({ ...candidate, status: 'pending' } as any);
     const status = wantEnable && !issue ? 'active' : 'pending';
@@ -224,8 +254,8 @@ export async function adminCreateModel(data: {
           `INSERT INTO models (
              tier, provider, model_id, label, input_rate, output_rate, per1000, enabled, is_default, whitelist_only,
              notes, kind, api_base, api_key, price_in, price_out, price_unit, group_name, vendor, image_tokens,
-             pricing_note, source, status, capabilities, supports_temperature, token_field, discovered_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '运营手动接入', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, NULL)`
+             image_tiers, pricing_note, source, status, capabilities, supports_temperature, token_field, discovered_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '运营手动接入', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, NULL)`
         )
         .run(
           UNIFIED_TIER,
@@ -245,6 +275,7 @@ export async function adminCreateModel(data: {
           groupName,
           String(data.vendor || '').trim(),
           Number(data.image_tokens ?? 0) || 0,
+          imageTiers,
           String(data.pricing_note || '').trim(),
           status,
           String(data.capabilities || '[]'),
@@ -564,5 +595,70 @@ export async function adminDeleteProvider(id: number) {
     return res;
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '删除供应商失败' };
+  }
+}
+
+export interface ProbeActionResult {
+  ok: boolean;
+  error?: string;
+  results?: ModelProbeResult[];
+  summary?: { total: number; ok: number; failed: number; skipped: number };
+}
+
+function probeSummary(results: ModelProbeResult[]) {
+  return {
+    total: results.length,
+    ok: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok && r.status !== 'skipped').length,
+    skipped: results.filter((r) => r.status === 'skipped').length,
+  };
+}
+
+/** 单条探测：发一次极短补全，结果落库，失败不抛异常 */
+export async function adminProbeModel(id: number): Promise<ProbeActionResult> {
+  try {
+    const a = await admin();
+    const result = await probeModel(id);
+    getDb()
+      .prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '探测模型可用性', ?)`)
+      .run(
+        a.id,
+        JSON.stringify({
+          modelId: result.modelId,
+          label: result.label,
+          status: result.status,
+          code: result.code,
+          message: result.message.slice(0, 160),
+          latencyMs: result.latencyMs,
+        })
+      );
+    revalidatePath('/admin/models');
+    return { ok: true, results: [result], summary: probeSummary([result]) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '探测失败' };
+  }
+}
+
+/** 批量探测已启用文本模型：并发上限 3，避免一次打出几十个请求 */
+export async function adminProbeEnabledModels(): Promise<ProbeActionResult> {
+  try {
+    const a = await admin();
+    const ids = listProbeCandidates().map((m) => m.id);
+    if (!ids.length) return { ok: false, error: '没有已启用的文本模型可探测' };
+    const results = await probeModels(ids);
+    const summary = probeSummary(results);
+    getDb()
+      .prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '批量探测模型可用性', ?)`)
+      .run(
+        a.id,
+        JSON.stringify({
+          ...summary,
+          failedModels: results.filter((r) => !r.ok).map((r) => ({ id: r.modelId, code: r.code })),
+        })
+      );
+    revalidatePath('/admin/models');
+    return { ok: true, results, summary };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '批量探测失败' };
   }
 }

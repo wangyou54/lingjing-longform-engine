@@ -4,12 +4,30 @@ import { Select } from '@/components/ui/Select';
 import { ChipGroup } from '@/components/ui/ChipGroup';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { Pencil, Plus, Loader2, KeyRound, CheckCircle2, CloudDownload, RotateCcw, ArrowDown, Trash2 } from 'lucide-react';
-import { adminCreateModel, adminUpdateModel, adminSyncModels, adminApplyModelSync, adminClearModels } from '@/lib/actions/admin';
+import { Pencil, Plus, Loader2, KeyRound, CheckCircle2, CloudDownload, RotateCcw, ArrowDown, Trash2, Activity } from 'lucide-react';
+import {
+  adminCreateModel,
+  adminUpdateModel,
+  adminSyncModels,
+  adminApplyModelSync,
+  adminClearModels,
+  adminProbeModel,
+  adminProbeEnabledModels,
+} from '@/lib/actions/admin';
+import { availabilityLabel, modelAvailability } from '@/lib/model-availability';
 import { Modal, ConfirmDialog } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, fmtPrice } from '@/lib/utils';
+import {
+  IMAGE_TIER_PRESETS,
+  findTier,
+  formatPrice,
+  parseImageTierConfig,
+  serializeImageTierConfig,
+  tierLabel,
+  validateImageTierConfig,
+} from '@/lib/image-tiers';
 
 const EMPTY = {
   provider: 'deepseek',
@@ -21,6 +39,7 @@ const EMPTY = {
   group_name: '',
   vendor: '',
   image_tokens: 0,
+  image_tiers: '[]',
   pricing_note: '',
   api_base: '',
   api_key: '',
@@ -96,9 +115,13 @@ function kindLabel(kind: string) {
 
 function priceText(m: any) {
   if (m.kind === 'unsupported' || m.kind === 'legacy') return '不计费';
+  if (m.kind === 'image') {
+    const priced = parseImageTierConfig(m.image_tiers).tiers.filter((t) => t.price > 0);
+    if (!priced.length) return '未定价';
+    return priced.map((t) => `${tierLabel(t.key)} ¥${formatPrice(t.price)}`).join(' · ');
+  }
   if (m.price_in <= 0) return '未定价';
   if (m.price_unit === 'per_image') return `¥${fmtPrice(m.price_in)} / 张`;
-  if (m.image_tokens > 0 && m.kind === 'image') return `¥${fmtPrice(m.price_in)} / 张（${m.image_tokens} tokens）`;
   return `¥${fmtPrice(m.price_in)} / ¥${fmtPrice(m.price_out)} · 1M tokens`;
 }
 
@@ -130,11 +153,51 @@ export function ModelManager({
   const [syncing, setSyncing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [blocks, setBlocks] = useState<SyncBlock[]>([]);
+  const [probingId, setProbingId] = useState<number | null>(null);
+  const [batchProbing, setBatchProbing] = useState(false);
+  const [probeConfirm, setProbeConfirm] = useState(false);
 
   const activeModels = models.filter((m) => m.status === 'active');
   const enabledModels = activeModels.filter((m) => m.enabled === 1);
   const pendingModels = models.filter((m) => m.status === 'pending');
   const retiredModels = models.filter((m) => m.status === 'retired');
+  const probeTargets = activeModels.filter((m) => m.kind === 'text' && m.enabled === 1);
+  const probeStats = {
+    ok: probeTargets.filter((m) => m.probe_status === 'ok').length,
+    failed: probeTargets.filter((m) => m.probe_status === 'failed').length,
+    unknown: probeTargets.filter((m) => m.probe_status !== 'ok' && m.probe_status !== 'failed').length,
+  };
+  const formTierConfig = parseImageTierConfig(form.image_tiers || '[]');
+
+  const setTierConfig = (next: typeof formTierConfig) =>
+    setForm({ ...form, image_tiers: serializeImageTierConfig(next) });
+
+  const toggleTier = (key: string, on: boolean) => {
+    const current = findTier(formTierConfig, key);
+    const tiers = on
+      ? [
+          ...formTierConfig.tiers,
+          {
+            key,
+            price: current?.price && current.price > 0 ? current.price : 0.1,
+            ...(current?.upstream ? { upstream: current.upstream } : {}),
+          },
+        ]
+      : formTierConfig.tiers.filter((t) => t.key !== key);
+    setTierConfig({ ...formTierConfig, tiers });
+  };
+
+  const setTierPrice = (key: string, price: number) =>
+    setTierConfig({
+      ...formTierConfig,
+      tiers: formTierConfig.tiers.map((t) => (t.key === key ? { ...t, price } : t)),
+    });
+
+  const setTierUpstream = (key: string, upstream: string) =>
+    setTierConfig({
+      ...formTierConfig,
+      tiers: formTierConfig.tiers.map((t) => (t.key === key ? { ...t, upstream } : t)),
+    });
 
   const openEdit = (m: any) => {
     setEditing(m);
@@ -163,6 +226,10 @@ export function ModelManager({
 
   const save = () =>
     start(async () => {
+      if (form.kind === 'image') {
+        const tierIssue = validateImageTierConfig(form.image_tiers || '[]');
+        if (tierIssue) return toast(tierIssue, 'error');
+      }
       const payload = {
         label: form.label,
         provider: form.provider,
@@ -173,6 +240,7 @@ export function ModelManager({
         group_name: form.group_name || '',
         vendor: form.vendor || '',
         image_tokens: Number(form.image_tokens || 0),
+        ...(form.kind === 'image' ? { image_tiers: form.image_tiers || '[]' } : {}),
         pricing_note: form.pricing_note || '',
         kind: form.kind,
         api_base: form.api_base || '',
@@ -224,6 +292,44 @@ export function ModelManager({
       toast(`已清空 ${res.deleted} 个模型配置，数据库已备份`, 'success');
       router.refresh();
     });
+
+  const probeOne = async (m: any) => {
+    if (m.kind !== 'text') {
+      toast('图像模型不发送最小补全探测，避免产生出图费用，请用一次真实生成验证', 'info');
+      return;
+    }
+    if (probingId !== null) return;
+    setProbingId(m.id);
+    try {
+      const res = await adminProbeModel(m.id);
+      if (!res.ok) return toast(res.error || '探测失败', 'error');
+      const r = res.results?.[0];
+      if (r?.ok) toast(`「${r.label}」探测通过 · ${r.latencyMs}ms`, 'success');
+      else toast(`「${r?.label || m.label}」探测失败：${r?.message || '未知错误'}`, 'error');
+      router.refresh();
+    } finally {
+      setProbingId(null);
+    }
+  };
+
+  const probeAll = async () => {
+    setProbeConfirm(false);
+    setBatchProbing(true);
+    try {
+      const res = await adminProbeEnabledModels();
+      if (!res.ok) return toast(res.error || '批量探测失败', 'error');
+      const s = res.summary;
+      toast(
+        s
+          ? `批量探测完成：通过 ${s.ok} · 失败 ${s.failed}${s.skipped ? ` · 跳过 ${s.skipped}` : ''}`
+          : '批量探测完成',
+        s && s.failed > 0 ? 'info' : 'success'
+      );
+      router.refresh();
+    } finally {
+      setBatchProbing(false);
+    }
+  };
 
   const openSync = () => {
     setBlocks([]);
@@ -323,9 +429,19 @@ export function ModelManager({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-[10px] text-ink-400">
           已启用 {enabledModels.length} · 待配置 {pendingModels.length} · 已下线 {retiredModels.length}
+          <span className="ml-2 text-ink-300">可用性：已验证 {probeStats.ok} · 未验证 {probeStats.unknown} · 失败 {probeStats.failed}</span>
           <span className="ml-2 text-ink-300">模型清单只从上游同步或手动接入，代码不再内置</span>
         </p>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setProbeConfirm(true)}
+            disabled={!probeTargets.length || batchProbing}
+            className="btn-secondary !py-2 !text-[11px]"
+            title="对已启用文本模型各发一次极短补全请求，结果落库"
+          >
+            {batchProbing ? <Loader2 size={12} className="animate-spin" /> : <Activity size={12} />} 批量探测
+            {probeTargets.length ? ` (${probeTargets.length})` : ''}
+          </button>
           <button onClick={openSync} className="btn-secondary !py-2 !text-[11px]">
             <CloudDownload size={12} /> 从上游同步模型
           </button>
@@ -361,12 +477,14 @@ export function ModelManager({
         <>
           <ModelSection
         title="待配置"
-        desc="同步或手动接入的模型先停在这里：设置类型、价格、单位与分组后才能启用。"
+        desc="同步或手动接入的模型先停在这里：设置类型与价格（图像模型配好清晰度档位）后才能启用。"
         models={pendingModels}
         empty="没有待配置的模型。"
         onEdit={openEdit}
         onEnable={toggleEnabled}
         onRetire={setRetiring}
+        onProbe={probeOne}
+        probingId={probingId}
       />
       <ModelSection
         title="已启用"
@@ -376,6 +494,8 @@ export function ModelManager({
         onEdit={openEdit}
         onEnable={toggleEnabled}
         onRetire={setRetiring}
+        onProbe={probeOne}
+        probingId={probingId}
       />
       <ModelSection
         title="已下线"
@@ -384,9 +504,20 @@ export function ModelManager({
         empty="没有已下线的模型。"
         onEdit={openEdit}
         onRestore={restore}
+        onProbe={probeOne}
+        probingId={probingId}
       />
         </>
       )}
+
+      <ConfirmDialog
+        open={probeConfirm}
+        onClose={() => setProbeConfirm(false)}
+        title={`批量探测 ${probeTargets.length} 个已启用文本模型`}
+        desc="每个模型只发送一次极短补全请求（约 8 tokens），可能产生极小费用；并发限制为 3，不会一次性打出大量请求。图像模型不在批量探测范围内。"
+        confirmText="开始探测"
+        onConfirm={probeAll}
+      />
 
       <ConfirmDialog
         open={clearOpen}
@@ -394,6 +525,7 @@ export function ModelManager({
         title={`清空模型配置 · ${models.length} 个`}
         desc={`会删除 ${models.length} 个模型配置（含待配置与已停用），供应商 Base、加密 Key 与历史用量/流水保留。清空前会自动备份数据库。`}
         confirmText="确认清空"
+        requireText="清空"
         onConfirm={clearAll}
       />
 
@@ -461,47 +593,124 @@ export function ModelManager({
               </p>
             </div>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={cn('grid gap-3', form.kind === 'image' ? 'sm:grid-cols-1' : 'sm:grid-cols-2')}>
+            {form.kind !== 'image' && (
+              <div>
+                <label className="label">计价单位</label>
+                <Select
+                  value={form.price_unit}
+                  onChange={(v) => setForm({ ...form, price_unit: v })}
+                  ariaLabel="计价单位"
+                  options={[
+                    { value: 'per_1m_tokens', label: '元 / 1M tokens' },
+                    { value: 'per_image', label: '元 / 张' },
+                  ]}
+                />
+              </div>
+            )}
             <div>
-              <label className="label">计价单位</label>
-              <Select
-                value={form.price_unit}
-                onChange={(v) => setForm({ ...form, price_unit: v })}
-                ariaLabel="计价单位"
-                options={[
-                  { value: 'per_1m_tokens', label: '元 / 1M tokens' },
-                  { value: 'per_image', label: '元 / 张' },
-                ]}
-              />
-            </div>
-            <div>
-              <label className="label">分组</label>
+              <label className="label">分组（可选）</label>
               <input
                 className="field !text-[11px]"
                 value={form.group_name || ''}
                 onChange={(e) => setForm({ ...form, group_name: e.target.value })}
-                placeholder="例如：Claude 分组"
+                placeholder="可选备注，例如：Claude"
               />
             </div>
           </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              ['price_in', form.price_unit === 'per_image' ? '每张价（元）' : '输入价（元 / 1M tokens）'],
-              ['price_out', form.price_unit === 'per_image' ? '输出价（图片留 0）' : '输出价（元 / 1M tokens）'],
-              ['image_tokens', '每张估算 tokens（按 token 报价的图片模型必填）'],
-            ].map(([key, label]) => (
-              <div key={key}>
-                <label className="label">{label}</label>
-                <input
-                  type="number"
-                  step="0.0001"
-                  className="field"
-                  value={(form as any)[key] ?? 0}
-                  onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
-                />
+          {form.kind === 'image' ? (
+            <div className="rounded-xl bg-white/55 p-3 hairline">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-ink-700">清晰度档位与分档价格</p>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-ink-400">上游参数</span>
+                  <Select
+                    value={formTierConfig.mode}
+                    onChange={(v) => setTierConfig({ ...formTierConfig, mode: v === 'quality' ? 'quality' : 'size' })}
+                    className="!w-auto !py-1.5 !text-[11px]"
+                    variant="ghost"
+                    ariaLabel="清晰度上游参数"
+                    options={[
+                      { value: 'size', label: 'size 宽高' },
+                      { value: 'quality', label: 'quality 档位' },
+                    ]}
+                  />
+                </div>
               </div>
-            ))}
-          </div>
+              <div className="space-y-2">
+                {IMAGE_TIER_PRESETS.map((preset) => {
+                  const tier = findTier(formTierConfig, preset.key);
+                  return (
+                    <div key={preset.key} className="flex flex-wrap items-center gap-3">
+                      <label className="flex min-w-[120px] items-center gap-2 text-[11px] text-ink-700">
+                        <input
+                          type="checkbox"
+                          checked={!!tier}
+                          onChange={(e) => toggleTier(preset.key, e.target.checked)}
+                          className="accent-ink-900"
+                        />
+                        {preset.label}
+                        <span className="num text-ink-400">长边 {preset.longEdge}px</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-ink-400">¥</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.0001"
+                          className="field !w-28 !py-1.5 !text-[11px]"
+                          value={tier?.price ?? ''}
+                          disabled={!tier}
+                          placeholder="每张价格"
+                          onChange={(e) => setTierPrice(preset.key, Number(e.target.value))}
+                          aria-label={`${preset.label} 每张价格`}
+                        />
+                        <span className="text-[11px] text-ink-400">/ 张</span>
+                      </div>
+                      {formTierConfig.mode === 'quality' && tier ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-ink-400">厂商参数</span>
+                          <input
+                            className="field !w-32 !py-1.5 !text-[11px]"
+                            value={tier.upstream ?? ''}
+                            placeholder={`默认 ${preset.label}`}
+                            onChange={(e) => setTierUpstream(preset.key, e.target.value)}
+                            aria-label={`${preset.label} 厂商 quality 参数`}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-400">
+                只勾选该模型真实支持的档位；价格必须大于 0。未勾选的档位不会出现在封面弹窗，服务端也会拒绝。
+                保存后「每张价」自动取最低档，用于旧列表展示，实际计费按所选档位。
+                {formTierConfig.mode === 'quality'
+                  ? '「厂商参数」是该档位发给上游的 quality 值（如 high / 2k / hd），留空则回退为档位名。'
+                  : ''}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {[
+                ['price_in', form.price_unit === 'per_image' ? '每张价（元）' : '输入价（元 / 1M tokens）'],
+                ['price_out', form.price_unit === 'per_image' ? '输出价（图片留 0）' : '输出价（元 / 1M tokens）'],
+                ['image_tokens', '每张估算 tokens（按 token 报价的图片模型必填）'],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  <label className="label">{label}</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    className="field"
+                    value={(form as any)[key] ?? 0}
+                    onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">API Base（留空使用默认端点）</label>
@@ -567,7 +776,7 @@ export function ModelManager({
           <div className="flex flex-wrap items-center gap-4 rounded-xl bg-white/55 p-3 text-[10.5px] hairline">
             <label className="flex items-center gap-1.5 text-ink-600">
               <input type="checkbox" checked={!!form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked ? 1 : 0 })} className="accent-ink-900" />
-              启用（需已定价且已填分组）
+              启用（需已定价或已配清晰度档位）
             </label>
             {!creating && (
               <>
@@ -742,6 +951,8 @@ function ModelSection({
   onEnable,
   onRetire,
   onRestore,
+  onProbe,
+  probingId,
 }: {
   title: string;
   desc: string;
@@ -751,6 +962,8 @@ function ModelSection({
   onEnable?: (m: any) => void;
   onRetire?: (m: any) => void;
   onRestore?: (m: any) => void;
+  onProbe?: (m: any) => void;
+  probingId?: number | null;
 }) {
   return (
     <section className="mt-3 rounded-xl border border-ink-900/[0.07]">
@@ -774,8 +987,8 @@ function ModelSection({
               <tr className="border-t border-ink-900/[0.05]">
                 <th className="px-3 py-1.5 font-medium">模型</th>
                 <th className="px-2 py-1.5 font-medium">类型</th>
+                <th className="px-2 py-1.5 font-medium">可用性</th>
                 <th className="px-2 py-1.5 font-medium">价格</th>
-                <th className="px-2 py-1.5 font-medium">分组</th>
                 <th className="px-2 py-1.5 font-medium">来源</th>
                 <th className="px-3 py-1.5 text-right font-medium">操作</th>
               </tr>
@@ -805,11 +1018,47 @@ function ModelSection({
                       {kindLabel(m.kind)}
                     </span>
                   </td>
+                  <td className="px-2 py-2">
+                    {m.kind === 'text' ? (
+                      <div>
+                        <span
+                          className={cn(
+                            'rounded-full px-1.5 py-0.5 text-[8.5px]',
+                            modelAvailability(m) === 'verified'
+                              ? 'bg-jade-50 text-jade-700'
+                              : modelAvailability(m) === 'failed'
+                                ? 'bg-seal-50 text-seal-600'
+                                : 'bg-ink-900/[0.05] text-ink-400'
+                          )}
+                          title={m.probe_error || m.probe_at || '尚未探测'}
+                        >
+                          {availabilityLabel(modelAvailability(m))}
+                        </span>
+                        {m.probe_at ? <p className="mt-0.5 text-[8px] text-ink-300">{m.probe_at}</p> : null}
+                      </div>
+                    ) : (
+                      <span className="text-[9px] text-ink-300">—</span>
+                    )}
+                  </td>
                   <td className={cn('num px-2 py-2', m.price_in > 0 ? 'text-ink-500' : 'text-seal-600')}>{priceText(m)}</td>
-                  <td className="px-2 py-2 text-[9px] text-ink-400">{m.group_name || '未分组'}</td>
                   <td className="px-2 py-2 text-[9px] text-ink-400">{m.source === 'sync' ? '上游同步' : '手动'}</td>
                   <td className="px-3 py-2">
                     <div className="flex items-center justify-end gap-2">
+                      {m.kind === 'text' && onProbe ? (
+                        <button
+                          onClick={() => onProbe(m)}
+                          disabled={probingId === m.id}
+                          className="text-[9.5px] text-ink-400 hover:text-ink-800 disabled:opacity-50"
+                          title="发送一次极短补全请求，检测 Key / Base / 模型 ID / 额度是否可用"
+                        >
+                          {probingId === m.id ? (
+                            <Loader2 size={10} className="mr-0.5 inline animate-spin" />
+                          ) : (
+                            <Activity size={10} className="mr-0.5 inline" />
+                          )}
+                          探测
+                        </button>
+                      ) : null}
                       <button onClick={() => onEdit(m)} className="text-[9.5px] text-ink-400 hover:text-ink-800">
                         <Pencil size={10} className="mr-0.5 inline" />编辑
                       </button>

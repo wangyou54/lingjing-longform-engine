@@ -545,7 +545,8 @@ function audit(userId: number | null, action: string, detail: string) {
 export function createStyleProfile(ownerId: number, input: StyleProfileInput): StyleProfileView {
   const name = input.name.trim().slice(0, 60);
   if (!name) throw new Error('请先给文风画像命名');
-  if (!input.instruction.trim()) throw new Error('文风画像缺少写作指令，不能保存');
+  const instruction = input.instruction.trim().slice(0, 600);
+  if (!instruction) throw new Error('文风画像缺少写作指令，不能保存');
   const db = getDb();
   const tx = db.transaction(() => {
     const res = db
@@ -558,10 +559,20 @@ export function createStyleProfile(ownerId: number, input: StyleProfileInput): S
         name,
         (input.intro || '').trim().slice(0, 240),
         input.sourceType,
-        JSON.stringify(input.sourceMeta || {}),
+        JSON.stringify({
+          ...(input.sourceMeta || {}),
+          // 蒸馏初版快照：后续编辑可一键回到这里，不再依赖模型原始返回
+          distilled: {
+            instruction,
+            examples: input.examples.slice(0, 5),
+            genres: input.profile.genres,
+            tones: input.profile.tones,
+            subjects: input.profile.subjects,
+          },
+        }),
         JSON.stringify(input.stats),
-        JSON.stringify({ ...input.profile, instruction: input.instruction.trim().slice(0, 600) }),
-        input.instruction.trim().slice(0, 600),
+        JSON.stringify({ ...input.profile, instruction }),
+        instruction,
         JSON.stringify(input.examples.slice(0, 5))
       );
     const id = Number(res.lastInsertRowid);
@@ -585,6 +596,7 @@ export interface StyleProfilePatch {
   tones?: string[];
   subjects?: string[];
   instruction?: string;
+  examples?: StyleExample[];
   profile?: StyleProfileData;
 }
 
@@ -610,6 +622,11 @@ export function updateStyleProfile(id: number, user: User, patch: StyleProfilePa
     sets.push('instruction = ?');
     vals.push(instruction);
   }
+  const cleanExamples = patch.examples !== undefined ? normalizeExamples(patch.examples) : undefined;
+  if (cleanExamples !== undefined) {
+    sets.push('examples = ?');
+    vals.push(JSON.stringify(cleanExamples));
+  }
   if (patch.profile !== undefined) {
     sets.push('profile = ?');
     vals.push(
@@ -618,9 +635,10 @@ export function updateStyleProfile(id: number, user: User, patch: StyleProfilePa
         genres: patch.genres ?? patch.profile.genres,
         tones: patch.tones ?? patch.profile.tones,
         subjects: patch.subjects ?? patch.profile.subjects,
+        examples: cleanExamples ?? patch.profile.examples,
       })
     );
-  } else if (patch.genres !== undefined || patch.tones !== undefined || patch.subjects !== undefined) {
+  } else if (patch.genres !== undefined || patch.tones !== undefined || patch.subjects !== undefined || cleanExamples !== undefined) {
     const prev = parseJSONSafe<StyleProfileData>(row.profile, emptyProfile());
     sets.push('profile = ?');
     vals.push(
@@ -629,6 +647,7 @@ export function updateStyleProfile(id: number, user: User, patch: StyleProfilePa
         genres: patch.genres ?? prev.genres,
         tones: patch.tones ?? prev.tones,
         subjects: patch.subjects ?? prev.subjects,
+        examples: cleanExamples ?? prev.examples,
       })
     );
   }
@@ -639,7 +658,8 @@ export function updateStyleProfile(id: number, user: User, patch: StyleProfilePa
     patch.profile !== undefined ||
     patch.genres !== undefined ||
     patch.tones !== undefined ||
-    patch.subjects !== undefined;
+    patch.subjects !== undefined ||
+    patch.examples !== undefined;
   if (contentChanged && row.status === 'published') {
     sets.push(`status = 'pending'`, `review_note = ''`, `reviewed_by = NULL`, `reviewed_at = NULL`);
   }

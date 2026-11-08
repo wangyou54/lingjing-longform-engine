@@ -12,7 +12,7 @@ import type {
 } from './types';
 import { parseJSON } from './utils';
 import { estimateTokens } from './pricing';
-import { skillBlockFor } from './skills';
+import { skillBlockFor, skillBlockReport } from './skills';
 import { resolveBookPlan, stageFor, wordLabel } from './plan';
 import { formatLayeredRecap, listArcSummaries, listCanonFacts } from './longform';
 import { activeStyleProfileForWork } from './styles';
@@ -428,6 +428,45 @@ export function truncateByBudget(text: string, budget: number): { text: string; 
   return { text: `${text.slice(0, Math.max(1, budget - 12))}\n…（已按预算截断）`, trimmed: true };
 }
 
+export interface StyleProfilePromptPreview {
+  /** 实际拼进提示词的那一段文本（含独立段标题或原位替换内容） */
+  block: string;
+  /** 画像正文实际占用字数 */
+  chars: number;
+  budget: number;
+  trimmed: boolean;
+  /** appended：模板无 {{style_profile}} 时独立追加；template：模板内原位替换 */
+  mode: 'appended' | 'template';
+  /** template 模式下替换发生在模板第几行（从 1 开始） */
+  line: number | null;
+}
+
+/**
+ * 预览画像在实际生成提示词里的样子。
+ * 复用 buildChapterPrompt 的同一套拼装规则：模板含 {{style_profile}} 时原位替换，
+ * 否则以「【文风画像】」独立段追加在提示词末尾（技能包之前），预算同样取 CONTEXT_BUDGET.style_profile。
+ * 预览与生成共用 truncateByBudget，截断标记与占用字数完全一致。
+ */
+export function previewStyleProfilePrompt(instruction: string): StyleProfilePromptPreview {
+  const tpl = getPromptTemplate('chapter_generate');
+  const budget = CONTEXT_BUDGET.style_profile;
+  const fitted = truncateByBudget((instruction || '').trim().slice(0, budget), budget);
+  const match = tpl.content.match(/\{\{style_profile\}\}/);
+  const mode: 'appended' | 'template' = match ? 'template' : 'appended';
+  const line =
+    match && match.index != null
+      ? tpl.content.slice(0, match.index).split('\n').length
+      : null;
+  return {
+    block: mode === 'template' ? fitted.text : `【文风画像】\n${fitted.text}`,
+    chars: fitted.text.length,
+    budget,
+    trimmed: fitted.trimmed,
+    mode,
+    line,
+  };
+}
+
 export interface ChapterBlocksDetail {
   blocks: Record<string, string>;
   budget: {
@@ -537,10 +576,10 @@ export function buildChapterPrompt(bundle: MemoryBundle, extraVars: Record<strin
     bundle.styleProfile && !/\{\{style_profile\}\}/.test(tpl.content) && blocks.style_profile
       ? `【文风画像】\n${blocks.style_profile}`
       : '';
-  // 挂载的技能包以硬约束形式追加在提示词末尾，不改动可配置模板
-  const extra = skillBlockFor(bundle.skills);
+  // 挂载的技能包以硬约束形式追加在提示词末尾，不改动可配置模板；同时带回逐条注入明细
+  const { text: extra, report: skillReport } = skillBlockReport(bundle.skills);
   const prompt = [rendered, chain, styleProfileBlock, extra].filter(Boolean).join('\n\n');
-  return { prompt, blocks, template: tpl };
+  return { prompt, blocks, template: tpl, skillReport };
 }
 
 export interface MemoryStat {

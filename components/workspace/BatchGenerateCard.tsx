@@ -22,20 +22,50 @@ interface PlanResult {
   balance: number;
 }
 
+interface JobUnit {
+  id: number;
+  chapterIdx: number;
+  title: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'skipped';
+  attempts: number;
+  cost: number;
+  elapsedMs: number;
+  error: string;
+}
+
 interface JobStatus {
   id: number;
   status: 'running' | 'stopped' | 'done' | 'failed';
   total: number;
   done: number;
   failed: number;
+  skipped: number;
   checkFail: number;
   cost: number;
+  elapsedMs: number;
   currentIdx: number | null;
   currentTitle: string;
   lastError: string;
   autoFinalize: boolean;
   overwrite: boolean;
+  units: JobUnit[];
 }
+
+const UNIT_LABEL: Record<JobUnit['status'], string> = {
+  queued: '排队中',
+  running: '生成中',
+  done: '已完成',
+  failed: '失败',
+  skipped: '已跳过',
+};
+
+const UNIT_TONE: Record<JobUnit['status'], string> = {
+  queued: 'bg-ink-900/[0.06] text-ink-500',
+  running: 'bg-seal-500/10 text-seal-600',
+  done: 'bg-jade-500/10 text-jade-600',
+  failed: 'bg-seal-500/15 text-seal-600',
+  skipped: 'bg-ink-900/[0.05] text-ink-400',
+};
 
 export default function BatchGenerateCard({
   workId,
@@ -56,14 +86,20 @@ export default function BatchGenerateCard({
   const [loading, setLoading] = useState(false);
   const [jobId, setJobId] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
+  const [watching, setWatching] = useState(false);
   const [stopPending, setStopPending] = useState(false);
+  const [retryBusyId, setRetryBusyId] = useState<number | null>(null);
   const [progress, setProgress] = useState<{
+    status: JobStatus['status'];
     done: number;
     failed: number;
+    skipped: number;
     cost: number;
     total: number;
     current: string;
     checkFail: number;
+    elapsedMs: number;
+    units: JobUnit[];
   } | null>(null);
   const { toast } = useToast();
   const router = useRouter();
@@ -97,7 +133,22 @@ export default function BatchGenerateCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 进入页面时接入服务端正在跑的任务：关闭页面后任务仍在推进
+  const applyJob = useCallback((job: JobStatus) => {
+    setProgress({
+      status: job.status,
+      done: job.done,
+      failed: job.failed,
+      skipped: job.skipped ?? 0,
+      cost: job.cost,
+      total: job.total,
+      current: job.currentTitle ? `第 ${job.currentIdx} 章《${job.currentTitle}》` : '',
+      checkFail: job.checkFail,
+      elapsedMs: job.elapsedMs || 0,
+      units: job.units || [],
+    });
+  }, []);
+
+  // 进入页面时接入服务端任务：运行中的直接接管；已结束但仍有失败/待重试单元的也展示出来
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -105,18 +156,18 @@ export default function BatchGenerateCard({
         const res = await fetch(`/api/generate/batch?workId=${workId}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = (await res.json()) as { job?: JobStatus | null };
-        if (!alive || !data.job || data.job.status !== 'running') return;
-        setJobId(data.job.id);
-        setRunning(true);
-        setStopPending(false);
-        setProgress({
-          done: data.job.done,
-          failed: data.job.failed,
-          cost: data.job.cost,
-          total: data.job.total,
-          current: data.job.currentTitle ? `第 ${data.job.currentIdx} 章《${data.job.currentTitle}》` : '',
-          checkFail: data.job.checkFail,
-        });
+        if (!alive || !data.job) return;
+        const job = data.job;
+        const interesting =
+          job.status === 'running' || (job.units || []).some((u) => u.status === 'failed' || u.status === 'queued');
+        if (!interesting) return;
+        setJobId(job.id);
+        applyJob(job);
+        if (job.status === 'running') {
+          setRunning(true);
+          setWatching(true);
+          setStopPending(false);
+        }
       } catch {
         /* 离线时静默，用户仍可手动开始 */
       }
@@ -124,11 +175,11 @@ export default function BatchGenerateCard({
     return () => {
       alive = false;
     };
-  }, [workId]);
+  }, [workId, applyJob]);
 
   // 轮询任务进度：服务端任务与页面解耦，关页面不影响
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || !watching) return;
     let alive = true;
     const poll = async () => {
       try {
@@ -137,23 +188,16 @@ export default function BatchGenerateCard({
         const data = (await res.json()) as { job?: JobStatus | null };
         if (!alive || !data.job) return;
         const job = data.job;
-        setProgress({
-          done: job.done,
-          failed: job.failed,
-          cost: job.cost,
-          total: job.total,
-          current: job.currentTitle ? `第 ${job.currentIdx} 章《${job.currentTitle}》` : '',
-          checkFail: job.checkFail,
-        });
+        applyJob(job);
         if (job.status !== 'running') {
           setRunning(false);
-          setJobId(null);
+          setWatching(false);
           setStopPending(false);
           if (job.status === 'done') {
             toast(
-              `批量完成：成功 ${job.done} 章${job.failed ? `，失败 ${job.failed} 章` : ''} · ${job.cost ?? 0} 积分${
-                job.checkFail ? ` · ${job.checkFail} 项规则预验未通过` : ''
-              }`,
+              `批量完成：成功 ${job.done} 章${job.failed ? `，失败 ${job.failed} 章` : ''}${
+                job.skipped ? `，跳过 ${job.skipped} 章` : ''
+              } · ${job.cost ?? 0} 积分${job.checkFail ? ` · ${job.checkFail} 项规则预验未通过` : ''}`,
               'success'
             );
           } else if (job.status === 'stopped') {
@@ -173,7 +217,7 @@ export default function BatchGenerateCard({
       alive = false;
       clearInterval(timer);
     };
-  }, [jobId, workId, toast, router]);
+  }, [jobId, watching, workId, toast, router, applyJob]);
 
   const stop = async () => {
     if (!jobId || stopPending) return;
@@ -204,8 +248,20 @@ export default function BatchGenerateCard({
       return;
     }
     setRunning(true);
+    setWatching(true);
     setStopPending(false);
-    setProgress({ done: 0, failed: 0, cost: 0, total: plan.chapters.length, current: '', checkFail: 0 });
+    setProgress({
+      status: 'running',
+      done: 0,
+      failed: 0,
+      skipped: 0,
+      cost: 0,
+      total: plan.chapters.length,
+      current: '',
+      checkFail: 0,
+      elapsedMs: 0,
+      units: [],
+    });
     try {
       const res = await fetch('/api/generate/batch', {
         method: 'POST',
@@ -223,6 +279,31 @@ export default function BatchGenerateCard({
     } catch (e) {
       toast(e instanceof Error ? e.message : '批量启动失败', 'error');
       setRunning(false);
+    }
+  };
+
+  /** 单条失败重试：只把这一章放回队列，成功/已完成章节不重跑 */
+  const retryUnit = async (unitId: number) => {
+    if (!jobId || retryBusyId) return;
+    setRetryBusyId(unitId);
+    try {
+      const res = await fetch('/api/generate/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workId, jobId, retryUnitId: unitId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        toast(data.error || '重试失败', 'error');
+        return;
+      }
+      toast('已把这一章放回队列，只重跑这一章', 'success');
+      setRunning(true);
+      setWatching(true);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '重试失败', 'error');
+    } finally {
+      setRetryBusyId(null);
     }
   };
 
@@ -314,27 +395,100 @@ export default function BatchGenerateCard({
         </div>
       </div>
 
-      {running && progress && (
+      {progress && (watching || progress.units.length > 0) && (
         <div className="mt-3 rounded-lg bg-white/55 px-3 py-2.5 hairline">
-          <div className="flex items-center justify-between text-[10.5px] text-ink-500">
-            <span className="flex min-w-0 items-center gap-2">
-              <Loader2 size={11} className="animate-spin" />
-              <span className="truncate">{progress.current || '准备中…'}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-500">
+            <span
+              className={cn(
+                'inline-flex items-center rounded-full px-2 py-0.5 text-[11px]',
+                progress.status === 'done'
+                  ? 'bg-jade-500/10 text-jade-600'
+                  : progress.status === 'running'
+                    ? 'bg-seal-500/10 text-seal-600'
+                    : 'bg-ink-900/[0.06] text-ink-500'
+              )}
+            >
+              {progress.status === 'done'
+                ? '已完成'
+                : progress.status === 'running'
+                  ? '生成中'
+                  : progress.status === 'stopped'
+                    ? '已停止'
+                    : '失败'}
             </span>
-            <span className="num">
-              {progress.done}/{progress.total} 章 · {progress.cost} 积分
+            <span className="text-[11px] font-medium text-ink-800">批量生成 · {progress.total} 章</span>
+            <span className="num ml-auto text-[11px] text-ink-500">
+              已完成 {progress.done}/{progress.total} 章
               {progress.failed ? ` · 失败 ${progress.failed}` : ''}
-              {progress.checkFail ? ` · 预验 ${progress.checkFail} 项未过` : ''}
+              {progress.skipped ? ` · 跳过 ${progress.skipped}` : ''}
             </span>
           </div>
           <div className="mt-2 h-1 overflow-hidden rounded-full bg-ink-900/[0.06]">
             <div
               className="h-full rounded-full bg-ink-900/60 transition-all"
-              style={{ width: `${Math.min(100, ((progress.done + progress.failed) / Math.max(1, progress.total)) * 100)}%` }}
+              style={{
+                width: `${Math.min(
+                  100,
+                  ((progress.done + progress.failed + progress.skipped) / Math.max(1, progress.total)) * 100
+                )}%`,
+              }}
             />
           </div>
-          <p className="mt-1.5 text-[10px] text-ink-400">
-            任务在服务端运行，关闭页面或重启服务后会从断点继续；停止后已完成章节保留，未开始的章节不会留下半成品。
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-400">
+            {progress.elapsedMs > 0 && <span className="num">耗时 {Math.round(progress.elapsedMs / 1000)}s</span>}
+            <span className="num">{progress.cost} 积分</span>
+            {progress.done + progress.failed > 0 && (
+              <span className="num">平均 {Math.round(progress.elapsedMs / (progress.done + progress.failed) / 1000)}s/章</span>
+            )}
+            {progress.checkFail > 0 && <span className="num">预验 {progress.checkFail} 项未过</span>}
+            {watching && progress.current && (
+              <span className="flex min-w-0 items-center gap-1.5 text-ink-500">
+                <Loader2 size={11} className="animate-spin" />
+                <span className="truncate">{progress.current}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="mt-2 max-h-64 overflow-y-auto pr-1">
+            {progress.units.length === 0 ? (
+              <p className="py-1.5 text-[11px] text-ink-400">单元明细准备中…</p>
+            ) : (
+              progress.units.map((u) => (
+                <div key={u.id} className="border-b border-ink-900/[0.05] py-1.5 last:border-0">
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-ink-700">
+                      第 {u.chapterIdx} 章 · {u.title || '未命名'}
+                    </span>
+                    {(u.cost > 0 || u.elapsedMs > 0) && (
+                      <span className="num shrink-0 text-[11px] text-ink-400">
+                        {u.cost > 0 ? `${u.cost} 积分` : ''}
+                        {u.cost > 0 && u.elapsedMs > 0 ? ' · ' : ''}
+                        {u.elapsedMs > 0 ? `${Math.round(u.elapsedMs / 1000)}s` : ''}
+                      </span>
+                    )}
+                    {u.status === 'failed' && (
+                      <button
+                        className="shrink-0 text-[11px] text-seal-600 underline-offset-2 hover:underline disabled:opacity-50"
+                        disabled={retryBusyId !== null}
+                        onClick={() => void retryUnit(u.id)}
+                      >
+                        重试
+                      </button>
+                    )}
+                    <span className={cn('shrink-0 rounded-full px-1.5 py-0.5 text-[11px]', UNIT_TONE[u.status])}>
+                      {UNIT_LABEL[u.status]}
+                    </span>
+                  </div>
+                  {u.status === 'failed' && u.error && (
+                    <p className="mt-0.5 break-all text-[11px] text-seal-600/80">{u.error.slice(0, 120)}</p>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <p className="mt-1.5 text-[11px] text-ink-400">
+            任务在服务端运行，关闭页面或重启服务后会从断点继续；停止后已完成章节保留，未开始的章节不会留下半成品。失败可单条重试。
           </p>
         </div>
       )}

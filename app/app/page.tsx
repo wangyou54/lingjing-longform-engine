@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { MODEL_USABLE_SQL } from '@/lib/billing';
+import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from '@/lib/billing';
 import { structuralIssues } from '@/lib/checks';
 import { countWords, wordDiff } from '@/lib/utils';
 import { fmt, timeAgo, coverStyle, localDate } from '@/lib/utils';
@@ -22,10 +23,21 @@ import { CheckInButton } from '@/components/dashboard/CheckInButton';
 import { NewWorkWizard } from '@/components/dashboard/NewWorkWizard';
 import OnboardingGuide from '@/components/onboarding/OnboardingGuide';
 import { Badge, Card, PageHeader, Progress } from '@/components/ui/primitives';
+import { WorkCover } from '@/components/ui/WorkCover';
+import { AppLoadingSkeleton } from '@/components/ui/PageSkeletons';
 import { PLAN_INFO, wordsRemaining } from '@/lib/pricing';
 import type { Chapter, ModelConfig, Work } from '@/lib/types';
 
-export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ new?: string; guide?: string }> }) {
+export default function DashboardPage({ searchParams }: { searchParams: Promise<{ new?: string; guide?: string }> }) {
+  // 页面内 Suspense：保留加载骨架，同时避免路由级 loading.tsx 提前 flush 壳层
+  return (
+    <Suspense fallback={<AppLoadingSkeleton />}>
+      <DashboardContent searchParams={searchParams} />
+    </Suspense>
+  );
+}
+
+async function DashboardContent({ searchParams }: { searchParams: Promise<{ new?: string; guide?: string }> }) {
   const user = await getCurrentUser();
   if (!user) return null;
   const params = await searchParams;
@@ -103,7 +115,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const checkedIn = user.checkin_at?.slice(0, 10) === today;
   const plan = PLAN_INFO[user.plan];
   const modelOptions = db
-    .prepare(`SELECT id, label, whitelist_only, is_default, per1000 FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id`)
+    .prepare(`SELECT id, label, whitelist_only, is_default, price_in, per1000 FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`)
     .all() as { id: number; label: string; whitelist_only: number; is_default: number }[];
   const creativeModel = (modelOptions.find((m) => m.is_default === 1) ?? modelOptions[0]) as unknown as ModelConfig | undefined;
   // 没有启用且配了 Key 的文本模型时，生成一定会失败；在首屏先说明，别让新用户点一次才看到报错
@@ -303,25 +315,20 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {works.map((w) => {
-              const wc = coverStyle(w.cover_style);
               return (
                 <Link
                   key={w.id}
                   href={`/app/works/${w.id}`}
                   className="group card flex gap-4 p-4 transition duration-300 hover:-translate-y-0.5 hover:shadow-lift"
                 >
-                  <div
-                    className="relative flex h-[104px] w-[76px] shrink-0 flex-col justify-between overflow-hidden rounded-[6px] p-2.5 shadow-sm"
-                    style={{ background: `linear-gradient(155deg, ${wc.from}, ${wc.to})` }}
-                  >
-                    <span className="text-[6.5px] uppercase tracking-[0.16em]" style={{ color: wc.ink, opacity: 0.55 }}>
-                      {w.genre}
-                    </span>
-                    <span className="font-serif text-[13px] font-medium leading-[1.35] tracking-[0.06em]" style={{ color: wc.ink }}>
-                      {w.title}
-                    </span>
-                    <span className="h-[2px] w-5 rounded-full" style={{ background: wc.accent, opacity: 0.8 }} />
-                  </div>
+                  <WorkCover
+                    coverUrl={w.cover_url}
+                    title={w.title}
+                    genre={w.genre}
+                    coverStyleKey={w.cover_style}
+                    preset="library"
+                    className="shrink-0"
+                  />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">

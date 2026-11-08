@@ -434,6 +434,15 @@ CREATE TABLE IF NOT EXISTS models (
   capabilities TEXT NOT NULL DEFAULT '[]',
   supports_temperature INTEGER NOT NULL DEFAULT 1,
   token_field TEXT NOT NULL DEFAULT 'max_tokens',
+  probe_status TEXT NOT NULL DEFAULT 'unknown',
+  probe_at TEXT,
+  probe_latency_ms INTEGER NOT NULL DEFAULT 0,
+  probe_error_code TEXT NOT NULL DEFAULT '',
+  probe_error TEXT NOT NULL DEFAULT '',
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_failure_at TEXT,
+  last_failure_code TEXT NOT NULL DEFAULT '',
+  last_failure_message TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -740,6 +749,83 @@ CREATE TABLE IF NOT EXISTS batch_jobs (
   finished_at TEXT
 );
 
+-- 全书规划任务：服务端持久化，关页/重启后仍可续跑；未采纳前不写 volumes/chapters
+CREATE TABLE IF NOT EXISTS plan_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  model_id INTEGER,
+  mode TEXT NOT NULL DEFAULT 'economy',
+  source TEXT NOT NULL DEFAULT 'chat',
+  requirement TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'all',
+  auto_apply INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'running',
+  stage TEXT NOT NULL DEFAULT 'skeleton',
+  stop_requested INTEGER NOT NULL DEFAULT 0,
+  total_chapters INTEGER NOT NULL DEFAULT 0,
+  volumes INTEGER NOT NULL DEFAULT 0,
+  total_units INTEGER NOT NULL DEFAULT 0,
+  done_units INTEGER NOT NULL DEFAULT 0,
+  failed_units INTEGER NOT NULL DEFAULT 0,
+  skipped_units INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  skeleton TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  warnings TEXT NOT NULL DEFAULT '[]',
+  corrections TEXT NOT NULL DEFAULT '[]',
+  partial TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  chat_message_id INTEGER,
+  started_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);
+
+-- 规划单元：一卷一条，逐条展示排队/生成中/完成/失败/跳过，支持单条重试
+CREATE TABLE IF NOT EXISTS plan_units (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES plan_jobs(id) ON DELETE CASCADE,
+  work_id INTEGER NOT NULL,
+  volume_idx INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  chapter_start INTEGER NOT NULL DEFAULT 1,
+  chapter_end INTEGER NOT NULL DEFAULT 0,
+  chapter_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  partial TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  warnings TEXT NOT NULL DEFAULT '[]',
+  started_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);
+
+-- 批量单元：一章一条，与服务端执行器同源，逐条展示排队/生成中/完成/失败/跳过并支持单条重试
+CREATE TABLE IF NOT EXISTS batch_units (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES batch_jobs(id) ON DELETE CASCADE,
+  work_id INTEGER NOT NULL,
+  chapter_id INTEGER NOT NULL,
+  chapter_idx INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  started_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_units_job ON batch_units(job_id, chapter_idx);
+CREATE INDEX IF NOT EXISTS idx_plan_units_job ON plan_units(job_id, volume_idx);
+CREATE INDEX IF NOT EXISTS idx_plan_jobs_work ON plan_jobs(work_id, status, id);
 CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_id, chapter_id, id);
 CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id);
 CREATE INDEX IF NOT EXISTS idx_activities_work ON work_activities(work_id, id);
@@ -965,6 +1051,38 @@ function migrateChatCollab(db: Database.Database) {
   }
 }
 
+/**
+ * 章节正文全文索引（FTS5）。
+ * - 索引表由应用层写入「按字切分」后的文本，查询时用同样规则切分，中文任意长度都能精确命中；
+ * - chapters_fts_meta 记录每章建索引时的签名，搜索前按需增量补齐，不依赖写路径逐个埋点；
+ * - FTS5 在当前 SQLite 构建中不可用时只记录一次，搜索自动回退到 instr() 子串匹配。
+ */
+function ensureFts(db: Database.Database) {
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS chapters_fts USING fts5(
+        work_id UNINDEXED,
+        title,
+        content,
+        tokenize = 'unicode61'
+      );
+      CREATE TABLE IF NOT EXISTS chapters_fts_meta (
+        chapter_id INTEGER PRIMARY KEY,
+        work_id INTEGER NOT NULL DEFAULT 0,
+        sig TEXT NOT NULL DEFAULT ''
+      );
+      -- 每部作品一个水位签名：没变化就跳过增量比对，避免每次搜索都扫全章
+      CREATE TABLE IF NOT EXISTS chapters_fts_works (
+        work_id INTEGER PRIMARY KEY,
+        sig TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_chapters_fts_meta_work ON chapters_fts_meta(work_id);
+    `);
+  } catch (e) {
+    console.warn('[db] FTS5 不可用，搜索将回退到 instr 全表扫描', e instanceof Error ? e.message : e);
+  }
+}
+
 function migrate(db: Database.Database) {
   // 先备份再建表：老库升级到文风画像 v1 时留一份可直接回滚的副本
   backupBeforeStyleProfiles(db);
@@ -973,6 +1091,7 @@ function migrate(db: Database.Database) {
   // 对话 / 协作新增列前留一份可回滚副本
   backupBeforeChatCollab(db);
   db.exec(SCHEMA);
+  ensureFts(db);
   migrateStyleProfiles(db);
   migratePrepAI(db);
   migrateChatCollab(db);
@@ -985,6 +1104,8 @@ function migrate(db: Database.Database) {
   ensureColumn(db, 'users', 'auto_memory_single_limit', 'auto_memory_single_limit REAL NOT NULL DEFAULT 20');
   ensureColumn(db, 'users', 'auto_memory_daily_limit', 'auto_memory_daily_limit REAL NOT NULL DEFAULT 100');
   ensureColumn(db, 'works', 'total_words', 'total_words INTEGER NOT NULL DEFAULT 300000');
+  // 批量生成耗时：累计每章从开始到落库的毫秒数，界面据此展示平均每章耗时与失败率
+  ensureColumn(db, 'batch_jobs', 'elapsed_ms', 'elapsed_ms INTEGER NOT NULL DEFAULT 0');
   // 封面图：AI 生成或本地上传后存相对路径，空则由 CSS 主题封面兜底
   ensureColumn(db, 'works', 'cover_url', 'cover_url TEXT');
   // 模型区分对话与图像，封面生成要用图像模型
@@ -1014,6 +1135,17 @@ function migrate(db: Database.Database) {
   ensureColumn(db, 'models', 'capabilities', "capabilities TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'models', 'supports_temperature', 'supports_temperature INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'models', 'token_field', "token_field TEXT NOT NULL DEFAULT 'max_tokens'");
+  // 模型可用性探测：只记录最近一次探测的状态、时间、耗时与错误摘要，不存任何密钥
+  ensureColumn(db, 'models', 'probe_status', "probe_status TEXT NOT NULL DEFAULT 'unknown'");
+  ensureColumn(db, 'models', 'probe_at', 'probe_at TEXT');
+  ensureColumn(db, 'models', 'probe_latency_ms', 'probe_latency_ms INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'probe_error_code', "probe_error_code TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'probe_error', "probe_error TEXT NOT NULL DEFAULT ''");
+  // 真实调用连续失败计数：达到阈值自动降级为不可用，并保留最近失败原因与时间
+  ensureColumn(db, 'models', 'consecutive_failures', 'consecutive_failures INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'last_failure_at', 'last_failure_at TEXT');
+  ensureColumn(db, 'models', 'last_failure_code', "last_failure_code TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'models', 'last_failure_message', "last_failure_message TEXT NOT NULL DEFAULT ''");
   // 供应商档案：显示名与协议类型由管理员维护，Key 仍然只存密文
   ensureColumn(db, 'model_providers', 'display_name', "display_name TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'model_providers', 'protocol', "protocol TEXT NOT NULL DEFAULT 'openai'");
@@ -1092,6 +1224,11 @@ function migrate(db: Database.Database) {
   ensureColumn(db, 'skills', 'review_note', "review_note TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'skills', 'reviewed_by', 'reviewed_by INTEGER');
   ensureColumn(db, 'skills', 'reviewed_at', 'reviewed_at TEXT');
+  // 驳回后重提：保留上一版正文与驳回原因，审核端据此看到「改了哪里」
+  ensureColumn(db, 'skills', 'resubmit_count', 'resubmit_count INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'skills', 'previous_content', "previous_content TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'skills', 'previous_review_note', "previous_review_note TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'skills', 'resubmitted_at', 'resubmitted_at TEXT');
   // 模型统一管理，不再按任务分类
   db.exec(`UPDATE models SET tier = 'unified' WHERE tier <> 'unified'`);
   // 安全迁移：Key 加密、默认管理员口令作废、图像模型兜底配置

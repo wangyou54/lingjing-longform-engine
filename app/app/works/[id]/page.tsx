@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ArrowLeft, PenLine, ShieldCheck } from 'lucide-react';
@@ -5,8 +6,11 @@ import { canAccessWork, getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { loadWorkspace } from '@/lib/workspace';
 import { resolveBookPlan, wordLabel } from '@/lib/plan';
-import { coverStyle, fmt } from '@/lib/utils';
+import { fmt } from '@/lib/utils';
 import { Badge } from '@/components/ui/primitives';
+import { WorkCover } from '@/components/ui/WorkCover';
+import { WorkLoadingSkeleton } from '@/components/ui/PageSkeletons';
+import type { User } from '@/lib/types';
 import StatsTab from '@/components/workspace/StatsTab';
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs';
 import { PillNav } from '@/components/ui/PillNav';
@@ -49,11 +53,36 @@ export default async function WorkPage({
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   const { id } = await params;
+  const workId = Number(id);
+  // 404 / 无权访问必须在流式响应开始前定下来，否则壳层先 flush、状态码只能落成 200。
+  // 这两步都是单行索引查询，耗时可以忽略；重活留给下面的 Suspense 子组件。
+  const exists = Number.isFinite(workId)
+    ? (getDb().prepare(`SELECT id FROM works WHERE id = ?`).get(workId) as { id: number } | undefined)
+    : undefined;
+  if (!exists) notFound();
+  if (!canAccessWork(workId, user)) redirect('/app');
+
+  return (
+    <Suspense fallback={<WorkLoadingSkeleton />}>
+      <WorkContent id={workId} searchParams={searchParams} user={user} />
+    </Suspense>
+  );
+}
+
+async function WorkContent({
+  id,
+  searchParams,
+  user,
+}: {
+  id: number;
+  searchParams: Promise<{ tab?: string; tool?: string }>;
+  user: User;
+}) {
   const sp = await searchParams;
   let data;
   try {
     // 传入当前 Tab：只计算该 Tab 用到的派生数据，未识别的 tab 会自动回退为全量计算
-    data = loadWorkspace(Number(id), sp.tab, user.id);
+    data = loadWorkspace(id, sp.tab, user.id);
   } catch (e) {
     // 只有「作品不存在」才是 404；其他异常（数据库出错等）应交给 error.tsx 显示可重试的错误页，
     // 否则用户会以为自己的书被删了。
@@ -68,7 +97,6 @@ export default async function WorkPage({
   const visibleTabs = TABS;
   const tab = visibleTabs.some((t) => t.key === sp.tab) ? sp.tab! : 'overview';
   const { work, stats } = data;
-  const c = coverStyle(work.cover_style);
   const plan = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
   const nextChapter = data.chapters.find((ch) => ch.status !== 'final') ?? data.chapters[data.chapters.length - 1];
   // 协作 Tab 角标：我的未结任务 + 未读提醒，便于从其他 Tab 发现「需要我处理」的事
@@ -131,14 +159,15 @@ export default async function WorkPage({
       />
 
       <section className="mb-6 hidden flex-wrap items-start gap-4 lg:flex">
-        <div
-          className="relative flex h-[94px] w-[68px] shrink-0 flex-col justify-between overflow-hidden rounded-[5px] p-2 shadow-sm"
-          style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}
-        >
-          <span className="text-[6px] uppercase tracking-[0.16em]" style={{ color: c.ink, opacity: 0.55 }}>{work.genre}</span>
-          <span className="font-serif text-[12px] font-medium leading-[1.35] tracking-[0.05em]" style={{ color: c.ink }}>{work.title}</span>
-          <span className="h-[2px] w-4 rounded-full" style={{ background: c.accent, opacity: 0.8 }} />
-        </div>
+        <WorkCover
+          coverUrl={work.cover_url}
+          title={work.title}
+          genre={work.genre}
+          coverStyleKey={work.cover_style}
+          preset="detail"
+          className="shrink-0"
+          priority
+        />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-[27px] font-light tracking-[-0.03em] text-ink-900">{work.title}</h1>

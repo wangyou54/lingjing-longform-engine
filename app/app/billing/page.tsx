@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ArrowRight, Check, Database, ReceiptText, Cpu } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { MODEL_USABLE_SQL } from '@/lib/billing';
+import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from '@/lib/billing';
 import { PLAN_INFO, RECHARGE_PACKAGES, planDiscount, wordsRemaining } from '@/lib/pricing';
 import { fmt, fmtPrice, timeAgo, localDate } from '@/lib/utils';
 import { PurchaseButton, SubscribeButton, BillingCheckIn } from '@/components/billing/BillingActions';
@@ -31,8 +31,8 @@ export default async function BillingPage() {
     .all(user.id) as any[];
   const models = db
     .prepare(
-      `SELECT id, label, kind, price_in, price_out, price_unit, group_name, enabled, is_default
-       FROM models WHERE kind IN ('text', 'image') AND ${MODEL_USABLE_SQL} ORDER BY kind, is_default DESC, id`
+      `SELECT id, label, kind, price_in, price_out, price_unit, enabled, is_default
+       FROM models WHERE kind IN ('text', 'image') AND ${MODEL_USABLE_SQL} ORDER BY kind, ${MODEL_PICKER_ORDER_SQL}`
     )
     .all() as ModelConfig[];
   const textModels = models.filter((m) => m.kind === 'text');
@@ -243,7 +243,6 @@ export default async function BillingPage() {
                     <td className="px-3 py-2 text-ink-800">
                       {m.label}
                       {m.is_default === 1 && <span className="ml-1.5 rounded bg-jade-50 px-1 py-0.5 text-[8.5px] text-jade-700">默认</span>}
-                      {m.group_name ? <p className="text-[8.5px] text-ink-300">{m.group_name}</p> : null}
                     </td>
                     <td className="num px-2 py-2 text-right text-ink-600">¥{fmtPrice(m.price_in)}</td>
                     <td className="num px-2 py-2 text-right text-ink-600">¥{fmtPrice(m.price_out)}</td>
@@ -276,7 +275,6 @@ export default async function BillingPage() {
                         {m.label}
                         {m.is_default === 1 && <span className="ml-1.5 rounded bg-jade-50 px-1 py-0.5 text-[8.5px] text-jade-700">默认</span>}
                       </p>
-                      {m.group_name ? <p className="mt-0.5 text-[9px] text-ink-300">{m.group_name}</p> : null}
                     </div>
                     <div className="shrink-0 text-right">
                       {m.price_unit === 'per_image' ? (

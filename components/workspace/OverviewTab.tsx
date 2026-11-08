@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useTransition } from 'react';
+import { useCallback, useEffect, useState, useTransition } from 'react';
 import {
   Database,
   ArrowRight,
@@ -40,8 +40,13 @@ const STATUS_LABEL: Record<string, string> = {
 export default function OverviewTab({ data }: { data: WorkspaceData }) {
   const { work, chapters, memoryPreview, pitfalls, stats, issues } = data;
   const myAssignments = data.myAssignments ?? [];
-  const notifications = data.notifications ?? [];
-  const unreadNotifications = data.unreadNotifications ?? 0;
+  const initialNotifications = data.notifications ?? [];
+  const [live, setLive] = useState({
+    notifications: initialNotifications,
+    unread: data.unreadNotifications ?? 0,
+  });
+  const notifications = live.notifications;
+  const unreadNotifications = live.unread;
   const canManage = !!data.canManageMembers;
   const href = (tab: string) => `/app/works/${work.id}?tab=${tab}`;
   const router = useRouter();
@@ -49,10 +54,33 @@ export default function OverviewTab({ data }: { data: WorkspaceData }) {
   const [pending, start] = useTransition();
   const [notifPending, startNotif] = useTransition();
 
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const res = await fetch('/api/notifications', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { notifications?: typeof initialNotifications; unread?: number };
+      setLive({ notifications: data.notifications ?? [], unread: data.unread ?? 0 });
+    } catch {
+      /* 网络抖动时保留当前列表 */
+    }
+  }, []);
+
+  // 站内提醒每 60 秒刷新一次：协作成员不必整页刷新才能看到新任务
+  useEffect(() => {
+    const timer = setInterval(() => void refreshNotifications(), 60_000);
+    return () => clearInterval(timer);
+  }, [refreshNotifications]);
+
+  // 服务端重新取数后（例如 router.refresh）用最新 props 覆盖轮询结果
+  useEffect(() => {
+    setLive({ notifications: data.notifications ?? [], unread: data.unreadNotifications ?? 0 });
+  }, [data.notifications, data.unreadNotifications]);
+
   const markRead = (ids?: number[]) =>
     startNotif(async () => {
       const res = await markNotificationsReadAction(ids, work.id);
       if (!res.ok) toast(res.error || '操作失败', 'error');
+      else await refreshNotifications();
     });
 
   const steps = [

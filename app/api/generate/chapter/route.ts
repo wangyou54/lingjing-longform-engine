@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { generateChapterSegments, generateChapterStream } from '@/lib/ai/chapter';
+import { failurePayload } from '@/lib/ai/failure';
 
 export const maxDuration = 300;
 
@@ -73,6 +74,7 @@ export async function POST(req: NextRequest) {
             tokens: result.stats.tokens,
             words: result.words,
             segments: result.segments,
+            skills: result.skillReport,
             interrupted: result.interrupted,
             failReason: result.failReason,
           });
@@ -96,6 +98,7 @@ export async function POST(req: NextRequest) {
             files: result.stats.files,
             tokens: result.stats.tokens,
             words: result.words,
+            skills: result.skillReport,
           });
         }
         send({ type: 'done' });
@@ -106,6 +109,7 @@ export async function POST(req: NextRequest) {
           type: 'error',
           message: e instanceof Error ? e.message : '生成失败',
           ...(typeof code === 'string' ? { code } : {}),
+          ...failurePayload(typeof code === 'string' ? code : undefined),
         });
       } finally {
         closed = true;

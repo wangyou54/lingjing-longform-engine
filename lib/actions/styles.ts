@@ -5,7 +5,7 @@ import { getCurrentUser, workRoleFor } from '../auth';
 import { getDb } from '../db';
 import { generate } from '../ai/gateway';
 import { refundUser } from '../billing';
-import { getPromptTemplate, renderTemplate } from '../memory';
+import { getPromptTemplate, previewStyleProfilePrompt, renderTemplate } from '../memory';
 import {
   assertStyleDistillPriced,
   computeStyleStats,
@@ -179,7 +179,13 @@ export async function saveStyleProfileAction(payload: SaveStylePayload) {
     if (!draft?.samples?.length) return { ok: false as const, error: '缺少样本，无法保存' };
     const sampleText = draft.samples.map((s) => s.content).join('\n\n');
     const stats = computeStyleStats(sampleText);
-    const { profile } = validateAgainstStats(draft.profile, stats);
+    // 界面上的写作指令与例证是可直接编辑的；以草稿里当前值为准，避免保存时被模型初稿覆盖
+    const editedProfile: StyleProfileData = {
+      ...draft.profile,
+      instruction: (draft.instruction || draft.profile.instruction || '').trim(),
+      examples: Array.isArray(draft.examples) ? draft.examples : draft.profile.examples,
+    };
+    const { profile } = validateAgainstStats(editedProfile, stats);
     const view = createStyleProfile(user.id, {
       name: payload.name,
       intro: payload.intro ?? profile.summary,
@@ -207,6 +213,17 @@ export async function updateStyleProfileAction(id: number, patch: StyleProfilePa
     return { ok: true as const, profile: view };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+/** 编辑时预览：用与生成完全相同的拼装规则算出「画像会怎么进提示词」，不产生任何计费 */
+export async function previewStyleProfilePromptAction(instruction: string) {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { ok: false as const, error: '请先登录' };
+    return { ok: true as const, preview: previewStyleProfilePrompt(String(instruction ?? '')) };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '预览失败' };
   }
 }
 

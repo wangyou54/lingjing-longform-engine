@@ -15,7 +15,7 @@ export default function WorkModelSelect({
 }: {
   workId: number;
   lockedModel: string | null;
-  models: { id: number; label: string; whitelist_only: number; group_name?: string }[];
+  models: { id: number; label: string; whitelist_only: number }[];
   canEdit: boolean;
 }) {
   const [value, setValue] = useState(lockedModel ? String(lockedModel) : '');
@@ -60,7 +60,6 @@ export default function WorkModelSelect({
           ...models.map((m) => ({
             value: String(m.id),
             label: m.label,
-            group: m.group_name || '默认分组',
             hint: m.whitelist_only ? 'VIP' : undefined,
           })),
         ]}

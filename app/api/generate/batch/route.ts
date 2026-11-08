@@ -1,7 +1,7 @@
 import { getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { planBatch } from '@/lib/batch';
-import { getBatchJob, kickBatchRunner, startBatchJob } from '@/lib/batch-runner';
+import { getBatchJob, kickBatchRunner, listBatchUnits, retryBatchUnit, startBatchJob } from '@/lib/batch-runner';
 import type { Work } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -14,6 +14,9 @@ interface BatchBody {
   overwrite?: boolean;
   autoFinalize?: boolean;
   modelId?: number | null;
+  /** 单条重试：只把失败的这一章放回队列 */
+  jobId?: number;
+  retryUnitId?: number;
 }
 
 function json(body: Record<string, unknown>, status = 200) {
@@ -36,6 +39,15 @@ export async function GET(req: Request) {
   kickBatchRunner(0);
   const job = getBatchJob(workId, jobId ? Number(jobId) : undefined);
   if (!job) return json({ ok: true, job: null });
+  const units = listBatchUnits(workId, job.id);
+  // 有单元明细时以单元为准（重试后计数更准）；老任务无明细则回退到作业计数
+  const counts = units.length
+    ? {
+        done: units.filter((u) => u.status === 'done').length,
+        failed: units.filter((u) => u.status === 'failed').length,
+        skipped: units.filter((u) => u.status === 'skipped').length,
+      }
+    : { done: job.done, failed: job.failed, skipped: 0 };
   return json({
     ok: true,
     job: {
@@ -43,10 +55,12 @@ export async function GET(req: Request) {
       workId: job.work_id,
       status: job.status,
       total: job.total,
-      done: job.done,
-      failed: job.failed,
+      done: counts.done,
+      failed: counts.failed,
+      skipped: counts.skipped,
       checkFail: job.check_fail,
       cost: Math.round(job.cost * 10) / 10,
+      elapsedMs: job.elapsed_ms || 0,
       currentIdx: job.current_idx,
       currentTitle: job.current_title,
       lastError: job.last_error,
@@ -55,6 +69,16 @@ export async function GET(req: Request) {
       startedAt: job.started_at,
       updatedAt: job.updated_at,
       finishedAt: job.finished_at,
+      units: units.map((u) => ({
+        id: u.id,
+        chapterIdx: u.chapter_idx,
+        title: u.title,
+        status: u.status,
+        attempts: u.attempts,
+        cost: Math.round(u.cost * 10) / 10,
+        elapsedMs: u.elapsed_ms || 0,
+        error: u.error,
+      })),
     },
   });
 }
@@ -82,6 +106,14 @@ export async function POST(req: Request) {
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) return json({ error: '作品不存在' }, 404);
+
+  if (body.retryUnitId) {
+    const jobId = Number(body.jobId);
+    if (!Number.isFinite(jobId)) return json({ error: '任务参数缺失' }, 400);
+    const r = retryBatchUnit(workId, jobId, Number(body.retryUnitId));
+    if (!r.ok) return json({ error: r.error || '重试失败' }, 400);
+    return json({ ok: true, jobId, retried: true });
+  }
 
   // 同一作品已有任务在跑：直接复用，避免重复创建与重复扣费
   const running = getBatchJob(workId);

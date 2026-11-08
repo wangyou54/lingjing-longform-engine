@@ -64,7 +64,7 @@ export function ChipGroup(props: SingleProps | MultiProps) {
             title={opt.hint ?? opt.label}
             onClick={() => toggle(opt.value)}
             className={cn(
-              'inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 text-[10.5px] transition max-sm:min-h-[40px]',
+              'inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 text-[11px] transition max-sm:min-h-[40px]',
               opt.disabled
                 ? 'cursor-not-allowed bg-ink-900/[0.04] text-ink-300'
                 : on
@@ -76,7 +76,7 @@ export function ChipGroup(props: SingleProps | MultiProps) {
             <span className="truncate" style={{ maxWidth: maxLabelWidth }}>
               {opt.label}
             </span>
-            {opt.hint && <span className={cn('shrink-0 text-[9px]', on ? 'text-white/55' : 'text-ink-400')}>{opt.hint}</span>}
+            {opt.hint && <span className={cn('shrink-0 text-[11px]', on ? 'text-white/55' : 'text-ink-400')}>{opt.hint}</span>}
           </button>
         );
       })}

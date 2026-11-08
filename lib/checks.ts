@@ -44,17 +44,27 @@ export function structuralIssues(workId: number, volumeId?: number): Consistency
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) return [];
+  // 只取检查需要的字段：旧实现 SELECT * 会把整本书的正文一起读进内存，
+  // 百万字作品在首屏/质量页会多花几十毫秒；摘录用 SQL 截取首尾片段替代。
+  const issueColumns = `id, idx, title, task_card, hook_type, hook_status, hook_due_idx, status,
+    (CASE WHEN LENGTH(COALESCE(final, '')) > 0 THEN 1 ELSE 0 END) AS has_final,
+    substr(COALESCE(NULLIF(final, ''), draft, ''), -80, 80) AS excerpt_tail,
+    substr(COALESCE(NULLIF(final, ''), draft, ''), 1, 60) AS excerpt_head`;
+  type IssueChapter = Pick<
+    Chapter,
+    'id' | 'idx' | 'title' | 'task_card' | 'hook_type' | 'hook_status' | 'hook_due_idx' | 'status'
+  > & { has_final: number; excerpt_tail: string; excerpt_head: string };
   const chapters = volumeId
     ? (db
-        .prepare(`SELECT * FROM chapters WHERE work_id = ? AND volume_id = ? ORDER BY idx`)
-        .all(workId, volumeId) as Chapter[])
-    : (db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx`).all(workId) as Chapter[]);
+        .prepare(`SELECT ${issueColumns} FROM chapters WHERE work_id = ? AND volume_id = ? ORDER BY idx`)
+        .all(workId, volumeId) as IssueChapter[])
+    : (db.prepare(`SELECT ${issueColumns} FROM chapters WHERE work_id = ? ORDER BY idx`).all(workId) as IssueChapter[]);
   const issues: ConsistencyIssue[] = [];
   const summaries = db.prepare(`SELECT * FROM summaries WHERE work_id = ?`).all(workId) as any[];
   const timeline = db.prepare(`SELECT * FROM timeline WHERE work_id = ?`).all(workId) as any[];
   const foreshadowings = db.prepare(`SELECT * FROM foreshadowings WHERE work_id = ?`).all(workId) as Foreshadowing[];
   const characters = db.prepare(`SELECT * FROM characters WHERE work_id = ?`).all(workId) as Character[];
-  const doneChapters = chapters.filter((c) => c.status === 'final' || c.final);
+  const doneChapters = chapters.filter((c) => c.status === 'final' || c.has_final === 1);
   const lastDone = doneChapters.length ? Math.max(...doneChapters.map((c) => c.idx)) : 0;
 
   for (const c of doneChapters) {
@@ -63,7 +73,7 @@ export function structuralIssues(workId: number, volumeId?: number): Consistency
         type: '因果链生硬',
         severity: 'red',
         chapter: c.idx,
-        excerpt: (c.final || c.draft).slice(-80),
+        excerpt: c.excerpt_tail,
         issue: `第 ${c.idx} 章已定稿，但没有确认章节摘要，记忆库无法承接下一章。`,
         suggestion: '回到写作台生成摘要并确认回写；这是“写完一章”的必经节点。',
       });
@@ -73,7 +83,7 @@ export function structuralIssues(workId: number, volumeId?: number): Consistency
         type: '时间线冲突',
         severity: 'yellow',
         chapter: c.idx,
-        excerpt: (c.final || c.draft).slice(0, 60),
+        excerpt: c.excerpt_head,
         issue: `第 ${c.idx} 章没有时间线条目，后续章节无法核对时间跨度。`,
         suggestion: '在摘要审阅中补充本章的时间跨度与关键事件。',
       });
@@ -251,10 +261,16 @@ export interface PitfallState {
   priority: { red: string[]; yellow: string[]; green: string[] };
 }
 
-export function pitfallState(workId: number, chapterId?: number | null, volumeId?: number | null): PitfallState {
+export function pitfallState(
+  workId: number,
+  chapterId?: number | null,
+  volumeId?: number | null,
+  prebuiltBundle?: ReturnType<typeof buildMemoryBundle>
+): PitfallState {
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work;
-  const bundle = buildMemoryBundle(workId, chapterId ?? undefined);
+  // 首屏已构建过同一份记忆包时直接复用，避免重复查询与组装
+  const bundle = prebuiltBundle ?? buildMemoryBundle(workId, chapterId ?? undefined);
   const chapter = bundle.chapter;
   const issues = structuralIssues(workId, volumeId ?? undefined);
   const rhythm = rhythmHealth(workId, volumeId ?? undefined);

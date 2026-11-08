@@ -237,6 +237,9 @@ export interface CharacterState {
   chapter_id: number | null;
   state: string;
   created_at: string;
+  /** 关联章节号（chapter_id 为空或章节已删时为 null） */
+  chapter_idx?: number | null;
+  chapter_title?: string | null;
 }
 
 export interface Department {
@@ -347,8 +350,26 @@ export interface ModelConfig {
   supports_temperature: number;
   /** max_tokens 或 max_completion_tokens */
   token_field: 'max_tokens' | 'max_completion_tokens';
+  /** 最近一次可用性探测结果：unknown 未探测 / ok 已验证 / failed 失败 */
+  probe_status?: ProbeStatus;
+  /** 最近一次探测时间（本地时间） */
+  probe_at?: string | null;
+  /** 最近一次探测耗时（毫秒） */
+  probe_latency_ms?: number;
+  /** 失败时的机器可读错误码，如 AUTH_ERROR / PROVIDER_UNAVAILABLE */
+  probe_error_code?: string;
+  /** 失败时的中文错误摘要 */
+  probe_error?: string;
+  /** 真实调用连续失败次数，成功后清零 */
+  consecutive_failures?: number;
+  /** 最近一次真实调用失败时间（本地时间） */
+  last_failure_at?: string | null;
+  last_failure_code?: string;
+  last_failure_message?: string;
   updated_at?: string;
 }
+
+export type ProbeStatus = 'unknown' | 'ok' | 'failed';
 
 export interface TaskPrice {
   id: number;
@@ -486,7 +507,7 @@ export interface MemoryCandidate {
   chapter_idx?: number | null;
 }
 
-export type ChatIntent = 'chat' | 'request' | 'revise' | 'continue' | 'setup';
+export type ChatIntent = 'chat' | 'request' | 'revise' | 'continue' | 'setup' | 'plan';
 
 export interface ChatMessage {
   id: number;

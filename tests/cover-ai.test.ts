@@ -18,6 +18,8 @@ let server: http.Server;
 let base = '';
 let delayMs = 0;
 let failStatus = 0;
+let strictSize = false;
+let strictMultiple16 = false;
 let jsonReply: string | null = null;
 let lastBody = '';
 
@@ -40,6 +42,32 @@ before(async () => {
           return;
         }
         if (req.url?.includes('/images/generations')) {
+          if (strictMultiple16) {
+            const body = JSON.parse(raw || '{}') as { size?: string };
+            const [width, height] = String(body.size ?? '').split('x').map(Number);
+            if (body.size && (width % 16 || height % 16 || Math.max(width, height) >= 3840)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  error: { message: `Invalid value: '${body.size}'. Both edges must be a multiple of 16.` },
+                })
+              );
+              return;
+            }
+          }
+          if (strictSize) {
+            const body = JSON.parse(raw || '{}') as { size?: string };
+            const allowed = ['1024x1024', '1536x1024', '1024x1536'];
+            if (body.size && !allowed.includes(body.size)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  error: { message: `Invalid value: '${body.size}'. Supported values are: ${allowed.join(', ')}.` },
+                })
+              );
+              return;
+            }
+          }
           const b64 = Buffer.alloc(2048, 7).toString('base64');
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ data: [{ b64_json: b64 }] }));
@@ -77,14 +105,14 @@ function makeUser(name: string, points = 1000): User {
   return row;
 }
 
-function makeImageModel() {
+function makeImageModel(tiers = '{"mode":"size","tiers":[{"key":"1k","price":1},{"key":"2k","price":2}]}') {
   return Number(
     db
       .prepare(
-        `INSERT INTO models (tier, provider, model_id, label, kind, status, enabled, price_in, price_out, price_unit, api_base, api_key, image_tokens)
-         VALUES ('test', 'custom', 'mock-image', '测试图像模型', 'image', 'active', 1, 1, 0, 'per_image', ?, ?, 1)`
+        `INSERT INTO models (tier, provider, model_id, label, kind, status, enabled, price_in, price_out, price_unit, api_base, api_key, image_tokens, image_tiers)
+         VALUES ('test', 'custom', 'mock-image', '测试图像模型', 'image', 'active', 1, 1, 0, 'per_image', ?, ?, 1, ?)`
       )
-      .run(base, encryptSecret('test-image-key')).lastInsertRowid
+      .run(base, encryptSecret('test-image-key'), tiers).lastInsertRowid
   );
 }
 
@@ -140,7 +168,7 @@ test('封面：中断生成会全额退款，并记录失败原因', async () =>
   const timer = setTimeout(() => controller.abort(), 100);
   try {
     await assert.rejects(
-      () => generateImage(user, { prompt: '雨夜旧城', modelId, signal: controller.signal }),
+      () => generateImage(user, { prompt: '雨夜旧城', modelId, tier: '1k', signal: controller.signal }),
       (err: unknown) => {
         assert.ok(err instanceof AIError);
         assert.equal(err.code, 'ABORTED');
@@ -166,7 +194,7 @@ test('封面：上游 4xx 给出可读提示并全额退款，不产生候选图
   failStatus = 400;
   try {
     await assert.rejects(
-      () => generateImage(user, { prompt: '雨夜旧城', modelId }),
+      () => generateImage(user, { prompt: '雨夜旧城', modelId, tier: '1k' }),
       (err: unknown) => {
         assert.ok(err instanceof AIError);
         assert.equal(err.code, 'PROVIDER_ERROR');
@@ -186,13 +214,126 @@ test('封面：成功出图按张扣费，返回图片与单价', async () => {
   const user = makeUser('ok-cover');
   const modelId = makeImageModel();
   ensureTaskPrice('cover_image', 10);
-  const result = await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536' });
+  const result = await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536', tier: '1k' });
   assert.equal(result.buffer.length, 2048);
   assert.equal(result.mime, 'image/png');
   assert.equal(result.cost, 100, '每张 1 元，按 100 积分 / 元计');
+  const body = JSON.parse(lastBody) as { response_format?: string };
+  assert.equal(body.response_format, undefined, '不传 response_format，gpt-image 系上游不认该字段');
   const balance = db.prepare(`SELECT points FROM users WHERE id = ?`).get(user.id) as { points: number };
   assert.equal(balance.points, 900);
   assert.equal(lastLog(user.id)?.status, 'success');
+});
+
+test('封面：上游只接受固定尺寸时自动换通用尺寸重试并成功出图', async () => {
+  const user = makeUser('fixed-size');
+  const modelId = makeImageModel('{"mode":"size","tiers":[{"key":"1k","price":1}]}');
+  ensureTaskPrice('cover_image', 10);
+  strictSize = true;
+  try {
+    const result = await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536', tier: '1k' });
+    assert.equal(result.buffer.length, 2048);
+    const body = JSON.parse(lastBody) as { size?: string };
+    assert.equal(body.size, '1024x1536', '精确尺寸被拒后必须换通用 2:3 尺寸重试');
+  } finally {
+    strictSize = false;
+  }
+  const log = lastLog(user.id);
+  assert.equal(log?.status, 'success');
+  assert.match(String(log?.note), /上游尺寸适配/);
+  assert.equal(Number(log?.points), 100);
+});
+
+test('封面：未传清晰度档位直接拒绝，不扣费', async () => {
+  const user = makeUser('no-tier');
+  const modelId = makeImageModel();
+  ensureTaskPrice('cover_image', 10);
+  await assert.rejects(
+    () => generateImage(user, { prompt: '雨夜旧城', modelId }),
+    (err: unknown) => {
+      assert.ok(err instanceof AIError);
+      assert.equal(err.code, 'IMAGE_TIER_REQUIRED');
+      return true;
+    }
+  );
+  const balance = db.prepare(`SELECT points FROM users WHERE id = ?`).get(user.id) as { points: number };
+  assert.equal(balance.points, 1000);
+});
+
+test('封面：请求模型不支持的档位时拒绝，且不扣费', async () => {
+  const user = makeUser('unsupported-tier');
+  const modelId = makeImageModel('{"mode":"size","tiers":[{"key":"1k","price":1}]}');
+  ensureTaskPrice('cover_image', 10);
+  await assert.rejects(
+    () => generateImage(user, { prompt: '雨夜旧城', modelId, tier: '4k' }),
+    (err: unknown) => {
+      assert.ok(err instanceof AIError);
+      assert.equal(err.code, 'IMAGE_TIER_UNSUPPORTED');
+      assert.match(err.message, /不支持 4K 档位/);
+      return true;
+    }
+  );
+  const balance = db.prepare(`SELECT points FROM users WHERE id = ?`).get(user.id) as { points: number };
+  assert.equal(balance.points, 1000);
+});
+
+test('封面：档位未定价按 PRICE_MISSING 明确报错，不按最低档兜底', async () => {
+  const user = makeUser('unpriced-tier');
+  const modelId = makeImageModel('{"mode":"size","tiers":[{"key":"1k","price":1},{"key":"2k","price":0}]}');
+  ensureTaskPrice('cover_image', 10);
+  await assert.rejects(
+    () => generateImage(user, { prompt: '雨夜旧城', modelId, tier: '2k' }),
+    (err: unknown) => {
+      assert.ok(err instanceof AIError);
+      assert.equal(err.code, 'PRICE_MISSING');
+      assert.match(err.message, /2K 的价格必须大于 0/);
+      return true;
+    }
+  );
+  const balance = db.prepare(`SELECT points FROM users WHERE id = ?`).get(user.id) as { points: number };
+  assert.equal(balance.points, 1000);
+});
+
+test('封面：按所选档位价格计费，并向上游发送计算后的宽高', async () => {
+  const user = makeUser('tier-price');
+  const modelId = makeImageModel();
+  ensureTaskPrice('cover_image', 10);
+  const result = await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536', tier: '2k' });
+  assert.equal(result.cost, 200, '2K 档每张 2 元 = 200 积分');
+  const balance = db.prepare(`SELECT points FROM users WHERE id = ?`).get(user.id) as { points: number };
+  assert.equal(balance.points, 800);
+  const body = JSON.parse(lastBody) as { size?: string; quality?: string };
+  assert.equal(body.size, '1360x2048', '长边 2048，2:3 短边按比例对齐到 16');
+  assert.equal(body.quality, undefined);
+  assert.match(String(lastLog(user.id)?.note), /2K 1360x2048/);
+});
+
+test('封面：quality 模式的模型发送档位名，不发 size', async () => {
+  const user = makeUser('quality-mode');
+  const modelId = makeImageModel('{"mode":"quality","tiers":[{"key":"1k","price":1}]}');
+  ensureTaskPrice('cover_image', 10);
+  await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536', tier: '1k' });
+  const body = JSON.parse(lastBody) as { size?: string; quality?: string };
+  assert.equal(body.quality, '1K');
+  assert.equal(body.size, undefined);
+});
+
+test('封面：gpt-image-2 要求宽高为 16 的倍数，1K 档位直接通过', async () => {
+  const user = makeUser('multiple16');
+  const modelId = makeImageModel('{"mode":"size","tiers":[{"key":"1k","price":1}]}');
+  ensureTaskPrice('cover_image', 10);
+  strictMultiple16 = true;
+  try {
+    const result = await generateImage(user, { prompt: '雨夜旧城', modelId, size: '1024x1536', tier: '1k' });
+    assert.equal(result.buffer.length, 2048);
+    const body = JSON.parse(lastBody) as { size?: string };
+    assert.equal(body.size, '688x1024', '短边必须对齐到 16，而不是旧的 8');
+  } finally {
+    strictMultiple16 = false;
+  }
+  const log = lastLog(user.id);
+  assert.equal(log?.status, 'success');
+  assert.doesNotMatch(String(log?.note), /上游尺寸适配/);
 });
 
 test('封面：候选图生成不写作品封面，只有用户选定后才会落盘', async () => {
@@ -200,7 +341,7 @@ test('封面：候选图生成不写作品封面，只有用户选定后才会�
   const modelId = makeImageModel();
   ensureTaskPrice('cover_image', 10);
   const workId = makeWork(user.id);
-  const result = await generateImage(user, { prompt: '雨夜旧城', modelId, workId });
+  const result = await generateImage(user, { prompt: '雨夜旧城', modelId, tier: '1k', workId });
   assert.ok(result.buffer.length > 0, '候选图本身生成成功');
   const row = db.prepare(`SELECT cover_url FROM works WHERE id = ?`).get(workId) as { cover_url: string | null };
   assert.equal(row.cover_url, null, '未选中的候选图不得写入作品封面');

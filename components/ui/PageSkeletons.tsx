@@ -1,11 +1,56 @@
 import { Skeleton, SkeletonLine } from '@/components/ui/Skeleton';
 
 /**
- * 作品工作台加载骨架。
- * 对齐 app/app/works/[id]/page.tsx：返回行 + 封面与标题区 + 胶囊 Tab 条 + 内容区。
- * 切 Tab 时先见到与最终布局同尺寸的骨架，不会出现白屏和跳版。
+ * 页面级骨架。
+ * 不再用路由级 loading.tsx（它会在数据到达前先 flush 壳层，导致 notFound 只能返回 200），
+ * 改为页面内部 Suspense 的 fallback，既有骨架又能在流式响应开始前定下 404 状态码。
  */
-export default function WorkLoading() {
+
+/** 工作台首页骨架：尺寸对齐 app/app/page.tsx 的真实布局，避免加载完成时跳版 */
+export function AppLoadingSkeleton() {
+  return (
+    <div>
+      <div className="mb-6">
+        <Skeleton className="h-7 w-48" />
+        <SkeletonLine className="mt-3 w-72 opacity-70" />
+      </div>
+
+      <div className="mb-6 grid gap-3 sm:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="rounded-2xl bg-white/55 px-4 py-3.5 hairline">
+            <SkeletonLine className="w-16 opacity-70" />
+            <Skeleton className="mt-2 h-6 w-24" />
+          </div>
+        ))}
+      </div>
+
+      <div className="mb-4 flex items-center justify-between">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-7 w-20 rounded-full opacity-70" />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <div key={i} className="rounded-2xl bg-white/55 p-4 hairline">
+            <div className="flex items-start gap-3">
+              <Skeleton className="h-[64px] w-[46px] shrink-0 rounded-[5px]" />
+              <div className="min-w-0 flex-1">
+                <Skeleton className="h-4 w-3/4" />
+                <SkeletonLine className="mt-2 w-1/2 opacity-70" />
+              </div>
+            </div>
+            <SkeletonLine className="mt-4 w-full opacity-50" />
+            <SkeletonLine className="mt-2 w-2/3 opacity-50" />
+            <Skeleton className="mt-4 h-1 w-full rounded-full opacity-60" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** 作品工作台骨架：返回行 + 封面与标题区 + 胶囊 Tab 条 + 内容区 */
+export function WorkLoadingSkeleton() {
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">

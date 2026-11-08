@@ -1,5 +1,6 @@
 import { getDb } from './db';
 import { AIError } from './ai/error';
+import { validateImageTierConfig } from './image-tiers';
 import type { ModelConfig, TaskPrice, User } from './types';
 
 /**
@@ -12,7 +13,13 @@ export const MODEL_PRICED_SQL = `(
 )`;
 
 /** 用户端可选 / 可调用的统一条件：已上线、已启用、已定价 */
-export const MODEL_USABLE_SQL = `status = 'active' AND enabled = 1 AND ${MODEL_PRICED_SQL}`;
+export const MODEL_USABLE_SQL = `status = 'active' AND enabled = 1 AND (probe_status IS NULL OR probe_status <> 'failed') AND ${MODEL_PRICED_SQL}`;
+
+/**
+ * 模型列表/下拉的平铺顺序：默认优先 → 已定价优先 → 输入价升序 → 名称。
+ * 不按分组分区，但保证不同入口拿到的顺序一致且稳定。
+ */
+export const MODEL_PICKER_ORDER_SQL = `is_default DESC, CASE WHEN price_in > 0 THEN 0 ELSE 1 END, price_in ASC, label ASC, id ASC`;
 
 export function isModelPriced(
   m: Pick<ModelConfig, 'kind' | 'price_in' | 'price_out' | 'price_unit' | 'image_tokens'>
@@ -31,7 +38,7 @@ export function modelCallBlockReason(m: ModelConfig): { code: string; message: s
     return { code: 'MODEL_RETIRED', message: '该模型已下线，不能用于新请求' };
   }
   if (!isModelPriced(m)) {
-    return { code: 'MODEL_UNPRICED', message: '该模型尚未定价，请联系管理员在运营后台确认价格与分组' };
+    return { code: 'MODEL_UNPRICED', message: '该模型尚未定价，请联系管理员在运营后台确认价格' };
   }
   if (m.status !== 'active' || m.enabled !== 1) {
     return { code: 'MODEL_DISABLED', message: '该模型当前未启用，请选择其他模型' };
@@ -44,24 +51,20 @@ export function ensureModelUsable(m: ModelConfig) {
   if (blocked) throw new AIError(blocked.message, blocked.code);
 }
 
-/** 管理员启用模型前的配置校验；返回 null 表示可以启用 */
+/** 管理员启用模型前的配置校验；返回 null 表示可以启用。分组只是可选备注，不作为启用条件 */
 export function modelEnableIssue(
-  m: Pick<
-    ModelConfig,
-    'kind' | 'status' | 'price_in' | 'price_out' | 'price_unit' | 'image_tokens' | 'group_name'
-  >
+  m: Pick<ModelConfig, 'kind' | 'status' | 'price_in' | 'price_out' | 'price_unit' | 'image_tokens' | 'image_tiers'>
 ): string | null {
   if (m.kind === 'unsupported' || m.kind === 'legacy') return '不支持的能力类型（如 embedding / audio / rerank）不能启用';
   if (m.kind === 'text') {
     if (m.price_in <= 0) return '请先填写输入价（元 / 1M tokens）';
     if (m.price_out <= 0) return '请先填写输出价（元 / 1M tokens）';
   } else if (m.kind === 'image') {
-    if (m.price_in <= 0) return '请先填写图片价格';
-    if (m.price_unit === 'per_1m_tokens' && m.image_tokens <= 0) return '按 token 报价的图片模型还需填写「每张估算 tokens」';
+    const tierIssue = validateImageTierConfig(m.image_tiers);
+    if (tierIssue) return `图像模型需先配置清晰度档位：${tierIssue}`;
   } else {
     return '请先选择模型类型（文本 / 图片）';
   }
-  if (!String(m.group_name || '').trim()) return '请先填写模型分组';
   return null;
 }
 
@@ -73,7 +76,7 @@ export function getTaskPrice(taskKey: string): TaskPrice | undefined {
 export function getModels(): ModelConfig[] {
   const db = getDb();
   return db
-    .prepare(`SELECT * FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id ASC`)
+    .prepare(`SELECT * FROM models WHERE kind = 'text' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`)
     .all() as ModelConfig[];
 }
 
@@ -96,7 +99,7 @@ export function pickModel(lockedModel?: string | null): ModelConfig | undefined 
 /** 图像模型：封面生成用，与对话模型分开配置（kind = 'image'） */
 export function getImageModels(): ModelConfig[] {
   return getDb()
-    .prepare(`SELECT * FROM models WHERE kind = 'image' AND ${MODEL_USABLE_SQL} ORDER BY is_default DESC, id ASC`)
+    .prepare(`SELECT * FROM models WHERE kind = 'image' AND ${MODEL_USABLE_SQL} ORDER BY ${MODEL_PICKER_ORDER_SQL}`)
     .all() as ModelConfig[];
 }
 

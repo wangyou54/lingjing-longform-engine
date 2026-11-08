@@ -9,10 +9,10 @@ export const COVER_SIZES = [
 ] as const;
 
 export const COVER_STYLES = [
-  { value: 'realistic', label: '写实电影感', hint: '写实摄影质感，真实材质与电影级打光，克制调色' },
-  { value: 'guofeng', label: '国风工笔', hint: '中国工笔重彩，绢本质感与线描，东方留白配色' },
-  { value: 'anime', label: '二次元插画', hint: '日系动画插画，干净线条与赛璐璐上色，精致五官' },
-  { value: 'dark', label: '暗黑哥特', hint: '暗黑哥特氛围，强对比低调光，冷色与少量血红点缀' },
+  { value: 'realistic', label: '写实电影感', hint: '写实电影感封面插画，电影级合成与体积光，主体居中、暗部层次丰富，克制调色' },
+  { value: 'guofeng', label: '国风工笔', hint: '中国国风工笔插画，绢本质感与细线描，东方留白与低饱和配色，主体居中' },
+  { value: 'anime', label: '二次元插画', hint: '日系动画插画，干净线条与赛璐璐上色，精致五官，主体居中' },
+  { value: 'dark', label: '暗黑哥特', hint: '暗黑国风氛围插画，强对比低调光，冷色基底与少量血红点缀，电影级构图' },
 ] as const;
 
 export function coverStyleLabel(value: string): string {

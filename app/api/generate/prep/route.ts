@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { assertWorkOwner, getCurrentUser } from '@/lib/auth';
 import { generatePrepDraft, type PrepInput, type PrepKind } from '@/lib/ai/prep';
+import { failurePayload } from '@/lib/ai/failure';
 
 export const maxDuration = 300;
 
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
           type: 'error',
           message: e instanceof Error ? e.message : '生成失败',
           ...(typeof code === 'string' ? { code } : {}),
+          ...failurePayload(typeof code === 'string' ? code : undefined),
         });
       } finally {
         closed = true;

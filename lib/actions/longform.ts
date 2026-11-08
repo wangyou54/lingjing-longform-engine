@@ -8,6 +8,7 @@ import {
   ARC_SPAN,
   autoBuildPendingMemory,
   buildSegment,
+  dismissMemoryGatePending,
   listArcSummaries,
   listCanonFacts,
   listMemoryGatePending,
@@ -171,6 +172,19 @@ export async function confirmMemoryGateAction(workId: number, modelId?: number |
     };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '确认执行失败' };
+  }
+}
+
+/** 忽略单条待确认项：不扣费、不执行，只把状态改成 dismissed */
+export async function dismissMemoryGateAction(workId: number, id: number) {
+  try {
+    await requireEdit(workId);
+    const ok = dismissMemoryGatePending(workId, id);
+    if (!ok) return { ok: false, error: '这条待确认项已处理或不存在' };
+    revalidatePath(`/app/works/${workId}`);
+    return { ok: true, remaining: listMemoryGatePending(workId).length };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '忽略失败' };
   }
 }
 

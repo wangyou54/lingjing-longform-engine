@@ -1,4 +1,16 @@
-export type ChatIntent = 'chat' | 'request' | 'revise' | 'continue' | 'setup';
+export type ChatIntent = 'chat' | 'request' | 'revise' | 'continue' | 'setup' | 'plan';
+
+/**
+ * 对话即创作的输入上限。
+ * 只用于拦截「误把整本书粘进对话框」这类极端请求，不再按 800 字截断正常指令；
+ * 前后端共用同一个数，避免出现「能输入但提交报错」或「静默截断」。
+ */
+export const CHAT_INPUT_MAX = 8000;
+
+/** 超长输入的统一提示；空内容由各调用方单独处理 */
+export function overChatInputLimit(text: string): string | null {
+  return text.length > CHAT_INPUT_MAX ? `单条指令最多 ${CHAT_INPUT_MAX} 字，请分段发送` : null;
+}
 
 /** 对话里可直接产出的四类设定，落库动作与「设定构建」完全一致 */
 export type SetupTarget = 'outline' | 'world' | 'characters' | 'power';
@@ -187,6 +199,7 @@ export const INTENT_LABEL: Record<ChatIntent, string> = {
   revise: '改稿',
   continue: '续写',
   setup: '搭设定',
+  plan: '全书规划',
 };
 
 export const INTENT_DESC: Record<ChatIntent, string> = {
@@ -195,4 +208,5 @@ export const INTENT_DESC: Record<ChatIntent, string> = {
   revise: '润色、扩写、缩写、改写选中段落',
   continue: '从当前位置往下续写一段',
   setup: '生成大纲/世界观/人物/力量体系草案，确认后才写入',
+  plan: '从一句需求生成 300+ 章全书规划：分卷逐卷拆章，后台续跑，确认后才写入',
 };

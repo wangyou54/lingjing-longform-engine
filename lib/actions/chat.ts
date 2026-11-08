@@ -12,6 +12,7 @@ import type { Chapter, Character, ChatMessage, ChatSummary, User } from '../type
 import {
   type ChatIntent,
   type ChatLocus,
+  overChatInputLimit,
   paragraphIndexAt,
   SETUP_TARGET_KIND,
   SETUP_TARGET_LABEL,
@@ -97,8 +98,10 @@ export async function runChatCommand(
   }
 ) {
   const db = getDb();
-  const text = message.trim().slice(0, 1200);
+  const text = message.trim();
   if (!text) throw new Error('请输入指令');
+  const tooLong = overChatInputLimit(text);
+  if (tooLong) throw new Error(tooLong);
   const intent: ChatIntent = opts?.intent && ['chat', 'request', 'revise', 'continue'].includes(opts.intent) ? opts.intent : 'chat';
 
   const chapter = opts?.chapterId
@@ -524,7 +527,8 @@ export async function generateSetupChatAction(
     assertWorkOwner(workId, u);
     const text = message.trim();
     if (!text) return { ok: false as const, error: '先写清要搭哪类设定' };
-    if (text.length > 800) return { ok: false as const, error: '要求太长了，请精简到 800 字以内' };
+    const tooLong = overChatInputLimit(text);
+    if (tooLong) return { ok: false as const, error: tooLong };
     const kind = SETUP_TARGET_KIND[target];
     if (!kind) return { ok: false as const, error: '未知的设定类型' };
 

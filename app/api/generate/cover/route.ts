@@ -41,6 +41,10 @@ export async function POST(req: NextRequest) {
   }
   const count = Math.min(MAX_CANDIDATES, Math.max(1, Number(body.count) || 1));
   const size = SIZES.includes(String(body.size)) ? String(body.size) : '1024x1536';
+  const tier = String(body.tier || '').trim();
+  if (!tier) {
+    return Response.json({ ok: false, error: '请先选择清晰度档位' }, { status: 400 });
+  }
   const modelId = body.modelId ? Number(body.modelId) : null;
 
   const encoder = new TextEncoder();
@@ -65,6 +69,7 @@ export async function POST(req: NextRequest) {
             const result = await generateImage(user, {
               prompt,
               size,
+              tier,
               modelId,
               taskKey: 'cover_image',
               workId,

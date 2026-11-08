@@ -6,6 +6,8 @@ import { buildChapterZip } from '@/lib/export/chapter-zip';
 import { buildEpub } from '@/lib/export/epub';
 import { buildPdf } from '@/lib/export/pdf';
 import { partLabel, platformLimit, splitByParagraphs } from '@/lib/export/chapter-split';
+import { convertScript, type ScriptMode } from '@/lib/export/script';
+import { buildCommentsMarkdown, type CommentExportRow } from '@/lib/export/comments';
 import { logActivity } from '@/lib/activity';
 import type { Chapter, Volume, Work } from '@/lib/types';
 
@@ -16,25 +18,73 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
   if (!user) return new Response('请先登录', { status: 401 });
   const { workId } = await params;
   const db = getDb();
-  const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(Number(workId)) as Work | undefined;
+  let work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(Number(workId)) as Work | undefined;
   if (!work || !canAccessWork(work.id, user)) {
     return new Response('无权导出该作品', { status: 403 });
   }
   const requested = req.nextUrl.searchParams.get('format');
   const format =
-    requested === 'md' || requested === 'docx' || requested === 'split' || requested === 'epub' || requested === 'pdf'
+    requested === 'md' ||
+    requested === 'docx' ||
+    requested === 'split' ||
+    requested === 'epub' ||
+    requested === 'pdf' ||
+    requested === 'comments'
       ? requested
       : 'txt';
-  const volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(work.id) as Volume[];
-  const chapters = db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx`).all(work.id) as Chapter[];
+  let volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(work.id) as Volume[];
+  let chapters = db.prepare(`SELECT * FROM chapters WHERE work_id = ? ORDER BY idx`).all(work.id) as Chapter[];
+
+  // 按卷导出：volume=<id> 只取该卷章节；分章 ZIP / 合稿 / EPUB 等共用同一批数据与打包逻辑
+  const volumeParam = req.nextUrl.searchParams.get('volume');
+  const volumeId = volumeParam && volumeParam !== 'all' ? Number(volumeParam) : 0;
+  if (volumeId) {
+    const picked = volumes.find((v) => v.id === volumeId);
+    if (!picked) return new Response('分卷不存在或不属于该作品', { status: 404 });
+    volumes = [picked];
+    chapters = chapters.filter((c) => c.volume_id === picked.id);
+  }
+  const volumeTag = volumeId ? `_${volumes[0].title}` : '';
   const chapterCount = chapters.filter((c) => c.final || c.draft).length;
   const owner = db.prepare(`SELECT name FROM users WHERE id = ?`).get(work.user_id) as { name: string } | undefined;
+
+  // 繁简转换：作用于作品信息、卷名、章节标题与正文（批注走单独的 format=comments）
+  const scriptRaw = req.nextUrl.searchParams.get('script');
+  const script: ScriptMode = scriptRaw === 'simplified' || scriptRaw === 'traditional' ? scriptRaw : 'original';
+  if (script !== 'original') {
+    work = {
+      ...work,
+      title: convertScript(work.title, script),
+      genre: convertScript(work.genre, script),
+      synopsis: convertScript(work.synopsis, script),
+      pov: convertScript(work.pov, script),
+      tone: convertScript(work.tone, script),
+    };
+    volumes = volumes.map((v) => ({ ...v, title: convertScript(v.title, script) }));
+    chapters = chapters.map((c) => ({
+      ...c,
+      title: convertScript(c.title, script),
+      draft: convertScript(c.draft, script),
+      final: convertScript(c.final, script),
+    }));
+  }
   // 默认按作品目标平台的单章上限切分超长章节；platform=none 可关闭
   const platformParam = req.nextUrl.searchParams.get('platform');
   const limit = platformParam === 'none' ? 0 : platformLimit(platformParam || work.platform);
 
+  const scopeNote = [
+    volumeId ? `第 ${volumes[0].idx} 卷` : '',
+    script === 'traditional' ? '繁体' : script === 'simplified' ? '简体' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const logExport = (label: string) =>
-    logActivity(work.id, user.id, 'export', `导出《${work.title}》${label}`, { format: label, chapterCount });
+    logActivity(work.id, user.id, 'export', `导出《${work.title}》${label}${scopeNote ? `（${scopeNote}）` : ''}`, {
+      format: label,
+      chapterCount,
+      script,
+      volume: volumeId || null,
+    });
 
   if (format === 'epub') {
     const buffer = buildEpub(work, owner?.name || user.name, chapters);
@@ -42,7 +92,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
     return new Response(new Uint8Array(buffer), {
       headers: {
         'Content-Type': 'application/epub+zip',
-        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${work.title}.epub`)}`,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${work.title}${volumeTag}.epub`)}`,
         'Content-Length': String(buffer.length),
         'X-Chapter-Count': String(chapterCount),
       },
@@ -56,7 +106,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
       return new Response(new Uint8Array(buffer), {
         headers: {
           'Content-Type': 'application/pdf',
-          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${work.title}.pdf`)}`,
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`${work.title}${volumeTag}.pdf`)}`,
           'Content-Length': String(buffer.length),
           'X-Chapter-Count': String(chapterCount),
         },
@@ -78,7 +128,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
 
   if (format === 'docx' || format === 'split') {
     const buffer = format === 'docx' ? buildDocx(work, volumes, chapters) : buildChapterZip(work, chapters, limit);
-    const filename = format === 'docx' ? `${work.title}.docx` : `${work.title}_分章.zip`;
+    const filename = format === 'docx' ? `${work.title}${volumeTag}.docx` : `${work.title}${volumeTag}_分章.zip`;
     logExport(format === 'docx' ? 'Word' : '分章 ZIP');
     return new Response(new Uint8Array(buffer), {
       headers: {
@@ -88,6 +138,27 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
             : 'application/zip',
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
         'Content-Length': String(buffer.length),
+        'X-Chapter-Count': String(chapterCount),
+      },
+    });
+  }
+
+  if (format === 'comments') {
+    const rows = db
+      .prepare(
+        `SELECT cm.chapter_id, cm.parent_id, cm.paragraph_index, cm.quote, cm.content, cm.resolved, cm.created_at,
+                COALESCE(u.name, '成员') AS author
+         FROM comments cm LEFT JOIN users u ON u.id = cm.user_id
+         WHERE cm.work_id = ? ORDER BY cm.chapter_id, cm.paragraph_index, cm.id`
+      )
+      .all(work.id) as CommentExportRow[];
+    const text = buildCommentsMarkdown(work, chapters, rows, script);
+    const filename = `${work.title}${volumeTag}_批注.md`;
+    logExport('批注');
+    return new Response(text, {
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
         'X-Chapter-Count': String(chapterCount),
       },
     });
@@ -127,7 +198,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ work
     }
   }
   const text = lines.join('\n');
-  const filename = `${work.title}_${format === 'md' ? 'markdown' : 'txt'}.${format === 'md' ? 'md' : 'txt'}`;
+  const filename = `${work.title}${volumeTag}_${format === 'md' ? 'markdown' : 'txt'}.${format === 'md' ? 'md' : 'txt'}`;
   const body = format === 'txt' ? '\uFEFF' + text : text;
   logExport(format === 'md' ? 'Markdown' : 'TXT');
   return new Response(body, {

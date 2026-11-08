@@ -29,6 +29,8 @@ export interface BatchJob {
   failed: number;
   check_fail: number;
   cost: number;
+  /** 累计生成耗时（毫秒），含成功与失败章节 */
+  elapsed_ms: number;
   status: 'running' | 'stopped' | 'done' | 'failed';
   stop_requested: number;
   current_idx: number | null;
@@ -41,6 +43,30 @@ export interface BatchJob {
 }
 
 const HARD_ERRORS = new Set(['INSUFFICIENT', 'NO_MODEL', 'NO_KEY', 'NO_BASE', 'PLAN_REQUIRED']);
+
+/** 逐章单元：与服务端执行器同一份状态，页面据此展示排队/生成中/完成/失败/跳过 */
+export interface BatchUnit {
+  id: number;
+  job_id: number;
+  work_id: number;
+  chapter_id: number;
+  chapter_idx: number;
+  title: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'skipped';
+  attempts: number;
+  cost: number;
+  elapsed_ms: number;
+  error: string;
+  started_at: string | null;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+export function listBatchUnits(workId: number, jobId: number): BatchUnit[] {
+  return getDb()
+    .prepare(`SELECT * FROM batch_units WHERE job_id = ? AND work_id = ? ORDER BY chapter_idx, id`)
+    .all(jobId, workId) as BatchUnit[];
+}
 
 const globalRunner = globalThis as typeof globalThis & {
   __ljBatchRunner?: { scheduled: boolean; ticking: boolean };
@@ -116,6 +142,15 @@ export function startBatchJob(input: {
         JSON.stringify(input.chapterIds)
       );
     const jobId = Number(info.lastInsertRowid);
+    const pick = db.prepare(`SELECT idx, title FROM chapters WHERE id = ?`);
+    const insUnit = db.prepare(
+      `INSERT INTO batch_units (job_id, work_id, chapter_id, chapter_idx, title, status) VALUES (?, ?, ?, ?, ?, 'queued')`
+    );
+    for (const cid of input.chapterIds) {
+      const ch = pick.get(cid) as { idx: number; title: string } | undefined;
+      if (!ch) continue;
+      insUnit.run(jobId, input.workId, cid, ch.idx, ch.title);
+    }
     kickBatchRunner(0);
     return { jobId, total: input.chapterIds.length, reused: false };
   })();
@@ -152,40 +187,111 @@ function errorCode(e: unknown) {
   return typeof code === 'string' ? code : 'PROVIDER_ERROR';
 }
 
+/** 老任务兼容：没有单元明细时按 chapter_ids 回填，已越过的章节视为完成 */
+function ensureUnits(job: BatchJob) {
+  const db = getDb();
+  const n = db.prepare(`SELECT COUNT(*) AS n FROM batch_units WHERE job_id = ?`).get(job.id) as { n: number };
+  if (n.n > 0) return;
+  let ids: number[] = [];
+  try {
+    ids = JSON.parse(job.chapter_ids) as number[];
+  } catch {
+    return;
+  }
+  const pick = db.prepare(`SELECT idx, title FROM chapters WHERE id = ?`);
+  const ins = db.prepare(
+    `INSERT INTO batch_units (job_id, work_id, chapter_id, chapter_idx, title, status) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  ids.forEach((cid, i) => {
+    const ch = pick.get(cid) as { idx: number; title: string } | undefined;
+    if (!ch) return;
+    ins.run(job.id, job.work_id, cid, ch.idx, ch.title, i < job.cursor ? 'done' : 'queued');
+  });
+}
+
+function markUnit(
+  unit: BatchUnit,
+  status: BatchUnit['status'],
+  patch: { cost?: number; elapsedMs?: number; error?: string } = {}
+) {
+  getDb()
+    .prepare(
+      `UPDATE batch_units SET status = ?, cost = ?, elapsed_ms = ?, error = ?,
+       updated_at = datetime('now','localtime'), finished_at = datetime('now','localtime')
+       WHERE id = ?`
+    )
+    .run(status, patch.cost ?? 0, patch.elapsedMs ?? 0, patch.error ?? '', unit.id);
+}
+
+/** 单条重试：只把这一章放回队列，不重跑整批 */
+export function retryBatchUnit(workId: number, jobId: number, unitId: number): { ok: boolean; error?: string } {
+  const db = getDb();
+  const unit = db
+    .prepare(`SELECT * FROM batch_units WHERE id = ? AND job_id = ? AND work_id = ?`)
+    .get(unitId, jobId, workId) as BatchUnit | undefined;
+  if (!unit) return { ok: false, error: '单元不存在' };
+  if (unit.status !== 'failed' && unit.status !== 'skipped') return { ok: false, error: '这个单元不需要重试' };
+  const other = db
+    .prepare(`SELECT id FROM batch_jobs WHERE work_id = ? AND status = 'running' AND id <> ? LIMIT 1`)
+    .get(workId, jobId) as { id: number } | undefined;
+  if (other) return { ok: false, error: '同一作品已有批量任务在跑，等它结束再重试' };
+  db.prepare(
+    `UPDATE batch_units SET status = 'queued', error = '', cost = 0, elapsed_ms = 0,
+     finished_at = NULL, updated_at = datetime('now','localtime') WHERE id = ?`
+  ).run(unit.id);
+  db.prepare(
+    `UPDATE batch_jobs SET status = 'running', stop_requested = 0, last_error = '', finished_at = NULL,
+     current_idx = NULL, current_title = '', updated_at = datetime('now','localtime') WHERE id = ?`
+  ).run(jobId);
+  kickBatchRunner(0);
+  return { ok: true };
+}
+
 /** 一拍只处理一章：崩溃后最多重跑当前这一章，不会留下半成品 */
 async function processOne(job: BatchJob) {
   const db = getDb();
-  if (job.cursor >= job.total) {
-    finalize(job.id, 'done');
-    return;
-  }
+  ensureUnits(job);
   if (job.stop_requested) {
     finalize(job.id, 'stopped', '已按你的要求停止');
     return;
   }
-
-  let ids: number[];
-  try {
-    ids = JSON.parse(job.chapter_ids) as number[];
-  } catch {
-    finalize(job.id, 'failed', '任务章节列表损坏');
+  const next = db
+    .prepare(`SELECT * FROM batch_units WHERE job_id = ? AND status = 'queued' ORDER BY chapter_idx, id LIMIT 1`)
+    .get(job.id) as BatchUnit | undefined;
+  if (!next) {
+    finalize(job.id, 'done');
     return;
   }
-  const chapterId = ids[job.cursor];
+  // 领取单元：置为 running 并累加尝试次数，条件更新保证同一单元不会被两次拍同时取走
+  const claimed = db
+    .prepare(
+      `UPDATE batch_units SET status = 'running', attempts = attempts + 1, error = '',
+       started_at = datetime('now','localtime'), updated_at = datetime('now','localtime'), finished_at = NULL
+       WHERE id = ? AND status = 'queued'`
+    )
+    .run(next.id);
+  if (!claimed.changes) return;
+  const unit: BatchUnit = { ...next, status: 'running', attempts: next.attempts + 1, error: '' };
+
+  const chapterId = unit.chapter_id;
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) {
-    db.prepare(`UPDATE batch_jobs SET cursor = cursor + 1, failed = failed + 1, updated_at = datetime('now','localtime') WHERE id = ?`).run(
+    markUnit(unit, 'failed', { error: '章节已不存在' });
+    db.prepare(`UPDATE batch_jobs SET failed = failed + 1, cursor = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(
+      unit.chapter_idx,
       job.id
     );
     return;
   }
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(job.user_id) as User | undefined;
   if (!user) {
+    markUnit(unit, 'failed', { error: '发起任务的用户不存在' });
     finalize(job.id, 'failed', '发起任务的用户不存在');
     return;
   }
   const role = workRoleFor(job.work_id, user);
   if (!role || role === 'viewer') {
+    markUnit(unit, 'failed', { error: '生成权限已被移除' });
     finalize(job.id, 'failed', '生成权限已被移除');
     return;
   }
@@ -193,22 +299,26 @@ async function processOne(job: BatchJob) {
   // 崩溃恢复：非覆盖模式下，已有正文的章节视为已完成，直接跳过避免重复扣费
   const hasBody = !!((chapter.final || '').trim() || (chapter.draft || '').trim());
   if (!job.overwrite && hasBody) {
-    db.prepare(
-      `UPDATE batch_jobs SET cursor = cursor + 1, done = done + 1, updated_at = datetime('now','localtime') WHERE id = ?`
-    ).run(job.id);
+    markUnit(unit, 'skipped', { error: '已有正文，跳过' });
+    db.prepare(`UPDATE batch_jobs SET cursor = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(
+      unit.chapter_idx,
+      job.id
+    );
     return;
   }
 
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(job.work_id) as Work | undefined;
   if (!work) {
+    markUnit(unit, 'failed', { error: '作品不存在' });
     finalize(job.id, 'failed', '作品不存在');
     return;
   }
 
   db.prepare(
     `UPDATE batch_jobs SET current_idx = ?, current_title = ?, updated_at = datetime('now','localtime') WHERE id = ?`
-  ).run(chapter.idx, chapter.title, job.id);
+  ).run(unit.chapter_idx, unit.title, job.id);
 
+  const chapterStartedAt = Date.now();
   let cost = 0;
   let checkFail = 0;
   try {
@@ -268,20 +378,26 @@ async function processOne(job: BatchJob) {
       // 校验失败不影响已生成正文
     }
 
+    const elapsed = Date.now() - chapterStartedAt;
+    markUnit(unit, 'done', { cost: Math.round(cost * 10) / 10, elapsedMs: elapsed });
     db.prepare(
-      `UPDATE batch_jobs SET cursor = cursor + 1, done = done + 1, cost = ?, check_fail = check_fail + ?,
-       current_idx = NULL, current_title = '', updated_at = datetime('now','localtime') WHERE id = ?`
-    ).run(Math.round((job.cost + cost) * 10) / 10, checkFail, job.id);
+      `UPDATE batch_jobs SET cursor = ?, done = done + 1, cost = ?, check_fail = check_fail + ?,
+       elapsed_ms = elapsed_ms + ?, current_idx = NULL, current_title = '',
+       updated_at = datetime('now','localtime') WHERE id = ?`
+    ).run(unit.chapter_idx, Math.round((job.cost + cost) * 10) / 10, checkFail, elapsed, job.id);
   } catch (e) {
     const code = errorCode(e);
+    const elapsed = Date.now() - chapterStartedAt;
+    markUnit(unit, 'failed', { cost: Math.round(cost * 10) / 10, elapsedMs: elapsed, error: e instanceof Error ? e.message : '生成失败' });
     if (HARD_ERRORS.has(code)) {
       finalize(job.id, 'stopped', `余额或模型配置问题，批量已停止：${e instanceof Error ? e.message : code}`);
       return;
     }
     db.prepare(
-      `UPDATE batch_jobs SET cursor = cursor + 1, failed = failed + 1, last_error = ?,
-       current_idx = NULL, current_title = '', updated_at = datetime('now','localtime') WHERE id = ?`
-    ).run(e instanceof Error ? e.message : '生成失败', job.id);
+      `UPDATE batch_jobs SET cursor = ?, failed = failed + 1, last_error = ?,
+       elapsed_ms = elapsed_ms + ?, current_idx = NULL, current_title = '',
+       updated_at = datetime('now','localtime') WHERE id = ?`
+    ).run(unit.chapter_idx, e instanceof Error ? e.message : '生成失败', elapsed, job.id);
   }
 }
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
-import { useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -21,26 +21,31 @@ import {
   Layers,
   ListTree,
   Check,
+  X,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import type { ChapterMeta, Volume } from '@/lib/types';
 import type { BookPlanDraft } from '@/lib/plan';
 import { planSummaryText, resolveBookPlan, wordLabel } from '@/lib/plan';
 import { appendChapters, deleteChapter, saveChapterMeta, saveOutlineMainline, saveVolume } from '@/lib/actions/work';
+import { ModelFailureNotice } from '@/components/workspace/ModelFailureNotice';
 import { chapterOutlineAction } from '@/lib/actions/write';
 import {
   aiChapterTaskAction,
   aiMainlineAction,
   applyBookPlanAction,
-  previewBookPlanAction,
 } from '@/lib/actions/setup';
 import { applyChapterPlans, applyVolumePlan } from '@/lib/actions/prep';
+import { startOutlinePlanAction } from '@/lib/actions/plan';
+import PlanProgress from '@/components/workspace/PlanProgress';
 import { AiModelPicker, resolveDefaultModel } from '@/components/workspace/AiModelPicker';
 import type { ChapterDraftItem, PrepInput, PrepKind, VolumeDraft } from '@/lib/ai/prep';
 import { Modal, ConfirmButton, ConfirmDialog } from '@/components/ui/Modal';
+import { ChipGroup } from '@/components/ui/ChipGroup';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import BatchGenerateCard from '@/components/workspace/BatchGenerateCard';
+import ImportChaptersDialog from '@/components/workspace/ImportChaptersDialog';
 import { cn } from '@/lib/utils';
 
 const TASK_TYPES = ['推进', '揭示', '情绪'] as const;
@@ -80,7 +85,9 @@ async function streamPrep(
   });
   if (!res.ok || !res.body) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `生成失败（${res.status}）`);
+    throw Object.assign(new Error(data.error || `生成失败（${res.status}）`), {
+      code: typeof data.code === 'string' ? data.code : undefined,
+    });
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -89,6 +96,7 @@ async function streamPrep(
   let draft: any = null;
   let meta: any = null;
   let error: string | null = null;
+  let errorCode: string | undefined;
 
   while (true) {
     const chunk = await reader.read();
@@ -114,13 +122,14 @@ async function streamPrep(
         meta = evt;
       } else if (evt.type === 'error') {
         error = evt.message || '生成失败';
+        errorCode = typeof evt.code === 'string' ? evt.code : undefined;
       } else if (evt.type === 'done') {
         break;
       }
     }
     if (error) break;
   }
-  if (error) throw new Error(error);
+  if (error) throw Object.assign(new Error(error), { code: errorCode });
   if (!draft) throw new Error('生成结果为空，请重试');
   return { draft, meta, text };
 }
@@ -163,6 +172,13 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const [applyBusy, setApplyBusy] = useState(false);
   const [planDraft, setPlanDraft] = useState<BookPlanDraft | null>(null);
   const [planMeta, setPlanMeta] = useState<any>(null);
+  const [planProgress, setPlanProgress] = useState('');
+  const [planChars, setPlanChars] = useState(0);
+  const [planMode, setPlanMode] = useState<'economy' | 'fast'>('economy');
+  const planAbort = useRef<AbortController | null>(null);
+  // 后台「逐卷补全全部章节卡」任务：进度来自服务端，弹窗关掉也不会丢
+  const [outlineJobId, setOutlineJobId] = useState<number | null>(null);
+  const [outlineJobBusy, setOutlineJobBusy] = useState(false);
   const [fillFirst, setFillFirst] = useState(true);
   const models = data.models || [];
   const [modelId, setModelId] = useState<number | null>(() =>
@@ -177,9 +193,52 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const [batchPartial, setBatchPartial] = useState('');
   const [batchMeta, setBatchMeta] = useState<any>(null);
   const [batchConfirm, setBatchConfirm] = useState(false);
+  const [failure, setFailure] = useState<{
+    message: string;
+    code?: string;
+    retry: (modelId?: number) => void;
+  } | null>(null);
   const batchCtrl = useRef<AbortController | null>(null);
   const { toast } = useToast();
   const router = useRouter();
+
+  // 打开弹窗时接入服务端最近一次后台规划任务：刷新 / 重启后进度仍在
+  useEffect(() => {
+    if (!planOpen) return;
+    let alive = true;
+    fetch(`/api/plan/status?workId=${work.id}&source=outline`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { ok?: boolean; snapshot?: { job?: { id?: number } } | null } | null) => {
+        if (!alive) return;
+        const id = d?.snapshot?.job?.id;
+        if (id) setOutlineJobId(id);
+      })
+      .catch(() => {
+        /* 离线时等用户手动启动 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [planOpen, work.id]);
+
+  const startOutlinePlan = async () => {
+    if (outlineJobBusy) return;
+    setOutlineJobBusy(true);
+    try {
+      const req =
+        planReq.trim() ||
+        `按目标 ${wordLabel(work.total_words)}、单章约 ${work.chapter_words} 字规划全书，每章给出可执行的任务卡`;
+      const r = await startOutlinePlanAction(work.id, req, modelId, planMode, false);
+      if (!r.ok) {
+        toast(r.error || '启动失败', 'error');
+        return;
+      }
+      setOutlineJobId(r.jobId);
+      toast(r.reused ? '已有全书规划在后台运行，已接入它的进度' : '已在后台逐卷生成：可关闭弹窗，进度会保留', 'success');
+    } finally {
+      setOutlineJobBusy(false);
+    }
+  };
 
   const openBatch = () => {
     setBatchDrafts([]);
@@ -190,9 +249,10 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
     setBatchOpen(true);
   };
 
-  const runBatch = async () => {
+  const runBatch = async (overrideModelId?: number) => {
     if (!batchTargets.length) return toast('请选择要补全的卷', 'error');
     if (batchBusy) return;
+    const useModelId = overrideModelId ?? modelId;
     setBatchBusy(true);
     setBatchDrafts([]);
     setBatchPartial('');
@@ -221,7 +281,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
               main_events: vol.main_events,
             },
           },
-          modelId,
+          useModelId,
           ctrl.signal,
           setBatchPartial
         );
@@ -235,7 +295,9 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         if (collected.length) toast('已中断，已生成的卷纲草稿已保留', 'success');
         else toast('已中断本次生成，未产生费用', 'success');
       } else {
-        toast(e instanceof Error ? e.message : '生成失败', 'error');
+        const msg = e instanceof Error ? e.message : '生成失败';
+        setFailure({ message: msg, code: (e as { code?: string })?.code, retry: (id) => runBatch(id) });
+        toast(msg, 'error');
       }
     } finally {
       setBatchBusy(false);
@@ -311,17 +373,72 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const previewPlan = async () => {
     if (planBusy) return;
     setPlanBusy(true);
+    setPlanChars(0);
+    setPlanProgress('正在读取作品设定与篇幅规划…');
+    const ctrl = new AbortController();
+    planAbort.current = ctrl;
     try {
-      const res: any = await previewBookPlanAction(work.id, planReq, modelId);
-      if (!res.ok) {
-        toast(res.error || '规划失败', 'error');
+      const res = await fetch('/api/generate/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workId: work.id, requirement: planReq, modelId, mode: planMode }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) {
+        toast((await res.json().catch(() => ({}))).error || '规划失败', 'error');
         return;
       }
-      setPlanDraft(res.plan);
-      setPlanMeta(res.meta);
-      toast(`全书规划已生成，确认后应用${res.meta ? ` · ${res.meta.cost} 积分` : ''}`, 'success');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let draft: any = null;
+      let meta: any = null;
+      const warnings: string[] = [];
+      let error = '';
+      let done = false;
+      while (!done) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buf += decoder.decode(chunk.value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const part of parts) {
+          const line = part.replace(/^data:\s*/, '').trim();
+          if (!line) continue;
+          let ev: any;
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          if (ev.type === 'status') setPlanProgress(ev.text);
+          else if (ev.type === 'chunk') setPlanChars((n) => n + String(ev.text || '').length);
+          else if (ev.type === 'warning') warnings.push(String(ev.message || ''));
+          else if (ev.type === 'meta') meta = ev;
+          else if (ev.type === 'draft') draft = ev.data;
+          else if (ev.type === 'error') error = String(ev.message || '规划失败');
+          else if (ev.type === 'done') done = true;
+        }
+      }
+      if (error) {
+        toast(error, 'error');
+        return;
+      }
+      if (!draft?.plan) {
+        toast('生成已结束但没有拿到可用规划，请重试', 'error');
+        return;
+      }
+      setPlanDraft(draft.plan);
+      setPlanMeta(draft.meta ?? meta);
+      if (warnings.length) toast(warnings[0], 'error');
+      toast(`全书规划已生成，确认后应用${meta ? ` · ${meta.cost} 积分` : ''}`, 'success');
+    } catch (e) {
+      if (ctrl.signal.aborted) toast('已停止生成，进行中的调用已退款', 'success');
+      else toast(e instanceof Error ? e.message : '规划失败', 'error');
     } finally {
       setPlanBusy(false);
+      setPlanProgress('');
+      planAbort.current = null;
     }
   };
 
@@ -509,6 +626,12 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
           action={
             <div className="flex flex-wrap items-center justify-end gap-2">
               <AiModelPicker compact models={models} value={modelId} onChange={setModelId} />
+              <ImportChaptersDialog
+                workId={work.id}
+                volumes={volumes.map((v) => ({ id: v.id, idx: v.idx, title: v.title }))}
+                defaultVolumeId={volumes[0]?.id}
+                canEdit={canEdit}
+              />
               <button
                 onClick={openBatch}
                 disabled={!canEdit || !volumes.length}
@@ -606,7 +729,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
                   <Loader2 size={12} className="animate-spin" /> 停止
                 </button>
               ) : (
-                <button className="btn-secondary" onClick={runBatch} disabled={!batchTargets.length}>
+                <button className="btn-secondary" onClick={() => void runBatch()} disabled={!batchTargets.length}>
                   <Sparkles size={12} /> 生成卷纲草稿
                 </button>
               )}
@@ -735,7 +858,10 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
 
       <Modal
         open={planOpen}
-        onClose={() => setPlanOpen(false)}
+        onClose={() => {
+          if (planBusy) planAbort.current?.abort();
+          setPlanOpen(false);
+        }}
         title="AI 全书规划"
         desc="按目标总字数与单章字数推算卷章规模。AI 会给出三幕主线与分卷计划，确认后写入作品。"
         width="max-w-3xl"
@@ -743,6 +869,11 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
           <div className="flex w-full items-center justify-between gap-3">
             <span className="text-[10px] text-ink-400">{planMeta ? `由 ${planMeta.model} 生成 · ${planMeta.cost} 积分` : `当前规模：${planSummaryText(plan)}`}</span>
             <div className="flex gap-2">
+              {planBusy && (
+                <button className="btn-secondary" onClick={() => planAbort.current?.abort()}>
+                  <X size={12} />停止
+                </button>
+              )}
               {planDraft && (
                 <button className="btn-secondary" onClick={previewPlan} disabled={planBusy}>
                   {planBusy ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}重新生成
@@ -762,6 +893,40 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         }
       >
         <div className="space-y-4">
+          {planBusy && (
+            <div className="rounded-xl border border-hairline bg-ink-900/[0.03] px-3.5 py-3">
+              <p className="flex items-center gap-1.5 text-[11px] font-medium text-ink-700">
+                <Loader2 size={12} className="animate-spin" />{planProgress || '正在生成…'}
+              </p>
+              {planChars > 0 && (
+                <p className="mt-1 text-[10px] text-ink-500">
+                  已接收 {planChars} 字 ·{' '}
+                  {planMode === 'economy'
+                    ? '一次调用生成全书（省钱模式），停止后未结算部分全额退款'
+                    : '骨架与首卷章节卡分批并行生成，停止后未结算部分全额退款'}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-ink-700">生成档位</p>
+              <p className="mt-0.5 text-[11px] text-ink-500">
+                {planMode === 'economy'
+                  ? '省钱（默认）：1 次调用，积分更低，但需等全部生成完'
+                  : '极速：骨架 / 卷细节 / 首卷拆章分批并行，快约 38%，积分约多 29%'}
+              </p>
+            </div>
+            <ChipGroup
+              ariaLabel="生成档位"
+              value={planMode}
+              onChange={(v) => setPlanMode(v === 'fast' ? 'fast' : 'economy')}
+              options={[
+                { value: 'economy', label: '省钱' },
+                { value: 'fast', label: '极速' },
+              ]}
+            />
+          </div>
           <AiModelPicker models={models} value={modelId} onChange={setModelId} label="生成模型" />
           <div>
             <label className="label">给 AI 的要求（可选）</label>
@@ -771,6 +936,36 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
               onChange={(e) => setPlanReq(e.target.value)}
               placeholder="例如：全书中段要让最重要的盟友反水；每卷结尾必须回收一条伏笔；第三幕反转要指向主角自己的身世。"
             />
+          </div>
+          <div className="rounded-xl border border-hairline px-3.5 py-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-ink-700">逐卷补全全部章节卡（后台任务）</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-ink-500">
+                  按当前篇幅逐卷拆章，300+ 章可分多拍生成；可关页或重启续跑，失败可单卷重试，完成后只补空章节。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary !py-1 !text-[11px]"
+                disabled={outlineJobBusy || !canEdit}
+                onClick={() => void startOutlinePlan()}
+              >
+                {outlineJobBusy ? <Loader2 size={12} className="animate-spin" /> : <Layers size={12} />} 启动逐卷补全
+              </button>
+            </div>
+            {outlineJobId ? (
+              <div className="mt-2">
+                <PlanProgress
+                  workId={work.id}
+                  jobId={outlineJobId}
+                  canEdit={canEdit}
+                  strategy="fill"
+                  compact
+                  onChanged={() => router.refresh()}
+                />
+              </div>
+            ) : null}
           </div>
           <div className="rounded-xl bg-ink-900/[0.03] px-3.5 py-3 text-[10.5px] leading-relaxed text-ink-500">
             <p className="flex items-center gap-1.5 font-medium text-ink-700"><Layers size={12} /> 篇幅规划</p>

@@ -2,6 +2,16 @@ import { assertWorkManager, assertWorkOwner } from '../auth';
 import { getDb } from '../db';
 import { generate } from './gateway';
 import {
+  EMPTY_META,
+  addMeta,
+  generateBookSkeleton,
+  generateFirstVolumeChapters,
+  memoryBrief,
+  workBrief,
+  type PlanHooks,
+  type PlanMode,
+} from './planbook';
+import {
   hookTypeFor,
   normalizeBookPlan,
   planSummaryText,
@@ -168,77 +178,77 @@ export async function assistFieldAI(user: User, input: WorkDraftInput, field: st
   };
 }
 
-function workBrief(work: Work, config: BookPlanConfig) {
-  return `作品：《${work.title}》｜题材：${work.genre}｜视角：${work.pov}｜文风：${work.tone}｜平台：${work.platform}
-梗概：${work.synopsis || '（空）'}
-读者画像：${work.reader_profile || '（空）'}
-篇幅基准：${planSummaryText(config)}`;
+export async function previewBookPlanAI(
+  user: User,
+  workId: number,
+  requirement: string,
+  modelId: number | null = null,
+  mode: PlanMode = 'economy'
+) {
+  return buildBookPlanPreview(user, workId, requirement, modelId, mode, {});
 }
 
-function memoryBrief(workId: number) {
-  const db = getDb();
-  const chars = db.prepare(`SELECT name, tier FROM characters WHERE work_id = ? ORDER BY CASE tier WHEN 'lead' THEN 0 ELSE 1 END, id LIMIT 12`).all(workId) as { name: string; tier: string }[];
-  const rules = db.prepare(`SELECT category, content FROM world_rules WHERE work_id = ? AND rule_type = 'fixed' ORDER BY id LIMIT 10`).all(workId) as { category: string; content: string }[];
-  const volumes = db.prepare(`SELECT idx, title, end_state FROM volumes WHERE work_id = ? ORDER BY idx`).all(workId) as any[];
-  return {
-    chars: chars.map((c) => c.name).join('、') || '（暂无）',
-    rules: rules.map((r) => `[${r.category}] ${r.content}`).join('\n') || '（暂无）',
-    volumes: volumes.map((v) => `第 ${v.idx} 卷《${v.title}》→ ${v.end_state || '（未写终点）'}`).join('\n') || '（暂无）',
-  };
+/** 带进度事件的版本：骨架/细化/拆章各段都会实时回传状态与文本增量，供 SSE 路由使用 */
+export async function previewBookPlanStreamAI(
+  user: User,
+  workId: number,
+  requirement: string,
+  modelId: number | null,
+  mode: PlanMode,
+  hooks: PlanHooks
+) {
+  return buildBookPlanPreview(user, workId, requirement, modelId, mode, hooks);
 }
 
-export async function previewBookPlanAI(user: User, workId: number, requirement: string, modelId: number | null = null) {
+/**
+ * 生成全书规划预览。
+ * - economy（默认）：1 次调用出「主线 + 全部分卷 + 首卷章节卡」，积分最低但等待最久；
+ * - fast：骨架 1 次 → 卷细节 ≤3 路并发 → 首卷拆章 ≤2 批并发，快约 38%，但输入重复导致积分约 +29%。
+ */
+async function buildBookPlanPreview(
+  user: User,
+  workId: number,
+  requirement: string,
+  modelId: number | null,
+  mode: PlanMode,
+  hooks: PlanHooks
+) {
   assertWorkOwner(workId, user);
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) throw new Error('作品不存在');
-  const config = resolveBookPlan(work.total_words || 300000, work.chapter_words || 3000);
-  const brief = workBrief(work, config);
-  const memory = memoryBrief(workId);
-  const firstVolumeCount = Math.min(config.chapterPerVolume, config.totalChapters);
-  const prompt = `你是百万字长篇小说的总规划师。请按下面的篇幅与作者要求，给出可直接拆章的全书卷级规划。
-${brief}
 
-已有角色：${memory.chars}
-已定死规则：
-${memory.rules}
-已有卷（若有，请在此基础上延续，不要重复）：
-${memory.volumes}
+  const skeleton = await generateBookSkeleton(user, workId, requirement, modelId, mode, hooks);
+  const chapters = skeleton.includesChapters
+    ? { chapters: [], meta: EMPTY_META, warnings: [] as string[] }
+    : await generateFirstVolumeChapters(user, workId, skeleton.plan, skeleton.config, requirement, modelId, hooks);
+  hooks.onStatus?.('正在合并骨架与章节卡');
 
-作者要求：${requirement || '（无特别要求，请按题材与篇幅做出合理判断）'}
+  const plan = skeleton.plan;
+  if (plan.volumes[0] && chapters.chapters.length) {
+    plan.volumes[0] = {
+      ...plan.volumes[0],
+      chapters: chapters.chapters.map((c) => ({ title: c.title, task_card: c.task_card })),
+    };
+  }
+  const meta = addMeta(skeleton.meta, chapters.meta);
+  const hasBody =
+    (db.prepare(`SELECT COUNT(*) AS n FROM chapters WHERE work_id = ? AND (draft != '' OR final != '')`).get(workId) as { n: number }).n > 0;
 
-系统推算（必须遵守）：共 ${config.totalChapters} 章，分 ${config.volumes} 卷，每卷约 ${config.chapterPerVolume} 章。
-
-输出严格 JSON（不要解释、不要 markdown）：
-{"mainline":{"motivation":"","obstacle":"","goal":"","cost":"","growth":"","act1":"","act2":"","act3":""},
-"volumes":[{"title":"第一卷 · 卷名","start_state":"本卷起点状态，必须具体","core_conflict":"本卷核心冲突","end_state":"本卷终点状态，必须真的发生变化","chapter_count":${config.chapterPerVolume},"chapters":[{"title":"第1章 标题","task_card":"核心事件 + 结束时状态变化"}]}],
-"notes":"长线节奏、伏笔与人物弧线安排"}
-
-硬约束：
-1. volumes 数组数量必须是 ${config.volumes}；各卷 chapter_count 之和必须是 ${config.totalChapters}（最后一卷可少）。
-2. 第一卷 chapters 必须完整列出 ${firstVolumeCount} 条，后续卷可省略 chapters，只给起点/冲突/终点与章数。
-3. 百万字长篇必须安排：开篇立局、阶段升级、不可逆代价、长线伏笔、关系变化；首卷不得揭底，卷末必须留下可回收的钩子。
-4. 每章任务卡一句话：核心事件 + 结束时状态变化，必须可被后文判断是否完成。
-5. 人物与已定死规则不得违背；不新增与已有主线冲突的设定。`;
-  const result = await generate({
-    taskKey: 'book_plan',
-    prompt,
-    user,
-    modelId,
-    module: '大纲规划',
-    workId,
-    expectedOutputTokens: 3200,
-    maxTokens: 8192,
-    useCache: false,
-  });
-  const plan = normalizeBookPlan(extractJSON<any>(result.content, {}), config);
-  if (!plan) throw new Error('模型返回的规划无法解析，请重试');
-  const hasBody = (db.prepare(`SELECT COUNT(*) AS n FROM chapters WHERE work_id = ? AND (draft != '' OR final != '')`).get(workId) as { n: number }).n > 0;
   return {
     plan,
-    config,
+    config: skeleton.config,
+    mode,
     hasBody,
-    meta: { cost: result.cost, model: result.modelLabel, via: result.via },
+    warnings: [...skeleton.warnings, ...chapters.warnings],
+    meta: {
+      cost: meta.cost,
+      model: meta.model,
+      via: meta.via,
+      inputTokens: meta.inputTokens,
+      outputTokens: meta.outputTokens,
+      chapters: plan.volumes[0]?.chapters?.length ?? 0,
+    },
   };
 }
 
@@ -280,51 +290,55 @@ export async function applyBookPlanAI(
     };
   }
 
-  db.prepare(`DELETE FROM volumes WHERE work_id = ?`).run(workId);
+  // 一次性事务 + 预编译语句：334 章从「每章 prepare + 独立事务」收敛为单事务写入
+  const insertVolume = db.prepare(
+    `INSERT INTO volumes (work_id, idx, title, start_state, core_conflict, end_state) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insertChapter = db.prepare(
+    `INSERT INTO chapters (work_id, volume_id, idx, title, task_card, task_type, rhythm, hook_type, hook_status, hook_due_idx)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planted', ?)`
+  );
   let globalIdx = 1;
   let volumeCount = 0;
   let chapterCount = 0;
   let firstVolumeId = 0;
-  for (const volume of plan.volumes) {
-    const vid = Number(
-      db
-        .prepare(
-          `INSERT INTO volumes (work_id, idx, title, start_state, core_conflict, end_state) VALUES (?, ?, ?, ?, ?, ?)`
-        )
-        .run(
+  db.transaction(() => {
+    db.prepare(`DELETE FROM volumes WHERE work_id = ?`).run(workId);
+    for (const volume of plan.volumes) {
+      const vid = Number(
+        insertVolume.run(workId, volume.idx, volume.title, volume.start_state, volume.core_conflict, volume.end_state)
+          .lastInsertRowid
+      );
+      if (!firstVolumeId) firstVolumeId = vid;
+      volumeCount++;
+      const count = Math.min(60, Math.max(1, volume.chapter_count));
+      for (let i = 1; i <= count; i++) {
+        const detail = volume.chapters?.[i - 1];
+        const title = detail?.title?.trim() || `第 ${globalIdx} 章 · 未命名`;
+        const fallbackTask =
+          i === 1
+            ? `进入本卷新局：${volume.start_state || '承接上一卷结果'}；结束时确认本卷核心问题。`
+            : i === count
+              ? `兑现本卷终点：${volume.end_state || '主角付出代价并得到结果'}；为下一卷留下钩子。`
+              : `推进本卷核心冲突一步：${volume.core_conflict || '对手开始反击'}；结束时主角的判断或处境发生一次变化。`;
+        const task = detail?.task_card?.trim() || fallbackTask;
+        insertChapter.run(
           workId,
-          volume.idx,
-          volume.title,
-          volume.start_state,
-          volume.core_conflict,
-          volume.end_state
-        ).lastInsertRowid
-    );
-    if (!firstVolumeId) firstVolumeId = vid;
-    volumeCount++;
-    const count = Math.min(60, Math.max(1, volume.chapter_count));
-    for (let i = 1; i <= count; i++) {
-      const detail = volume.chapters?.[i - 1];
-      const title = detail?.title?.trim() || `第 ${globalIdx} 章 · 未命名`;
-      const fallbackTask =
-        i === 1
-          ? `进入本卷新局：${volume.start_state || '承接上一卷结果'}；结束时确认本卷核心问题。`
-          : i === count
-            ? `兑现本卷终点：${volume.end_state || '主角付出代价并得到结果'}；为下一卷留下钩子。`
-            : `推进本卷核心冲突一步：${volume.core_conflict || '对手开始反击'}；结束时主角的判断或处境发生一次变化。`;
-      const task = detail?.task_card?.trim() || fallbackTask;
-      const rhythm = rhythmFor(i, count);
-      const taskType = taskTypeFor(i);
-      const hook = hookTypeFor(i, count);
-      db.prepare(
-        `INSERT INTO chapters (work_id, volume_id, idx, title, task_card, task_type, rhythm, hook_type, hook_status, hook_due_idx)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planted', ?)`
-      ).run(workId, vid, globalIdx, title, task, taskType, rhythm, hook, Math.min(config.totalChapters, globalIdx + 3));
-      chapterCount++;
-      globalIdx++;
+          vid,
+          globalIdx,
+          title,
+          task,
+          taskTypeFor(i),
+          rhythmFor(i, count),
+          hookTypeFor(i, count),
+          Math.min(config.totalChapters, globalIdx + 3)
+        );
+        chapterCount++;
+        globalIdx++;
+      }
     }
-  }
-  db.prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(workId);
+    db.prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(workId);
+  })();
 
   let filled = 0;
   if (opts.fillFirstVolume && firstVolumeId) {

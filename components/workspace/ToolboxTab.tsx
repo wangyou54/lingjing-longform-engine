@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Palette,
   Coins,
+  BookOpen,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import {
@@ -39,6 +40,7 @@ import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primiti
 import { useToast } from '@/components/ui/Toast';
 import { cn, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 import { Select } from '@/components/ui/Select';
+import BookDissectPanel from '@/components/workspace/BookDissectPanel';
 
 interface ToolDef {
   key: string;
@@ -72,6 +74,7 @@ const TOOLS: ToolDef[] = [
   { key: 'benchIdea', actionKey: 'benchmark_idea', title: '对标脑洞', desc: '拆解爆款梗概的钩子与爽点结构，再生成原创脑洞。', icon: Search, group: '对标', tag: '只学结构', inputLabel: '参考梗概', placeholder: '粘贴一个爆款脑洞的梗概' },
   { key: 'benchTitle', actionKey: 'benchmark_title', title: '对标书名', desc: '拆解爆款标题的句式与关键词模式，生成同类吸引力的新书名。', icon: Type, group: '对标', tag: '原创自查', inputLabel: '参考书名', placeholder: '粘贴一组爆款书名' },
   { key: 'benchSynopsis', actionKey: 'benchmark_synopsis', title: '对标简介', desc: '拆解热门简介的信息编排顺序与情绪节奏，重塑自己的简介。', icon: FileText, group: '对标', tag: '结构参考', inputLabel: '参考简介', placeholder: '粘贴一段热门简介' },
+  { key: 'bookDissect', actionKey: '', title: 'AI 拆书', desc: '拆整本参考作品的结构、节奏、人物关系与每章叙事功能，报告按章浏览，可转成大纲或设定。', icon: BookOpen, group: '对标', tag: '整本拆解', inputLabel: '正文 / txt / docx' },
 ];
 
 const GROUPS = ['创意', '结构', '包装', '对标'] as const;
@@ -94,6 +97,7 @@ const OUTPUT_LABEL: Record<string, string> = {
   benchIdea: '原创脑洞',
   benchTitle: '新书名',
   benchSynopsis: '新简介',
+  bookDissect: '拆解报告',
 };
 const INPUT_FALLBACK: Record<string, string> = {
   characters: '一句话人设',
@@ -106,7 +110,10 @@ const INPUT_FALLBACK: Record<string, string> = {
 
 export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData; initialTool?: string }) {
   const { work, assets } = data;
-  const [active, setActive] = useState<ToolDef | null>(TOOLS.find((t) => t.key === initialTool) || null);
+  const [active, setActive] = useState<ToolDef | null>(
+    TOOLS.find((t) => t.key === initialTool && t.actionKey) || null
+  );
+  const [dissectOpen, setDissectOpen] = useState(initialTool === 'bookDissect');
   const [input, setInput] = useState('');
   const [nameKind, setNameKind] = useState('人名');
   const [result, setResult] = useState<{ content: string; assetId?: number; meta?: any; parsedTitles?: any[] } | null>(null);
@@ -150,6 +157,7 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
     }
     if (tool.key === 'cover') return setCoverOpen(true);
     if (tool.key === 'titleTest') return setTestOpen(true);
+    if (tool.key === 'bookDissect') return setDissectOpen(true);
     setActive(tool);
     setInput('');
     setResult(null);
@@ -582,6 +590,8 @@ export default function ToolboxTab({ data, initialTool }: { data: WorkspaceData;
           </div>
         )}
       </Modal>
+
+      <BookDissectPanel open={dissectOpen} onClose={() => setDissectOpen(false)} data={data} />
 
       <Modal
         open={coverOpen}

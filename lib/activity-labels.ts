@@ -4,6 +4,7 @@ export type ActivityAction =
   | 'work_update'
   | 'chapter_save'
   | 'chapter_delete'
+  | 'chapter_import'
   | 'chapter_final'
   | 'chapter_reopen'
   | 'chapter_review_pass'
@@ -28,6 +29,7 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   work_update: '修改作品设置',
   chapter_save: '保存章节',
   chapter_delete: '删除章节',
+  chapter_import: '批量建章',
   chapter_final: '章节定稿',
   chapter_reopen: '重新修订',
   chapter_review_pass: '审阅通过',

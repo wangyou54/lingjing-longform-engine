@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelConfig } from '../lib/types';
 import { cachedCostPoints, imageCostPoints, textCostPoints } from '../lib/pricing';
+import { modelEnableIssue } from '../lib/billing';
 
 function model(patch: Partial<ModelConfig>): ModelConfig {
   return {
@@ -78,4 +79,26 @@ test('缓存命中：只按输入 token × 输入单价 × 30%，输出不计费
   assert.equal(cachedCostPoints(m, 10_000, 'free'), 0.378);
   // 即使有输出 token 概念，缓存函数本身也不接受输出参数
   assert.equal(cachedCostPoints(m, 0, 'free'), 0);
+});
+
+test('启用校验：不填分组也能启用，只看类型与定价', () => {
+  // 文本：类型 + 输入/输出价即可，分组留空不再拦截
+  assert.equal(modelEnableIssue(model({ price_in: 1, price_out: 2, group_name: '' })), null);
+  assert.match(
+    String(modelEnableIssue(model({ price_in: 0, price_out: 2, group_name: '' }))),
+    /输入价/
+  );
+  // 图像：清晰度档位已配即可，分组留空不再拦截
+  assert.equal(
+    modelEnableIssue(
+      model({
+        kind: 'image',
+        price_in: 0.2,
+        price_unit: 'per_image',
+        image_tiers: '{"mode":"size","tiers":[{"key":"1k","price":0.2}]}',
+        group_name: '',
+      })
+    ),
+    null
+  );
 });
