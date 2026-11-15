@@ -6,6 +6,7 @@ import { getDb } from '../db';
 import { COOKIE, getCurrentUser } from '../auth';
 import { hashPassword, verifyPassword } from '../crypto';
 import { PLAN_INFO, RECHARGE_PACKAGES } from '../pricing';
+import { purchaseCreditPack } from '../credit-packs';
 import { localDate } from '../utils';
 import type { User } from '../types';
 
@@ -60,6 +61,19 @@ export async function purchaseAction(packageKey: string) {
     return { ok: true, added: pkg.points + bonus };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '充值失败' };
+  }
+}
+
+/** 计量包购买（演示支付，与充值包同一套模拟链路） */
+export async function purchaseCreditPackAction(packKey: string) {
+  try {
+    const u = await user();
+    const result = purchaseCreditPack(u, packKey);
+    revalidatePath('/app');
+    revalidatePath('/app/billing');
+    return { ok: true, added: result.added, expiresAt: result.expiresAt, name: result.name };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '购买失败' };
   }
 }
 

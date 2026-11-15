@@ -15,6 +15,8 @@ import {
   Archive,
   Package,
   Palette,
+  Telescope,
+  Radar,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
 import { WorkCover } from '@/components/ui/WorkCover';
@@ -39,6 +41,8 @@ export function SideNav({
   const pathname = usePathname();
   const nav = [
     { href: '/app', label: '工作台', icon: LayoutDashboard },
+    { href: '/app/rankscan', label: '热榜风向', icon: Radar },
+    { href: '/app/insights', label: 'AI 解读', icon: Telescope },
     { href: '/app/skills', label: '技能广场', icon: Package },
     { href: '/app/styles', label: '文风广场', icon: Palette },
     { href: '/app/review', label: '随身审阅', icon: ClipboardCheck },

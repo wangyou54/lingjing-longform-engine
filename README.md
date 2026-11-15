@@ -1,6 +1,6 @@
 # 灵境 · 长文引擎
 
-面向长篇小说创作的 AI 写作 SaaS。Next.js 全栈单体，用户端工作台 + 15 个作品 Tab + 章节编辑器 + 技能广场 + 计费，另带运营后台。
+面向长篇小说创作的 AI 写作 SaaS。Next.js 全栈单体，用户端工作台 + 16 个作品 Tab + 章节编辑器 + 技能广场 + AI 解读 + 计费，另带运营后台。
 
 ## 技术栈
 
@@ -32,6 +32,10 @@ lib/
   actions/           Server Actions
   workspace.ts       作品工作区按 Tab 懒加载
   longform.ts        长篇分层记忆装配
+  storyline.ts       故事线台账、结构诊断与骨架生成
+  insights.ts        榜单导入、多书解读与选题生成
+  rankscan/          热榜风向：规则 DSL 榜单引擎（安全抓取/解析/快照对比）
+  book-sources.ts    书源订阅导入与 CSS 规则引擎（仅文风蒸馏）
 data/                SQLite 主库、备份、封面、密钥文件（不入 Git）
 docs/                设计与更新方案
 tests/               最小自动化测试
@@ -109,9 +113,21 @@ npm run build       # 生产构建
 - **`CoWriteTab` 与写作台入口有功能重叠**：合并会影响现有交互习惯，暂保持现状。
 - **`notFound()` 状态码**：已在作品页 metadata 阶段做存在性检查；若 Next 流式响应仍无法改写状态码，属于框架限制，内容与安全不受影响。
 - **PDF 导出依赖本机 Chrome/Edge**：找不到浏览器时返回 503 并提示安装浏览器、设置 `LJ_CHROME_PATH` 或改用 DOCX/EPUB。
+- **热榜风向的解析在进程内执行**（不隔离 worker 线程）：规则仅管理员可写、正则过启发式校验、抓榜 SSE 有 maxDuration 兜底，与书源 CSS 引擎同一信任级别。
+
+## 热榜风向（规则驱动榜单引擎）
+
+- **规则即数据**：15 家平台 / 93 个榜的抓取规则是纯 JSON DSL（不含可执行代码），内置种子首次启动幂等种入 `rank_rules` 表，运营后台 `/admin/rank-rules` 可增删改、试抓、启停、一键重置。
+- **抓取全在本机/本服**：引擎只读公开榜单页与公开接口，不登录、不绕验证（站点出验证页即停）；统一过内网地址校验（SSRF）、8MB/15s 上限、限速抖动与失败退避。
+- **名次 6 小时一轮**：同一榜 6 小时内重复取直接回本机快照；跨轮对比给出「↑N / 新上榜 / 掉出榜」，书的走势可画折线。
+- **与 AI 解读打通**：热榜页可一键把榜单导入榜单库并生成解读；解读统计含 37 组网文元素词表命中（系统/重生/穿越/赘婿…）。
 
 ## 更多文档
 
 - `docs/update-plan-v2.md`：功能优化记录与 v3 安全/工程化计划
 - `docs/longform.md`：长篇分层记忆设计
+- `docs/storyline.md`：故事线台账、诊断规则与骨架生成
+- `docs/insights.md`：榜单导入、自动抓榜、解读口径与合规边界
+- `docs/rankscan.md`：热榜风向引擎——规则 DSL、安全抓取、快照轮次与后台管理
+- `docs/book-sources.md`：书源订阅、CSS 规则子集与蒸馏取材边界
 - `docs/skills.md`、`docs/skill-market.md`、`docs/covers.md`、`docs/mobile-access.html`

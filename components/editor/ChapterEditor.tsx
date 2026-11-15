@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
   Save,
@@ -52,6 +53,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Chapter, CommentWithUser } from '@/lib/types';
+import type { RunStatus, RunTrace } from '@/lib/run-trace';
 import {
   saveChapterContentAction,
   restoreVersionAction,
@@ -62,7 +64,9 @@ import {
   runQuickCheckAction,
   chapterOutlineAction,
   getVersionContentAction,
+  setChapterStageAction,
 } from '@/lib/actions/write';
+import { stageLabel, stageTone } from '@/lib/chapter-stage';
 import { deleteChapter, saveChapterMeta } from '@/lib/actions/work';
 import { addCommentAction, replyCommentAction, setCommentResolvedAction, deleteCommentAction } from '@/lib/actions/comments';
 import { assistWriteAction } from '@/lib/actions/cowrite';
@@ -103,6 +107,7 @@ interface EditorProps {
     core_event: string;
     confirmed: number;
     character_changes: { name: string; state: string }[];
+    entity_changes?: { type?: string; name: string; state?: string; note?: string }[];
     reveals: string[];
     foreshadowing_in: any[];
     foreshadowing_out: any[];
@@ -120,9 +125,17 @@ interface EditorProps {
   characters: { name: string; profile: string; tier: string; current_state: string }[];
   readOnly?: boolean;
   canDelete?: boolean;
+  /** 可编辑（送审）；默认由 readOnly 推导 */
+  canEdit?: boolean;
+  /** 可审阅（通过/退回） */
+  canReview?: boolean;
+  /** 可定稿（仅所有者） */
+  canFinalize?: boolean;
+  /** 最近几次生成的执行轨迹（服务端读取，只读展示） */
+  runs?: RunTrace[];
 }
 
-type PanelTab = 'context' | 'prompt' | 'summary' | 'check' | 'versions' | 'comments';
+type PanelTab = 'context' | 'prompt' | 'summary' | 'check' | 'trace' | 'versions' | 'comments';
 
 /** 标题里自带「第N章」时，错误条里不要再拼一遍 */
 function chapterNameForEditor(title: string) {
@@ -138,6 +151,8 @@ interface SummaryState {
   core_event: string;
   time_span: string;
   changes: { name: string; state: string }[];
+  /** 地点 / 物品 / 组织变化，确认后写入实体档案 */
+  entities: { type: string; name: string; state: string }[];
   reveals: string[];
   fin: string;
   fout: string;
@@ -145,7 +160,7 @@ interface SummaryState {
 
 function initSummary(summary: EditorProps['summary'], chapter: Chapter): SummaryState {
   if (!summary) {
-    return { core_event: '', time_span: '', changes: [], reveals: [], fin: '', fout: '' };
+    return { core_event: '', time_span: '', changes: [], entities: [], reveals: [], fin: '', fout: '' };
   }
   const fin = (summary.foreshadowing_in || [])
     .map((x: any) => (typeof x === 'string' ? x : `${x.title}${x.due_chapter ? ` | ${x.due_chapter}` : ''}`))
@@ -155,6 +170,11 @@ function initSummary(summary: EditorProps['summary'], chapter: Chapter): Summary
     core_event: summary.core_event,
     time_span: '',
     changes: summary.character_changes || [],
+    entities: (summary.entity_changes || []).map((e) => ({
+      type: e.type || 'place',
+      name: e.name,
+      state: e.state || '',
+    })),
     reveals: summary.reveals || [],
     fin,
     fout,
@@ -163,6 +183,9 @@ function initSummary(summary: EditorProps['summary'], chapter: Chapter): Summary
 
 export default function ChapterEditor(props: EditorProps) {
   const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, skillsPool = [], mountedSkills = [], tasks, user, characters, readOnly, canDelete } = props;
+  const canEdit = props.canEdit ?? !readOnly;
+  const canReview = props.canReview ?? false;
+  const canFinalize = props.canFinalize ?? !readOnly;
   // 已定稿章节展示定稿文本；草稿态展示当前草稿，避免重载后回到旧的定稿
   const initialContent = (chapter.status === 'final' ? chapter.final || chapter.draft : chapter.draft || chapter.final) || '';
   const [content, setContent] = useState(initialContent);
@@ -609,6 +632,11 @@ export default function ChapterEditor(props: EditorProps) {
         core_event: parsed.core_event || '',
         time_span: '',
         changes: parsed.character_changes || [],
+        entities: (parsed.entity_changes || []).map((e: any) => ({
+          type: e.type || 'place',
+          name: e.name || '',
+          state: e.state || '',
+        })),
         reveals: parsed.reveals || [],
         fin: (parsed.foreshadowing_in || []).map((x: any) => (typeof x === 'string' ? x : x.title)).join('\n'),
         fout: (parsed.foreshadowing_out || []).map((x: any) => (typeof x === 'string' ? x : x.title)).join('\n'),
@@ -635,6 +663,9 @@ export default function ChapterEditor(props: EditorProps) {
       const res = await confirmSummaryAction(work.id, chapter.id, {
         core_event: summaryState.core_event,
         character_changes: summaryState.changes.filter((c) => c.name.trim()),
+        entity_changes: summaryState.entities
+          .filter((e) => e.name.trim())
+          .map((e) => ({ type: e.type, name: e.name.trim(), state: e.state.trim() })),
         reveals: summaryState.reveals.filter(Boolean),
         foreshadowing_in: fin,
         foreshadowing_out: summaryState.fout.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -645,7 +676,7 @@ export default function ChapterEditor(props: EditorProps) {
         return;
       }
       setSummaryConfirmed(true);
-      toast('摘要已确认，人物状态、时间线与伏笔已回写', 'success');
+      toast('摘要已确认，人物、地点/物品、时间线与伏笔已回写', 'success');
       router.refresh();
     });
   }
@@ -1126,6 +1157,22 @@ export default function ChapterEditor(props: EditorProps) {
     });
   }
 
+  /** 章节阶段流转：送审 / 通过（待定稿） / 退回返修，均先落盘再改状态 */
+  function changeStage(nextStage: 'review' | 'draft' | 'rework') {
+    if (readOnly) return;
+    start(async () => {
+      if (dirtyRef.current) await persist(false, true);
+      const res = await setChapterStageAction(chapter.id, nextStage);
+      if (!res.ok) return toast(res.error || '状态流转失败', 'error');
+      setDirty(false);
+      toast(
+        nextStage === 'review' ? '已提交审阅' : nextStage === 'draft' ? '审阅通过，等待定稿' : '已退回返修，正文与快照都保留',
+        'success'
+      );
+      router.refresh();
+    });
+  }
+
   function openDiff(versionId: number) {
     start(async () => {
       const res = await getVersionContentAction(versionId);
@@ -1238,9 +1285,39 @@ export default function ChapterEditor(props: EditorProps) {
               <MessageSquare size={14} /> 批注
               {openCommentCount > 0 && <span className="num text-[11px] text-seal-500">{openCommentCount}</span>}
             </button>
+            {!readOnly && chapter.status === 'review' && canReview && (
+              <>
+                <button
+                  onClick={() => changeStage('draft')}
+                  disabled={pending}
+                  className="btn-secondary whitespace-nowrap max-sm:!px-3"
+                  title="审阅通过，回到草稿等待所有者定稿"
+                >
+                  <CheckCheck size={14} /> <span className="max-sm:hidden">通过</span>
+                </button>
+                <button
+                  onClick={() => changeStage('rework')}
+                  disabled={pending}
+                  className="btn-ghost whitespace-nowrap max-sm:!px-3"
+                  title="退回返修：保留正文，作者按批注修改后可再次送审"
+                >
+                  <span className="max-sm:hidden">退回</span>
+                </button>
+              </>
+            )}
+            {!readOnly && canEdit && chapter.status !== 'final' && chapter.status !== 'review' && content && (
+              <button
+                onClick={() => changeStage('review')}
+                disabled={pending}
+                className="btn-ghost whitespace-nowrap max-sm:!px-3"
+                title="提交给审阅成员；审阅通过后再由所有者定稿"
+              >
+                <Send size={14} /> <span className="max-sm:hidden">送审</span>
+              </button>
+            )}
             <button
               onClick={() => setFinalOpen(true)}
-              disabled={!content || isFinal || readOnly}
+              disabled={!content || isFinal || readOnly || !canFinalize}
               className="btn-primary whitespace-nowrap max-sm:!px-3"
               aria-label="定稿"
             >
@@ -1259,9 +1336,8 @@ export default function ChapterEditor(props: EditorProps) {
         }
       >
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Badge tone={isFinal ? 'green' : content ? 'amber' : 'default'}>
-            {isFinal ? '已定稿' : content ? '草稿待审' : '待写'}
-          </Badge>
+          <Badge tone={stageTone(chapter.status, summaryConfirmed)}>{stageLabel(chapter.status, summaryConfirmed)}</Badge>
+          {chapter.status === 'review' && <span className="text-[10.5px] text-ink-400">审阅中：所有者仍可继续改稿</span>}
           {readOnly && <Badge tone="amber">只读</Badge>}
         </div>
       </PageHeader>
@@ -1713,6 +1789,7 @@ export default function ChapterEditor(props: EditorProps) {
               { key: 'prompt', label: '提示词', icon: <Layers size={12} /> },
               { key: 'summary', label: '摘要', icon: <ClipboardCheck size={12} /> },
               { key: 'check', label: '预验', icon: <ShieldCheck size={12} /> },
+              { key: 'trace', label: '执行', icon: <Activity size={12} /> },
               { key: 'versions', label: '版本', icon: <History size={12} /> },
               { key: 'comments', label: '批注', icon: <MessageSquare size={12} /> },
             ]}
@@ -1733,6 +1810,7 @@ export default function ChapterEditor(props: EditorProps) {
               />
             )}
             {panel === 'check' && <CheckPanel checks={checks} onRun={runCheck} pending={pending} />}
+            {panel === 'trace' && <TracePanel runs={props.runs || []} />}
             {panel === 'versions' && <VersionsPanel versions={versions} onRestore={restore} pending={pending} />}
             {panel === 'comments' && (
               <Card>
@@ -2406,6 +2484,76 @@ export default function ChapterEditor(props: EditorProps) {
   );
 }
 
+const RUN_STATUS: Record<RunStatus, { label: string; tone: 'green' | 'red' | 'amber' | 'default' | 'ink'; dot: string }> = {
+  running: { label: '执行中', tone: 'amber', dot: 'bg-[#c9a14a]' },
+  success: { label: '完成', tone: 'green', dot: 'bg-jade-500' },
+  failed: { label: '失败', tone: 'red', dot: 'bg-seal-500' },
+  cancelled: { label: '已停止', tone: 'default', dot: 'bg-ink-300' },
+};
+
+function TracePanel({ runs }: { runs: RunTrace[] }) {
+  if (!runs.length) {
+    return (
+      <Card>
+        <h3 className="text-[15px] font-semibold text-ink-900">执行轨迹</h3>
+        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-400">
+          生成一次后，这里会记录装配了哪些上下文、用了哪个模型、写了多少字、花了多少积分。只展示可审计的动作，不展示模型隐式思维链。
+        </p>
+        <div className="mt-3">
+          <EmptyState icon={<Activity size={16} />} title="还没有执行记录" desc="点上方「AI写作」生成一次，就能看到每一步。" />
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {runs.map((run) => {
+        const meta = RUN_STATUS[run.status] || RUN_STATUS.running;
+        return (
+          <Card key={run.id} className="!p-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', meta.dot)} />
+                  <span className="truncate text-[12px] font-medium text-ink-800">{run.module || '生成任务'}</span>
+                  <Badge tone={meta.tone}>{meta.label}</Badge>
+                </div>
+                <p className="mt-1 text-[10px] text-ink-400">
+                  {run.model || '未记录模型'} · {fmt(run.output_tokens)} tokens · {fmt(run.points)} 积分 ·{' '}
+                  {(run.latency_ms / 1000).toFixed(1)}s
+                </p>
+              </div>
+              <span className="shrink-0 text-[9.5px] text-ink-300">{run.started_at.slice(5, 16)}</span>
+            </div>
+
+            <ol className="mt-2.5 space-y-1.5 border-t border-ink-900/[0.05] pt-2">
+              {run.steps.map((step) => (
+                <li key={step.id} className="flex items-start gap-2">
+                  <span className="num mt-0.5 w-4 shrink-0 text-[9.5px] text-ink-300">{String(step.sequence).padStart(2, '0')}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="text-[11px] text-ink-700">{step.name}</span>
+                    {step.output_summary && (
+                      <span className="mt-0.5 block text-[10px] leading-relaxed text-ink-400">{step.output_summary}</span>
+                    )}
+                  </span>
+                  {step.latency_ms > 0 && (
+                    <span className="shrink-0 text-[9.5px] text-ink-300">{(step.latency_ms / 1000).toFixed(1)}s</span>
+                  )}
+                </li>
+              ))}
+            </ol>
+
+            {run.error_message && (
+              <p className="mt-2 rounded-lg bg-seal-50 px-2 py-1.5 text-[10px] leading-relaxed text-seal-600">{run.error_message}</p>
+            )}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
 function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: Record<string, string> }) {
   const [open, setOpen] = useState<string | null>('characters');
   // 预算条标签列只有一截宽：长名称给短别名，全称留在 tooltip 里
@@ -2419,12 +2567,14 @@ function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: 
     volume_plan: '本卷计划',
     style: '风格样本',
     style_profile: '文风画像',
+    storyline: '故事线',
   };
   const sections = [
     { key: 'characters', label: '角色与记忆', icon: Database },
     { key: 'rules', label: '世界观规则', icon: ShieldCheck },
     { key: 'foreshadowings', label: '临近伏笔', icon: GitBranch },
     { key: 'recap', label: '前情提要', icon: History },
+    { key: 'storyline', label: '故事线节点', icon: Activity },
     { key: 'chapter', label: '本章任务', icon: PenLine },
     { key: 'style', label: '风格与格式', icon: FileText },
   ];
@@ -2575,6 +2725,69 @@ function SummaryPanel({
               </div>
             ))}
             {!state.changes.length && <p className="text-[11px] text-ink-400">还没有状态变化。</p>}
+          </div>
+        </div>
+        <div>
+          <div className="mb-1 flex items-center justify-between">
+            <label className="label !mb-0 !text-[11px]">地点 / 物品变化</label>
+            <button
+              onClick={() =>
+                setState({ ...state, entities: [...state.entities, { type: 'place', name: '', state: '' }] })
+              }
+              className="text-[11px] text-ink-400 hover:text-ink-700"
+            >
+              + 添加
+            </button>
+          </div>
+          <div className="space-y-1.5">
+            {state.entities.map((entity, i) => (
+              <div key={i} className="flex gap-1">
+                <select
+                  className="field !w-[62px] !px-1.5 !py-1 !text-[11px]"
+                  value={entity.type}
+                  onChange={(e) =>
+                    setState({
+                      ...state,
+                      entities: state.entities.map((x, j) => (j === i ? { ...x, type: e.target.value } : x)),
+                    })
+                  }
+                >
+                  <option value="place">地点</option>
+                  <option value="item">物品</option>
+                  <option value="org">组织</option>
+                </select>
+                <input
+                  className="field !w-[70px] !px-2 !py-1 !text-[11px]"
+                  value={entity.name}
+                  onChange={(e) =>
+                    setState({
+                      ...state,
+                      entities: state.entities.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)),
+                    })
+                  }
+                  placeholder="名称"
+                />
+                <input
+                  className="field !flex-1 !px-2 !py-1 !text-[11px]"
+                  value={entity.state}
+                  onChange={(e) =>
+                    setState({
+                      ...state,
+                      entities: state.entities.map((x, j) => (j === i ? { ...x, state: e.target.value } : x)),
+                    })
+                  }
+                  placeholder="本章结束时的状态"
+                />
+                <button
+                  onClick={() => setState({ ...state, entities: state.entities.filter((_, j) => j !== i) })}
+                  className="shrink-0 px-1 text-ink-300 transition hover:text-seal-500"
+                  aria-label="删除这条变化"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+            {!state.entities.length && <p className="text-[11px] text-ink-400">本章没有地点或物品变化。</p>}
           </div>
         </div>
         <div>

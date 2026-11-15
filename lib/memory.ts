@@ -15,6 +15,8 @@ import { estimateTokens } from './pricing';
 import { skillBlockFor, skillBlockReport } from './skills';
 import { resolveBookPlan, stageFor, wordLabel } from './plan';
 import { formatLayeredRecap, listArcSummaries, listCanonFacts } from './longform';
+import { storylineContextForChapter } from './storyline';
+import { formatEntityContext } from './entities';
 import { activeStyleProfileForWork } from './styles';
 
 export const TIER_LABEL: Record<string, string> = { lead: '主角 / 重要反派', support: '重要配角', extra: '龙套' };
@@ -394,6 +396,7 @@ export const CONTEXT_BUDGET = {
   recap: 2600,
   long_recap: 3900,
   characters: 2600,
+  entities: 400,
   rules: 1400,
   foreshadowings: 900,
   plan: 1200,
@@ -414,6 +417,7 @@ const BUDGET_LABEL: Record<string, string> = {
   recap: '近章摘要与上一章结尾',
   long_recap: '分层长线回放',
   characters: '人物档案与状态轨迹',
+  entities: '地点与物品状态',
   rules: '世界观规则',
   foreshadowings: '伏笔窗口',
   plan: '全书进度与主线',
@@ -503,6 +507,8 @@ export function assembleChapterBlocksDetailed(bundle: MemoryBundle): ChapterBloc
     tone: work.tone,
     pov: work.pov,
     words: String(work.chapter_words),
+    storyline: storylineContextForChapter(bundle.work.id, idx),
+    entities: formatEntityContext(bundle.work.id, 10),
     style: bundle.style?.content?.slice(0, 900) || '（暂无风格样本）',
     // 文风画像是独立额度：没有挂载时为空，不进入预算区块，也不挤压风格样本
     style_profile: bundle.styleProfile?.instruction?.slice(0, 600) || '',
@@ -571,6 +577,9 @@ export function buildChapterPrompt(bundle: MemoryBundle, extraVars: Record<strin
   const chain = /\{\{plan\}\}/.test(tpl.content)
     ? ''
     : `【五、全书长线连续性】\n${blocks.plan}\n\n【六、全书关键情节回放】\n${blocks.long_recap}\n\n【七、本卷章节计划】\n${blocks.volume_plan}\n\n${LONG_FORM_RULES}`;
+  // 故事线节点：模板没有 {{storyline}} 时独立追加，确保「本章该推进哪条线」一定进入上下文
+  const storylineBlock =
+    blocks.storyline && !/\{\{storyline\}\}/.test(tpl.content) ? `【本章故事线】\n${blocks.storyline}` : '';
   // 文风画像：模板自带 {{style_profile}} 时已渲染；旧模板没有则独立追加，且不占 style 预算
   const styleProfileBlock =
     bundle.styleProfile && !/\{\{style_profile\}\}/.test(tpl.content) && blocks.style_profile
@@ -578,7 +587,9 @@ export function buildChapterPrompt(bundle: MemoryBundle, extraVars: Record<strin
       : '';
   // 挂载的技能包以硬约束形式追加在提示词末尾，不改动可配置模板；同时带回逐条注入明细
   const { text: extra, report: skillReport } = skillBlockReport(bundle.skills);
-  const prompt = [rendered, chain, styleProfileBlock, extra].filter(Boolean).join('\n\n');
+  // 地点/物品状态：模板没有 {{entities}} 时独立追加，避免同一地点被反复写成「第一次到达」
+  const entityBlock = blocks.entities && !/\{\{entities\}\}/.test(tpl.content) ? `【地点与物品现状】\n${blocks.entities}` : '';
+  const prompt = [rendered, chain, storylineBlock, entityBlock, styleProfileBlock, extra].filter(Boolean).join('\n\n');
   return { prompt, blocks, template: tpl, skillReport };
 }
 

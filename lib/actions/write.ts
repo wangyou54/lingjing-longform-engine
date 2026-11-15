@@ -17,6 +17,8 @@ import {
 import type { Chapter, User, Work } from '../types';
 import { countWords, parseJSON } from '../utils';
 import { autoBuildPendingMemory, syncCanonFacts } from '../longform';
+import { advanceStorylineNodes } from '../storyline';
+import { applyCharacterChanges, applyEntityChanges } from '../entities';
 
 async function user() {
   const u = await getCurrentUser();
@@ -152,6 +154,65 @@ export async function reviewChapterAction(chapterId: number, decision: 'pass' | 
   }
 }
 
+/**
+ * 章节阶段流转：送审 / 审阅通过 / 退回返修。
+ *
+ * 与 reviewChapterAction 的区别：这里只改章节阶段，不定稿、不清空正文。
+ * 退回返修会保留当前正文与快照，作者按批注改完可再次送审。
+ */
+export async function setChapterStageAction(chapterId: number, stage: 'review' | 'draft' | 'rework') {
+  try {
+    const u = await user();
+    const db = getDb();
+    const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
+    if (!chapter) return { ok: false, error: '章节不存在' };
+    const role = workRoleFor(chapter.work_id, u);
+    if (!role) return { ok: false, error: '无权访问该作品' };
+    const content = (chapter.final || chapter.draft || '').trim();
+
+    if (stage === 'review') {
+      if (role !== 'owner' && role !== 'editor') return { ok: false, error: '只有可编辑成员可以送审' };
+      if (chapter.status === 'final') return { ok: false, error: '已定稿章节无需送审，请先重新修订' };
+      if (!content) return { ok: false, error: '正文为空，无法送审' };
+      db.prepare(`UPDATE chapters SET status = 'review', updated_at = datetime('now','localtime') WHERE id = ?`).run(chapterId);
+      logActivity(chapter.work_id, u.id, 'chapter_review_submit', `第 ${chapter.idx} 章《${chapter.title}》提交审阅`, {
+        chapterId,
+      });
+      invalidate(chapter.work_id);
+      return { ok: true, stage: 'review' as const };
+    }
+
+    if (role !== 'owner' && role !== 'reviewer') return { ok: false, error: '只有所有者或审阅成员可以处理审稿' };
+    if (chapter.status !== 'review') return { ok: false, error: '本章不在审稿中' };
+
+    if (stage === 'draft') {
+      db.prepare(`UPDATE chapters SET status = 'draft', updated_at = datetime('now','localtime') WHERE id = ?`).run(chapterId);
+      db.prepare(
+        `UPDATE chapter_assignments SET status = 'approved', reviewed_at = datetime('now','localtime'), updated_at = datetime('now','localtime')
+          WHERE work_id = ? AND chapter_id = ?`
+      ).run(chapter.work_id, chapterId);
+      logActivity(chapter.work_id, u.id, 'chapter_review_pass', `第 ${chapter.idx} 章《${chapter.title}》审阅通过，待定稿`, {
+        chapterId,
+      });
+      invalidate(chapter.work_id);
+      return { ok: true, stage: 'draft' as const };
+    }
+
+    // 退回返修：保留正文与快照，只把阶段改为 rework，避免像旧逻辑那样清空草稿
+    db.prepare(`INSERT INTO chapter_versions (chapter_id, label, content) VALUES (?, '退回返修前', ?)`).run(chapterId, content);
+    db.prepare(`UPDATE chapters SET status = 'rework', updated_at = datetime('now','localtime') WHERE id = ?`).run(chapterId);
+    db.prepare(
+      `UPDATE chapter_assignments SET status = 'doing', reviewed_at = datetime('now','localtime'), updated_at = datetime('now','localtime')
+        WHERE work_id = ? AND chapter_id = ?`
+    ).run(chapter.work_id, chapterId);
+    logActivity(chapter.work_id, u.id, 'chapter_review_rework', `第 ${chapter.idx} 章《${chapter.title}》退回返修`, { chapterId });
+    invalidate(chapter.work_id);
+    return { ok: true, stage: 'rework' as const };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '状态流转失败' };
+  }
+}
+
 /** 已定稿章节重新修订：存档定稿快照，回到草稿状态继续编辑 */
 export async function reopenChapterAction(chapterId: number) {
   try {
@@ -264,6 +325,8 @@ export async function confirmSummaryAction(
   data: {
     core_event: string;
     character_changes: { name: string; state: string }[];
+    /** 地点 / 物品 / 组织变化：定稿确认后写入 story_entities */
+    entity_changes?: { type?: string; name: string; state?: string; note?: string }[];
     reveals: string[];
     foreshadowing_in: { title: string; content?: string; due_chapter?: number }[];
     foreshadowing_out: string[];
@@ -284,18 +347,19 @@ export async function confirmSummaryAction(
     const values = [
       data.core_event,
       JSON.stringify(data.character_changes),
+      JSON.stringify(data.entity_changes || []),
       JSON.stringify(data.reveals),
       JSON.stringify(data.foreshadowing_in),
       JSON.stringify(data.foreshadowing_out),
     ];
     if (existing) {
       db.prepare(
-        `UPDATE summaries SET core_event = ?, character_changes = ?, reveals = ?, foreshadowing_in = ?, foreshadowing_out = ?, confirmed = 1 WHERE id = ?`
+        `UPDATE summaries SET core_event = ?, character_changes = ?, entity_changes = ?, reveals = ?, foreshadowing_in = ?, foreshadowing_out = ?, confirmed = 1 WHERE id = ?`
       ).run(...values, existing.id);
     } else {
       db.prepare(
-        `INSERT INTO summaries (work_id, chapter_id, core_event, character_changes, reveals, foreshadowing_in, foreshadowing_out, confirmed)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+        `INSERT INTO summaries (work_id, chapter_id, core_event, character_changes, entity_changes, reveals, foreshadowing_in, foreshadowing_out, confirmed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`
       ).run(workId, chapterId, ...values);
     }
 
@@ -318,29 +382,10 @@ export async function confirmSummaryAction(
       );
     }
 
-    for (const change of data.character_changes) {
-      const character = db
-        .prepare(`SELECT * FROM characters WHERE work_id = ? AND name = ?`)
-        .get(workId, change.name) as { id: number } | undefined;
-      if (!character) continue;
-      db.prepare(`UPDATE characters SET current_state = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(
-        change.state,
-        character.id
-      );
-      const stateExisting = db
-        .prepare(`SELECT id FROM character_states WHERE character_id = ? AND chapter_id = ?`)
-        .get(character.id, chapterId) as { id: number } | undefined;
-      if (stateExisting) {
-        db.prepare(`UPDATE character_states SET state = ? WHERE id = ?`).run(change.state, stateExisting.id);
-      } else {
-        db.prepare(`INSERT INTO character_states (work_id, character_id, chapter_id, state) VALUES (?, ?, ?, ?)`).run(
-          workId,
-          character.id,
-          chapterId,
-          change.state
-        );
-      }
-    }
+    // 人物：已存在的更新状态与最近出场章节；摘要里新出现的人物自动建档为龙套，不再静默丢弃
+    const characterResult = applyCharacterChanges(workId, chapterId, chapter.idx, data.character_changes);
+    // 地点 / 物品 / 组织：同一章重复确认只更新，不会灌重复档案
+    const entityResult = applyEntityChanges(workId, chapter.idx, data.entity_changes || []);
 
     for (const title of data.foreshadowing_out) {
       if (!title.trim()) continue;
@@ -369,12 +414,18 @@ export async function confirmSummaryAction(
 
     // 揭示内容沉淀进事实台账：后续章节直接读台账，不再重读几百章摘要，也防 AI 改写已发生的事实
     const canonAdded = syncCanonFacts(workId);
+    // 故事线推进：只把命中的「未开始」节点改为推进中，回收仍由用户确认
+    const advancedNodes = advanceStorylineNodes(workId, chapter.idx);
     db.prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(workId);
     logActivity(
       workId,
       u.id,
       'summary_confirm',
-      `第 ${chapter.idx} 章摘要已确认并回写记忆库${canonAdded ? `，新增 ${canonAdded} 条已坐实事实` : ''}`,
+      `第 ${chapter.idx} 章摘要已确认并回写记忆库${
+        characterResult.created ? `，新建 ${characterResult.created} 个人物档案` : ''
+      }${entityResult.created + entityResult.updated ? `，更新 ${entityResult.created + entityResult.updated} 个地点/物品` : ''}${
+        canonAdded ? `，新增 ${canonAdded} 条已坐实事实` : ''
+      }${advancedNodes ? `，推进 ${advancedNodes} 个故事线节点` : ''}`,
       { chapterId }
     );
     if (!detached) {

@@ -7,6 +7,7 @@ export type ActivityAction =
   | 'chapter_import'
   | 'chapter_final'
   | 'chapter_reopen'
+  | 'chapter_review_submit'
   | 'chapter_review_pass'
   | 'chapter_review_rework'
   | 'comment_addressed'
@@ -32,8 +33,9 @@ export const ACTIVITY_LABEL: Record<string, string> = {
   chapter_import: '批量建章',
   chapter_final: '章节定稿',
   chapter_reopen: '重新修订',
+  chapter_review_submit: '提交审阅',
   chapter_review_pass: '审阅通过',
-  chapter_review_rework: '审阅打回',
+  chapter_review_rework: '退回返修',
   comment_addressed: '批注已改',
   chat_apply: '对话写入正文',
   summary_confirm: '确认摘要',

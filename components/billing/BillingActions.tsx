@@ -3,7 +3,7 @@
 import { useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, Check, Sparkles, CalendarCheck } from 'lucide-react';
-import { purchaseAction, subscribeAction, checkInAction } from '@/lib/actions/billing';
+import { purchaseAction, purchaseCreditPackAction, subscribeAction, checkInAction } from '@/lib/actions/billing';
 import { useToast } from '@/components/ui/Toast';
 
 export function SubscribeButton({ plan, current }: { plan: 'vip' | 'svip'; current: string }) {
@@ -52,6 +52,40 @@ export function PurchaseButton({ pkg, name, points, price, bonus }: { pkg: strin
     >
       {pending ? <Loader2 size={13} className="animate-spin" /> : null}
       模拟充值 ¥{price}
+    </button>
+  );
+}
+
+export function PackPurchaseButton({
+  packKey,
+  name,
+  points,
+  price,
+}: {
+  packKey: string;
+  name: string;
+  points: number;
+  price: number;
+}) {
+  const [pending, start] = useTransition();
+  const { toast } = useToast();
+  const router = useRouter();
+  return (
+    <button
+      className="btn-secondary w-full !py-2.5 !text-[12px]"
+      disabled={pending}
+      onClick={() =>
+        start(async () => {
+          const res = await purchaseCreditPackAction(packKey);
+          if (res.ok) {
+            toast(`${name}已到账 ${points} 额度，有效期至 ${res.expiresAt}`, 'success');
+            router.refresh();
+          } else toast(res.error || '购买失败', 'error');
+        })
+      }
+    >
+      {pending ? <Loader2 size={13} className="animate-spin" /> : null}
+      购买 ¥{price}
     </button>
   );
 }

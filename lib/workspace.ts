@@ -17,6 +17,15 @@ import {
   memoryBudget,
   pendingSegments,
 } from './longform';
+import {
+  listStorylines,
+  storylineDiagnostics,
+  storylineStats,
+  type StorylineDiagnostics,
+  type StorylineStats,
+} from './storyline';
+import { emptyProgress, workProgress, type WorkProgress } from './progress';
+import { listEntities } from './entities';
 import type {
   AgentTask,
   AiDraft,
@@ -39,6 +48,8 @@ import type {
   MemoryCandidate,
   ModelConfig,
   PowerSystem,
+  StoryEntity,
+  StorylineWithNodes,
   StyleSample,
   TaskPrice,
   TimelineEntry,
@@ -140,6 +151,16 @@ export interface WorkspaceData {
     /** 下一章实际会用到的分层回放：覆盖区间与各层字数占比 */
     recap: ReturnType<typeof formatLayeredRecap>;
   };
+  /** 故事线台账：主线/支线节点、完成率与规则诊断（纯规则计算，不消耗积分） */
+  storyline: {
+    rows: StorylineWithNodes[];
+    stats: StorylineStats;
+    diagnostics: StorylineDiagnostics;
+  };
+  /** 多层进度：全书/卷/章节阶段/伏笔/记忆/后台任务 */
+  progress: WorkProgress;
+  /** 地点 / 物品 / 组织档案：确认摘要后自动更新 */
+  entities: StoryEntity[];
   memoryPreview: {
     chapter: ChapterMeta | null;
     stats: ReturnType<typeof memoryStats>;
@@ -174,6 +195,7 @@ type WorkspaceSection =
   | 'usage'
   | 'skillspool'
   | 'longform'
+  | 'storyline'
   | 'comments';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
@@ -188,6 +210,7 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   team: ['preview', 'skillspool', 'comments'],
   toolbox: ['usage'],
   longform: ['longform'],
+  storyline: ['storyline'],
 };
 
 const ALL_SECTIONS: WorkspaceSection[] = [
@@ -202,6 +225,7 @@ const ALL_SECTIONS: WorkspaceSection[] = [
   'usage',
   'skillspool',
   'longform',
+  'storyline',
   'comments',
 ];
 
@@ -273,6 +297,12 @@ const EMPTY_LONGFORM: ReturnType<typeof longformHealth> = {
   overdue: [],
   coldCharacters: [],
   layers: [],
+};
+
+const EMPTY_STORYLINE: WorkspaceData['storyline'] = {
+  rows: [],
+  stats: { main: 0, sub: 0, nodes: 0, done: 0, open: 0, unreturned: 0, progress: 0 },
+  diagnostics: { score: 100, issues: [] },
 };
 
 const EMPTY_LONGFORM_LAYERS: WorkspaceData['longformLayers'] = {
@@ -486,6 +516,17 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
       })()
     : EMPTY_LONGFORM_LAYERS;
 
+  const storyline = needs.has('storyline')
+    ? (() => {
+        const rows = listStorylines(workId);
+        return { rows, stats: storylineStats(rows), diagnostics: storylineDiagnostics(workId, rows) };
+      })()
+    : EMPTY_STORYLINE;
+
+  const progress = needs.has('stats') ? workProgress(workId, storyline.rows) : emptyProgress();
+  // 地点/物品档案只在需要上下文预览或记忆库时读取，避免每个 Tab 都多一次查询
+  const entities = needs.has('preview') ? listEntities(workId) : [];
+
   const totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
   const pendingForeshadow = foreshadowings.filter((f) => f.status === 'pending').length;
@@ -542,6 +583,9 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
     golden,
     longform,
     longformLayers,
+    storyline,
+    progress,
+    entities,
     memoryPreview: {
       chapter: nextChapter,
       stats,

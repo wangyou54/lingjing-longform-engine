@@ -23,6 +23,7 @@ const PrepTab = dynamic(() => import('./PrepTab'), { loading: TabSkeleton });
 const MemoryTab = dynamic(() => import('./MemoryTab'), { loading: TabSkeleton });
 const GraphTab = dynamic(() => import('./GraphTab'), { loading: TabSkeleton });
 const OutlineTab = dynamic(() => import('./OutlineTab'), { loading: TabSkeleton });
+const StorylineTab = dynamic(() => import('./StorylineTab'), { loading: TabSkeleton });
 const WriteTab = dynamic(() => import('./WriteTab'), { loading: TabSkeleton });
 const QualityTab = dynamic(() => import('./QualityTab'), { loading: TabSkeleton });
 const ContinuationTab = dynamic(() => import('./ContinuationTab'), { loading: TabSkeleton });
@@ -38,6 +39,7 @@ const TAB_LABELS: Record<string, string> = {
   memory: '外置记忆库',
   graph: '图谱',
   outline: '大纲规划',
+  storyline: '故事线',
   longform: '长线',
   write: '写作台',
   quality: '质量防线',
@@ -128,6 +130,9 @@ export function WorkspaceTabs({
       break;
     case 'outline':
       content = <OutlineTab data={data} />;
+      break;
+    case 'storyline':
+      content = <StorylineTab data={data} />;
       break;
     case 'longform':
       content = <LongformTab data={data} />;

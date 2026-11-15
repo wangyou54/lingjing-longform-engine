@@ -23,6 +23,7 @@ import {
   RefreshCw,
   ScanSearch,
   Activity,
+  MapPin,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import type { Foreshadowing } from '@/lib/types';
@@ -38,6 +39,7 @@ const DOMAINS = [
   { key: 'characters', label: '人物档案', icon: Users },
   { key: 'arcs', label: '人物弧线', icon: Activity },
   { key: 'rules', label: '世界规则', icon: ShieldCheck },
+  { key: 'entities', label: '地点与物品', icon: MapPin },
   { key: 'timeline', label: '时间线', icon: Clock3 },
   { key: 'foreshadowing', label: '伏笔清单', icon: GitBranch },
 ] as const;
@@ -90,7 +92,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
                 <h3 className="text-[13px] font-semibold text-ink-900">自动抽取与冲突检测</h3>
               </div>
               <p className="mt-1.5 text-[10px] leading-relaxed text-ink-400">
-                章节定稿后会从正文抽取新人物、规则与伏笔候选，必须在这里逐条确认才会写回记忆库。
+                章节定稿并确认摘要后，人物状态、地点/物品与伏笔会自动回写；正文抽取的额外候选仍需在这里逐条确认。
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -177,12 +179,12 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
 
           {!memoryCandidates.length && !conflicts.length && (
             <p className="mt-3 rounded-xl border border-dashed border-ink-900/10 px-3 py-4 text-center text-[10px] text-ink-400">
-              暂无新的抽取候选，也没有发现规则或人物状态冲突。定稿下一章后会自动再检查一次。
+              暂无新的抽取候选，也没有发现规则或人物状态冲突。定稿并确认摘要后会自动再更新一次。
             </p>
           )}
         </Card>
 
-        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
+        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
           {DOMAINS.map((d) => {
             const count =
               d.key === 'characters'
@@ -191,6 +193,8 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
                 ? characterStates.length
                 : d.key === 'rules'
                 ? rules.length
+                : d.key === 'entities'
+                ? data.entities.length
                 : d.key === 'timeline'
                 ? timeline.length
                 : foreshadowings.length;
@@ -215,6 +219,8 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
                     ? '按章节回看变化'
                     : d.key === 'rules'
                     ? '已定死 / 留白'
+                    : d.key === 'entities'
+                    ? '定稿自动更新'
                     : d.key === 'timeline'
                     ? '按章节追加'
                     : '临近回收提醒'}
@@ -227,6 +233,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
         {tab === 'characters' && <CharacterArchive data={data} />}
         {tab === 'arcs' && <CharacterArcTimeline data={data} />}
         {tab === 'rules' && <RulesArchive data={data} />}
+        {tab === 'entities' && <EntitiesArchive data={data} />}
         {tab === 'timeline' && <TimelineArchive data={data} />}
         {tab === 'foreshadowing' && <ForeshadowArchive data={data} />}
       </div>
@@ -679,6 +686,82 @@ function ForeshadowArchive({ data }: { data: WorkspaceData }) {
           </div>
         </div>
       </Modal>
+    </Card>
+  );
+}
+
+const ENTITY_META: Record<'place' | 'item' | 'org', { label: string; tone: 'default' | 'amber' | 'ink' }> = {
+  place: { label: '地点', tone: 'default' },
+  item: { label: '物品', tone: 'amber' },
+  org: { label: '组织', tone: 'ink' },
+};
+
+function EntitiesArchive({ data }: { data: WorkspaceData }) {
+  const [kind, setKind] = useState<'all' | 'place' | 'item' | 'org'>('all');
+  const entities = data.entities;
+  const visible = kind === 'all' ? entities : entities.filter((e) => e.type === kind);
+
+  return (
+    <Card>
+      <SectionHeading
+        title="地点与物品"
+        desc="章节定稿并确认摘要后自动更新当前状态。只记录正文明确写到的变化，没有变化不会新建档案。"
+        action={<Badge tone="default">{entities.length} 条档案</Badge>}
+      />
+
+      <div className="mb-3 flex flex-wrap gap-1.5">
+        {(
+          [
+            ['all', '全部'],
+            ['place', '地点'],
+            ['item', '物品'],
+            ['org', '组织'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setKind(key)}
+            className={cn(
+              'rounded-full px-2.5 py-1 text-[10.5px] transition',
+              kind === key ? 'bg-ink-900 text-white' : 'bg-ink-900/[0.04] text-ink-500 hover:bg-ink-900/[0.08]'
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {visible.length ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {visible.map((entity) => {
+            const meta = ENTITY_META[entity.type] ?? ENTITY_META.place;
+            return (
+              <div key={entity.id} className="rounded-xl bg-white/55 p-3 hairline">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Badge tone={meta.tone} className="!px-1.5 !py-0 !text-[8.5px]">
+                      {meta.label}
+                    </Badge>
+                    <span className="truncate text-[12px] font-medium text-ink-800">{entity.name}</span>
+                  </div>
+                  <span className="shrink-0 text-[9.5px] text-ink-400">
+                    {entity.first_chapter ? `第 ${entity.first_chapter}` : '—'}–
+                    {entity.last_chapter ? `第 ${entity.last_chapter}` : '—'} 章
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-600">{entity.current_state || '状态未记录'}</p>
+                {entity.notes && <p className="mt-0.5 text-[9.5px] leading-relaxed text-ink-400">{entity.notes}</p>}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          title="还没有地点或物品档案"
+          desc="定稿一章并确认摘要后，正文里明确写到的地点、物品与组织会自动建档；没有变化的实体不会凭空创建。"
+        />
+      )}
     </Card>
   );
 }

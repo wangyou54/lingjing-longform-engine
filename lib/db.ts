@@ -194,6 +194,128 @@ CREATE TABLE IF NOT EXISTS foreshadowings (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- 故事线台账：主线/支线以「泳道 + 章节区间节点」表达，不画人物关系网。
+-- 节点状态与故事线状态分开存，便于判断「支线是否中断 / 是否已回收」。
+CREATE TABLE IF NOT EXISTS storylines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  type TEXT NOT NULL DEFAULT 'main',
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  color TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_storylines_work ON storylines(work_id, type, sort);
+
+CREATE TABLE IF NOT EXISTS storyline_nodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  storyline_id INTEGER NOT NULL REFERENCES storylines(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'progress',
+  start_chapter INTEGER NOT NULL DEFAULT 1,
+  end_chapter INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'planned',
+  foreshadowing_id INTEGER,
+  notes TEXT NOT NULL DEFAULT '',
+  sort INTEGER NOT NULL DEFAULT 0,
+  source_key TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_storyline_nodes_work ON storyline_nodes(work_id, storyline_id, sort);
+-- 从大纲生成骨架时的幂等键：同一卷重复点击只更新，不灌重复节点
+CREATE UNIQUE INDEX IF NOT EXISTS idx_storyline_nodes_source
+  ON storyline_nodes(work_id, source_key) WHERE source_key <> '';
+
+-- 生成执行轨迹：一次任务一条 run，步骤逐条落库。
+-- 只记录可审计的动作与摘要，不保存模型隐式思维链。
+CREATE TABLE IF NOT EXISTS ai_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  chapter_id INTEGER,
+  task_key TEXT NOT NULL DEFAULT '',
+  module TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running',
+  model TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  points REAL NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_runs_chapter ON ai_runs(chapter_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_runs_work ON ai_runs(work_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS ai_run_steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES ai_runs(id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT 'system',
+  status TEXT NOT NULL DEFAULT 'done',
+  input_summary TEXT NOT NULL DEFAULT '',
+  output_summary TEXT NOT NULL DEFAULT '',
+  operation TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_ai_run_steps_run ON ai_run_steps(run_id, sequence);
+
+-- 计量包：带有效期的大额额度包。购买后并入 quota_points，
+-- 沿用「额度先于积分消耗」的既有顺序；user_credit_packs 负责记录面额与到期。
+CREATE TABLE IF NOT EXISTS credit_packs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0,
+  bonus INTEGER NOT NULL DEFAULT 0,
+  price REAL NOT NULL DEFAULT 0,
+  validity_days INTEGER NOT NULL DEFAULT 90,
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS user_credit_packs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pack_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  points INTEGER NOT NULL,
+  price REAL NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_user_credit_packs_user ON user_credit_packs(user_id, id DESC);
+
+-- 地点/物品/组织档案：与人物档案同级，由章节摘要确认后自动回写。
+-- 不建人物关系网，只记录「实体当前状态 + 首次/最近出现章节」。
+CREATE TABLE IF NOT EXISTS story_entities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  type TEXT NOT NULL DEFAULT 'place',
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  current_state TEXT NOT NULL DEFAULT '',
+  first_chapter INTEGER,
+  last_chapter INTEGER,
+  status TEXT NOT NULL DEFAULT 'active',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_story_entities_unique ON story_entities(work_id, type, name);
+CREATE INDEX IF NOT EXISTS idx_story_entities_work ON story_entities(work_id, type, last_chapter DESC);
+
 CREATE TABLE IF NOT EXISTS character_states (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
@@ -917,6 +1039,35 @@ function backupBeforeStyleProfiles(db: Database.Database) {
   createDatabaseBackup(db, 'lingjing-pre-style-profiles');
 }
 
+/**
+ * 章节摘要 v2：新增地点/物品/组织变化。
+ * 只升级仍是旧版（version<2 且内容较短）的模板，避免覆盖运营手工改过的提示词。
+ */
+function migrateSummaryEntities(db: Database.Database) {
+  ensureColumn(db, 'summaries', 'entity_changes', "entity_changes TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'characters', 'last_chapter', 'last_chapter INTEGER');
+  const tpl = db
+    .prepare(`SELECT id, version, length(content) AS len FROM prompt_templates WHERE key = 'chapter_summary'`)
+    .get() as { id: number; version: number; len: number } | undefined;
+  if (tpl && tpl.version < 2 && tpl.len < 2000) {
+    db.prepare(`UPDATE prompt_templates SET content = ?, version = 2 WHERE id = ?`).run(
+      TEMPLATES.chapter_summary.content,
+      tpl.id
+    );
+  }
+}
+
+/** 计量包产品配置：运营可改价/下架，这里只保证首次有可用默认值 */
+function migrateCreditPacks(db: Database.Database) {
+  db.exec(`
+    INSERT OR IGNORE INTO credit_packs (key, name, points, bonus, price, validity_days, description, sort) VALUES
+      ('pack_5k', '轻量计量包', 5000, 250, 45, 90, '适合短篇与试水', 10),
+      ('pack_20k', '日更计量包', 20000, 1200, 158, 180, '适合稳定日更', 20),
+      ('pack_50k', '长篇计量包', 50000, 4000, 368, 365, '适合百万字连载', 30),
+      ('pack_100k', '工作室计量包', 100000, 12000, 688, 365, '适合团队与多作品', 40);
+  `);
+}
+
 function migrateStyleProfiles(db: Database.Database) {
   db.prepare(`INSERT OR IGNORE INTO meta (k, v) VALUES ('style_profiles_v1', datetime('now','localtime'))`).run();
   // 已存在同名价目则复用，不重复插入、不改运营已配置的价格
@@ -1095,6 +1246,8 @@ function migrate(db: Database.Database) {
   migrateStyleProfiles(db);
   migratePrepAI(db);
   migrateChatCollab(db);
+  migrateCreditPacks(db);
+  migrateSummaryEntities(db);
   // 模型清单改为从上游同步后，先给老库留一份可直接回滚的备份，再补列。
   backupBeforeModelMigration(db);
   // 旧库补列：新手引导完成标记、全书目标字数
@@ -1483,9 +1636,9 @@ const TEMPLATES: Record<string, { name: string; content: string }> = {
   chapter_summary: {
     name: '章节摘要与记忆回写',
     content: `通读下面章节正文，输出严格的 JSON，不要输出任何解释：
-{"core_event":"一两句核心事件","character_changes":[{"name":"角色","state":"本章结束时的位置与状态"}],"reveals":["本章揭示的信息"],"foreshadowing_in":["本章新埋下的伏笔"],"foreshadowing_out":["本章回收的伏笔"]}
+{"core_event":"一两句核心事件","character_changes":[{"name":"角色","state":"本章结束时的位置与状态"}],"entity_changes":[{"type":"place|item|org","name":"地点/物品/组织名","state":"本章结束时的状态","note":"可选：为什么变化"}],"reveals":["本章揭示的信息"],"foreshadowing_in":["本章新埋下的伏笔"],"foreshadowing_out":["本章回收的伏笔"]}
 
-硬约束：只记录正文中确实发生的事实；不确定的内容留空；人物状态要写"在哪、伤势、实力、与谁关系如何"。
+硬约束：只记录正文中确实发生的事实；不确定的内容留空；人物状态要写"在哪、伤势、实力、与谁关系如何"；地点/物品/组织只记录本章明确写到的变化（到达、离开、损毁、易主、暴露、建立），没有变化就不要输出；name 必须与正文用词一致，不要另起译名。
 
 章节标题：{{title}}
 正文：

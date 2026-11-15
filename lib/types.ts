@@ -230,6 +230,58 @@ export interface Foreshadowing {
   created_at: string;
 }
 
+/** 故事线：主线只有一条，支线可多条；不表达人物关系，只表达事件推进 */
+export interface Storyline {
+  id: number;
+  work_id: number;
+  type: 'main' | 'sub';
+  title: string;
+  summary: string;
+  status: 'active' | 'paused' | 'done' | 'dropped';
+  color: string;
+  sort: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StorylineNode {
+  id: number;
+  work_id: number;
+  storyline_id: number;
+  title: string;
+  summary: string;
+  kind: 'setup' | 'progress' | 'twist' | 'payoff';
+  start_chapter: number;
+  end_chapter: number;
+  status: 'planned' | 'progress' | 'done' | 'paused' | 'dropped';
+  foreshadowing_id: number | null;
+  notes: string;
+  sort: number;
+  source_key: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StorylineWithNodes extends Storyline {
+  nodes: StorylineNode[];
+}
+
+/** 地点 / 物品 / 组织档案：由章节摘要确认后自动回写当前状态 */
+export interface StoryEntity {
+  id: number;
+  work_id: number;
+  type: 'place' | 'item' | 'org';
+  name: string;
+  description: string;
+  current_state: string;
+  first_chapter: number | null;
+  last_chapter: number | null;
+  status: 'active' | 'lost' | 'destroyed' | 'closed';
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CharacterState {
   id: number;
   work_id: number;

@@ -28,7 +28,11 @@ import { AppLoadingSkeleton } from '@/components/ui/PageSkeletons';
 import { PLAN_INFO, wordsRemaining } from '@/lib/pricing';
 import type { Chapter, ModelConfig, Work } from '@/lib/types';
 
-export default function DashboardPage({ searchParams }: { searchParams: Promise<{ new?: string; guide?: string }> }) {
+export default function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ new?: string; guide?: string; title?: string; genre?: string; idea?: string }>;
+}) {
   // 页面内 Suspense：保留加载骨架，同时避免路由级 loading.tsx 提前 flush 壳层
   return (
     <Suspense fallback={<AppLoadingSkeleton />}>
@@ -37,7 +41,11 @@ export default function DashboardPage({ searchParams }: { searchParams: Promise<
   );
 }
 
-async function DashboardContent({ searchParams }: { searchParams: Promise<{ new?: string; guide?: string }> }) {
+async function DashboardContent({
+  searchParams,
+}: {
+  searchParams: Promise<{ new?: string; guide?: string; title?: string; genre?: string; idea?: string }>;
+}) {
   const user = await getCurrentUser();
   if (!user) return null;
   const params = await searchParams;
@@ -209,7 +217,12 @@ async function DashboardContent({ searchParams }: { searchParams: Promise<{ new?
               <BookOpen size={13} /> 新手引导
             </Link>
             <CheckInButton checkedIn={checkedIn} />
-            <NewWorkWizard trigger="button" autoOpen={params.new === '1'} models={modelOptions} />
+            <NewWorkWizard
+              trigger="button"
+              autoOpen={params.new === '1'}
+              prefill={{ title: params.title, genre: params.genre, synopsis: params.idea }}
+              models={modelOptions}
+            />
           </>
         }
       />
@@ -349,7 +362,12 @@ async function DashboardContent({ searchParams }: { searchParams: Promise<{ new?
                 </Link>
               );
             })}
-            <NewWorkWizard trigger="card" autoOpen={params.new === '1'} models={modelOptions} />
+            <NewWorkWizard
+              trigger="card"
+              autoOpen={params.new === '1'}
+              prefill={{ title: params.title, genre: params.genre, synopsis: params.idea }}
+              models={modelOptions}
+            />
           </div>
 
           <div className="mt-6 mb-3 flex items-end justify-between">

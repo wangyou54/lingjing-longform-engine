@@ -5,7 +5,8 @@ import { getDb } from '@/lib/db';
 import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from '@/lib/billing';
 import { PLAN_INFO, RECHARGE_PACKAGES, planDiscount, wordsRemaining } from '@/lib/pricing';
 import { fmt, fmtPrice, timeAgo, localDate } from '@/lib/utils';
-import { PurchaseButton, SubscribeButton, BillingCheckIn } from '@/components/billing/BillingActions';
+import { PurchaseButton, PackPurchaseButton, SubscribeButton, BillingCheckIn } from '@/components/billing/BillingActions';
+import { creditPackSummary, listCreditPacks, listUserCreditPacks } from '@/lib/credit-packs';
 import { Badge, Card, PageHeader, SectionHeading } from '@/components/ui/primitives';
 import type { ModelConfig } from '@/lib/types';
 
@@ -44,6 +45,9 @@ export default async function BillingPage() {
   const today = localDate();
   const checkedIn = user.checkin_at?.slice(0, 10) === today;
   const planDaysLeft = user.plan !== 'free' ? daysLeft(user.plan_expires_at) : null;
+  const creditPacks = listCreditPacks();
+  const myPacks = listUserCreditPacks(user.id, 6);
+  const packSummary = creditPackSummary(user.id);
   const lastDowngrade = db
     .prepare(
       `SELECT detail, created_at FROM audits
@@ -219,6 +223,80 @@ export default async function BillingPage() {
           </div>
         ))}
       </div>
+
+      <SectionHeading
+        title="计量包"
+        desc="带有效期的大额额度包：购买后并入额度池，优先于充值积分消耗。适合长篇连载与工作室批量写作。"
+        action={
+          <Badge tone={packSummary.expiringSoon ? 'amber' : 'default'}>
+            {packSummary.active ? `${packSummary.active} 个在有效期` : '尚未购买'}
+          </Badge>
+        }
+      />
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {creditPacks.map((pack) => {
+          const total = pack.points + pack.bonus;
+          const perK = (pack.price / (total / 1000)).toFixed(2);
+          return (
+            <div key={pack.key} className="card p-5">
+              <div className="flex items-start justify-between">
+                <p className="text-[13px] font-medium text-ink-800">{pack.name}</p>
+                <span className="rounded-full bg-jade-50 px-2 py-0.5 text-[9px] text-jade-700">{pack.validity_days} 天</span>
+              </div>
+              <p className="num mt-3 text-[24px] font-light tracking-tight text-ink-900">
+                {fmt(total)}
+                <span className="ml-1 text-[10px] font-normal text-ink-400">额度</span>
+              </p>
+              <p className="mt-1 text-[10.5px] text-ink-400">
+                {pack.description} · 约 ¥{perK}/千点
+              </p>
+              <p className="mt-0.5 text-[10px] text-ink-400">
+                {pack.bonus ? `含赠送 ${fmt(pack.bonus)}` : '标准到账'} · 到期不结转
+              </p>
+              <div className="mt-4">
+                <PackPurchaseButton packKey={pack.key} name={pack.name} points={total} price={pack.price} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {myPacks.length > 0 && (
+        <div className="mb-8 rounded-2xl bg-white/55 p-4 hairline">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] font-medium text-ink-700">我的计量包</p>
+            <p className="text-[10px] text-ink-400">
+              {packSummary.totalPoints ? `${fmt(packSummary.totalPoints)} 额度在有效期` : '额度已并入账户'}
+            </p>
+          </div>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {myPacks.map((pack) => {
+              const expired = pack.expires_at < today;
+              return (
+                <div
+                  key={pack.id}
+                  className={`flex items-center justify-between rounded-xl px-3 py-2 text-[11px] ${
+                    expired ? 'bg-ink-900/[0.03] text-ink-400' : 'bg-white/70 text-ink-600'
+                  }`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate">{pack.name}</span>
+                    <span className="text-[9.5px] text-ink-400">
+                      {expired ? '已过期' : `有效期至 ${pack.expires_at}`}
+                    </span>
+                  </span>
+                  <span className="num ml-2 shrink-0">+{fmt(pack.points)}</span>
+                </div>
+              );
+            })}
+          </div>
+          {packSummary.expiringSoon > 0 && (
+            <p className="mt-2 text-[10px] text-[#8a6417]">
+              有 {packSummary.expiringSoon} 个计量包将在 14 天内到期，到期后额度不再可用。
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="mb-8 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
         <Card>

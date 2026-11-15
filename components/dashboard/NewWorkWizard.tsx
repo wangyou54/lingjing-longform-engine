@@ -21,11 +21,16 @@ export function NewWorkWizard({
   autoOpen = false,
   trigger,
   models = [],
+  prefill,
 }: {
   autoOpen?: boolean;
   trigger?: 'button' | 'card';
   models?: { id: number; label: string; whitelist_only: number; is_default: number }[];
+  /** 从「AI 解读」的选题跳转进来时预填书名/题材/梗概 */
+  prefill?: { title?: string; genre?: string; synopsis?: string };
 }) {
+  const prefillGenre = prefill?.genre?.trim() || '';
+  const genreOptions = prefillGenre && !GENRES.includes(prefillGenre) ? [prefillGenre, ...GENRES] : GENRES;
   const [open, setOpen] = useState(autoOpen);
   const [step, setStep] = useState(1);
   const [busy, setBusy] = useState<string | null>(null);
@@ -39,9 +44,9 @@ export function NewWorkWizard({
   const router = useRouter();
 
   const [form, setForm] = useState({
-    title: '',
-    genre: '古风悬疑',
-    synopsis: '',
+    title: prefill?.title?.slice(0, 40) || '',
+    genre: prefillGenre || '古风悬疑',
+    synopsis: prefill?.synopsis?.slice(0, 2000) || '',
     reader_profile: '',
     platform: '起点中文网',
     total_words: 600000,
@@ -264,7 +269,7 @@ export function NewWorkWizard({
                 <Select
                   value={form.genre}
                   onChange={(v) => update({ genre: v })}
-                  options={GENRES.map((v) => ({ value: v, label: v }))}
+                  options={genreOptions.map((v) => ({ value: v, label: v }))}
                 />
               </div>
             </div>

@@ -25,6 +25,7 @@ const TABS = [
   { key: 'memory', label: '外置记忆库' },
   { key: 'graph', label: '图谱' },
   { key: 'outline', label: '大纲规划' },
+  { key: 'storyline', label: '故事线' },
   { key: 'longform', label: '长线' },
   { key: 'write', label: '写作台' },
   { key: 'quality', label: '质量防线' },

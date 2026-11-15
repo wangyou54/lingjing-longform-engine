@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck, Palette } from 'lucide-react';
+import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck, Palette, ListOrdered } from 'lucide-react';
 import { LogoMark } from '@/components/Logo';
 import { PillNav } from '@/components/ui/PillNav';
 import { cn } from '@/lib/utils';
@@ -14,6 +14,7 @@ const NAV = [
   { href: '/admin/models', label: '模型与网关', icon: Cpu },
   { href: '/admin/pricing', label: '任务价目表', icon: ReceiptText },
   { href: '/admin/templates', label: '提示词模板', icon: FileCode2 },
+  { href: '/admin/rank-rules', label: '榜单规则', icon: ListOrdered },
   { href: '/admin/skills', label: '技能审核', icon: PackageCheck },
   { href: '/admin/styles', label: '文风审核', icon: Palette },
   { href: '/admin/audits', label: '审计日志', icon: FileClock },

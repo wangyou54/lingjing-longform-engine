@@ -6,6 +6,7 @@ import { getTaskPrice, pickModel, MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } fro
 import { estimateCost } from '@/lib/pricing';
 import { parseJSON } from '@/lib/utils';
 import { listSkills } from '@/lib/skills';
+import { listChapterRuns } from '@/lib/run-trace';
 import ChapterEditor from '@/components/editor/ChapterEditor';
 import type { Chapter, Volume, Work } from '@/lib/types';
 
@@ -58,7 +59,11 @@ export default async function ChapterEditorPage({
   const prev = chapters.find((c) => c.idx === chapter.idx - 1);
   const next = chapters.find((c) => c.idx === chapter.idx + 1);
   const characters = bundle.characters.map((c) => ({ name: c.name, profile: c.profile, tier: c.tier, current_state: c.current_state }));
-  const readOnly = workRoleFor(work.id, user) === 'viewer';
+  const workRole = workRoleFor(work.id, user);
+  const readOnly = workRole === 'viewer';
+  const canEdit = workRole === 'owner' || workRole === 'editor';
+  const canReview = workRole === 'owner' || workRole === 'reviewer';
+  const canFinalize = workRole === 'owner';
   // 生成时可选技能：默认勾选作品已挂载的，可临时增减
   const skillsPool = listSkills().map((s) => ({ key: s.key, name: s.name, description: s.description }));
   const mountedSkills = (
@@ -83,6 +88,7 @@ export default async function ChapterEditorPage({
               core_event: summary.core_event,
               confirmed: summary.confirmed,
               character_changes: parseJSON(summary.character_changes, []),
+              entity_changes: parseJSON(summary.entity_changes, []),
               reveals: parseJSON(summary.reveals, []),
               foreshadowing_in: parseJSON(summary.foreshadowing_in, []),
               foreshadowing_out: parseJSON(summary.foreshadowing_out, []),
@@ -91,6 +97,7 @@ export default async function ChapterEditorPage({
       }
       versions={versions}
       comments={comments}
+      runs={listChapterRuns(chapter.id, 6)}
       models={models}
       skillsPool={skillsPool}
       mountedSkills={mountedSkills}
@@ -100,6 +107,9 @@ export default async function ChapterEditorPage({
       user={{ name: user.name, role: user.role, plan: user.plan, points: user.points, quota: user.quota_points }}
       characters={characters}
       readOnly={readOnly}
+      canEdit={canEdit}
+      canReview={canReview}
+      canFinalize={canFinalize}
       canDelete={work.user_id === user.id || user.role === 'admin'}
     />
   );

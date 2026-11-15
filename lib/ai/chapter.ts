@@ -1,6 +1,7 @@
 import { getDb } from '../db';
 import { assertWorkOwner, workRoleFor } from '../auth';
 import { buildMemoryBundle, buildChapterPrompt, formatCharacters, formatForeshadowings, memoryStats } from '../memory';
+import { addRunStep, finishRun, startRun } from '../run-trace';
 import { generate, generateStream, type GenerateResult } from './gateway';
 import type { Chapter, User, Work } from '../types';
 import { countWords, extractJSON, parseJSON } from '../utils';
@@ -12,19 +13,47 @@ export async function generateChapterContent(user: User, chapterId: number, mode
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
+  const started = Date.now();
+  const runId = startRun({ workId: chapter.work_id, chapterId, taskKey: 'write_chapter', module: '写作台' });
   const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
   const { prompt, blocks, skillReport } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
-  const result: GenerateResult = await generate({
-    taskKey: 'write_chapter',
-    prompt,
-    user,
-    module: '写作台',
-    workId: chapter.work_id,
-    chapterId,
-    modelId,
-    expectedOutputTokens: bundle.work.chapter_words,
-    maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
+  addRunStep(runId, {
+    name: '装配上下文',
+    outputSummary: `${stats.characters} 个人物 / ${stats.rules} 条规则 / ${stats.summaries} 条摘要 / ${stats.foreshadowings} 条伏笔`,
+    operation: 'buildMemoryBundle',
+  });
+  addRunStep(runId, {
+    name: '组装提示词',
+    outputSummary: `${prompt.length} 字 · ${Object.keys(blocks).length} 个上下文块`,
+    operation: 'buildChapterPrompt',
+  });
+  let result: GenerateResult;
+  try {
+    result = await generate({
+      taskKey: 'write_chapter',
+      prompt,
+      user,
+      module: '写作台',
+      workId: chapter.work_id,
+      chapterId,
+      modelId,
+      expectedOutputTokens: bundle.work.chapter_words,
+      maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
+    });
+  } catch (e) {
+    finishRun(runId, {
+      status: 'failed',
+      latencyMs: Date.now() - started,
+      errorMessage: e instanceof Error ? e.message : '生成失败',
+    });
+    throw e;
+  }
+  addRunStep(runId, {
+    name: '模型生成',
+    outputSummary: `${result.modelLabel} · ${result.outputTokens} tokens`,
+    operation: 'chat.completions',
+    latencyMs: Date.now() - started,
   });
   const content = result.content.trim();
   const words = countWords(content);
@@ -51,6 +80,19 @@ export async function generateChapterContent(user: User, chapterId: number, mode
     const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
     for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
   }
+  addRunStep(runId, {
+    name: '写入草稿',
+    outputSummary: `${words} 字 · 已留版本快照`,
+    operation: 'chapters.update',
+  });
+  finishRun(runId, {
+    status: 'success',
+    model: result.modelLabel,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    points: result.cost,
+    latencyMs: Date.now() - started,
+  });
   return { ...result, chapter, prompt, blocks, stats, skillReport };
 }
 
@@ -105,27 +147,55 @@ export async function generateChapterStream(
   const chapter = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Chapter | undefined;
   if (!chapter) throw new Error('章节不存在');
   assertWorkOwner(chapter.work_id, user);
+  const started = Date.now();
+  const runId = startRun({ workId: chapter.work_id, chapterId, taskKey: 'write_chapter', module: '写作台 · 流式' });
   const bundle = buildMemoryBundle(chapter.work_id, chapterId, skillKeys);
   const { prompt, blocks, skillReport } = buildChapterPrompt(bundle);
   const stats = memoryStats(bundle);
+  addRunStep(runId, {
+    name: '装配上下文',
+    outputSummary: `${stats.characters} 个人物 / ${stats.rules} 条规则 / ${stats.summaries} 条摘要 / ${stats.foreshadowings} 条伏笔`,
+    operation: 'buildMemoryBundle',
+  });
+  addRunStep(runId, {
+    name: '组装提示词',
+    outputSummary: `${prompt.length} 字 · ${Object.keys(blocks).length} 个上下文块`,
+    operation: 'buildChapterPrompt',
+  });
 
-  const result = await generateStream(
-    {
-      taskKey: 'write_chapter',
-      prompt,
-      user,
-      module: '写作台',
-      workId: chapter.work_id,
-      chapterId,
-      modelId: modelId ?? null,
-      expectedOutputTokens: bundle.work.chapter_words,
-      maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
-      note: '流式生成整章',
-      signal,
-    },
-    onDelta,
-    onModel
-  );
+  let result: GenerateResult;
+  try {
+    result = await generateStream(
+      {
+        taskKey: 'write_chapter',
+        prompt,
+        user,
+        module: '写作台',
+        workId: chapter.work_id,
+        chapterId,
+        modelId: modelId ?? null,
+        expectedOutputTokens: bundle.work.chapter_words,
+        maxTokens: Math.min(8192, Math.max(2000, bundle.work.chapter_words * 2)),
+        note: '流式生成整章',
+        signal,
+      },
+      onDelta,
+      onModel
+    );
+  } catch (e) {
+    finishRun(runId, {
+      status: signal?.aborted ? 'cancelled' : 'failed',
+      latencyMs: Date.now() - started,
+      errorMessage: e instanceof Error ? e.message : signal?.aborted ? '用户停止生成' : '生成失败',
+    });
+    throw e;
+  }
+  addRunStep(runId, {
+    name: '模型生成',
+    outputSummary: `${result.modelLabel} · ${result.outputTokens} tokens`,
+    operation: 'chat.completions · stream',
+    latencyMs: Date.now() - started,
+  });
 
   const content = result.content.trim();
   const words = countWords(content);
@@ -150,6 +220,19 @@ export async function generateChapterStream(
     const insertSkill = db.prepare(`INSERT INTO skill_usage (work_id, chapter_id, skill_key) VALUES (?, ?, ?)`);
     for (const key of bundle.skills) insertSkill.run(chapter.work_id, chapterId, key);
   }
+  addRunStep(runId, {
+    name: '写入草稿',
+    outputSummary: `${words} 字 · 已留版本快照`,
+    operation: 'chapters.update',
+  });
+  finishRun(runId, {
+    status: 'success',
+    model: result.modelLabel,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    points: result.cost,
+    latencyMs: Date.now() - started,
+  });
   return { ...result, chapter, stats, words, skillReport };
 }
 
@@ -321,12 +404,14 @@ export async function summarizeChapter(user: User, chapterId: number, modelId?: 
   const parsed = extractJSON<{
     core_event: string;
     character_changes: { name: string; state: string }[];
+    entity_changes: { type?: string; name: string; state?: string; note?: string }[];
     reveals: string[];
     foreshadowing_in: string[];
     foreshadowing_out: string[];
   }>(result.content, {
     core_event: chapter.task_card || chapter.title,
     character_changes: [],
+    entity_changes: [],
     reveals: [],
     foreshadowing_in: [],
     foreshadowing_out: [],
@@ -335,6 +420,7 @@ export async function summarizeChapter(user: User, chapterId: number, modelId?: 
   const values = {
     core_event: parsed.core_event || '',
     character_changes: JSON.stringify(parsed.character_changes || []),
+    entity_changes: JSON.stringify(parsed.entity_changes || []),
     reveals: JSON.stringify(parsed.reveals || []),
     foreshadowing_in: JSON.stringify(parsed.foreshadowing_in || []),
     foreshadowing_out: JSON.stringify(parsed.foreshadowing_out || []),
@@ -342,21 +428,30 @@ export async function summarizeChapter(user: User, chapterId: number, modelId?: 
   let summaryId: number;
   if (existing) {
     db.prepare(
-      `UPDATE summaries SET core_event = ?, character_changes = ?, reveals = ?, foreshadowing_in = ?, foreshadowing_out = ?, confirmed = 0 WHERE id = ?`
-    ).run(values.core_event, values.character_changes, values.reveals, values.foreshadowing_in, values.foreshadowing_out, existing.id);
+      `UPDATE summaries SET core_event = ?, character_changes = ?, entity_changes = ?, reveals = ?, foreshadowing_in = ?, foreshadowing_out = ?, confirmed = 0 WHERE id = ?`
+    ).run(
+      values.core_event,
+      values.character_changes,
+      values.entity_changes,
+      values.reveals,
+      values.foreshadowing_in,
+      values.foreshadowing_out,
+      existing.id
+    );
     summaryId = existing.id;
   } else {
     summaryId = Number(
       db
         .prepare(
-          `INSERT INTO summaries (work_id, chapter_id, core_event, character_changes, reveals, foreshadowing_in, foreshadowing_out, confirmed)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0)`
+          `INSERT INTO summaries (work_id, chapter_id, core_event, character_changes, entity_changes, reveals, foreshadowing_in, foreshadowing_out, confirmed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`
         )
         .run(
           chapter.work_id,
           chapterId,
           values.core_event,
           values.character_changes,
+          values.entity_changes,
           values.reveals,
           values.foreshadowing_in,
           values.foreshadowing_out

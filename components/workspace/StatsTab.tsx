@@ -1,17 +1,134 @@
 import Link from 'next/link';
 import { BarChart3, CalendarDays, ChevronRight, FileText, Flame, History, Info, Target, TrendingUp } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
-import { Badge, Card, SectionHeading } from '@/components/ui/primitives';
+import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitives';
 import { cn, countWords, fmt } from '@/lib/utils';
+import { STAGE_KEYS } from '@/lib/progress';
+import { STAGE_META, stageOf } from '@/lib/chapter-stage';
+
+const STAGE_DOT: Record<string, string> = {
+  empty: 'bg-ink-900/10',
+  outline: 'bg-ink-300',
+  draft: 'bg-jade-300',
+  generated: 'bg-[#d9b56a]',
+  review: 'bg-ink-600',
+  rework: 'bg-seal-400',
+  final: 'bg-jade-500',
+};
 
 export default function StatsTab({ data }: { data: WorkspaceData }) {
-  const { work, chapters, writingStats: stats } = data;
+  const { work, chapters, writingStats: stats, progress } = data;
   const max = Math.max(1, ...stats.days.map((d) => d.words));
   const latestChapters = chapters.slice().sort((a, b) => b.idx - a.idx);
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
       <div className="space-y-4">
+        <Card>
+          <SectionHeading
+            title="多层进度"
+            desc="章节阶段、卷推进、故事线、伏笔与记忆的完成度。全部即时计算，不额外消耗积分。"
+            action={<Badge tone={progress.total.percent >= 100 ? 'green' : 'default'}>{progress.total.percent}% 字数</Badge>}
+          />
+
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            {[
+              ['全书字数', fmt(progress.total.words), `/ ${fmt(progress.total.targetWords)}`],
+              ['章节完成', `${progress.total.final} / ${progress.total.chapters}`, '章已定稿'],
+              ['故事线节点', `${progress.storyline.done} / ${progress.storyline.nodes}`, `${progress.storyline.unreturned} 条未回收`],
+              ['待确认记忆', `${Math.max(0, progress.memory.summaries - progress.memory.confirmed)}`, `${progress.memory.confirmed} 条已确认`],
+            ].map(([label, value, hint]) => (
+              <div key={label} className="rounded-xl bg-white/55 px-3 py-2.5 hairline">
+                <p className="text-[9.5px] text-ink-400">{label}</p>
+                <p className="num mt-1 text-[17px] font-light text-ink-900">{value}</p>
+                <p className="mt-0.5 text-[9px] text-ink-400">{hint}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-3">
+            <div className="flex items-center justify-between text-[10px] text-ink-400">
+              <span>全书字数进度</span>
+              <span className="num">
+                {fmt(progress.total.words)} / {fmt(progress.total.targetWords)}
+              </span>
+            </div>
+            <Progress value={progress.total.words} max={Math.max(1, progress.total.targetWords)} className="mt-1.5" />
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {STAGE_KEYS.map((k) => (
+              <span
+                key={k}
+                className="inline-flex items-center gap-1 rounded-full bg-ink-900/[0.04] px-2 py-0.5 text-[9.5px] text-ink-500"
+              >
+                <span className={cn('h-1.5 w-1.5 rounded-full', STAGE_DOT[k])} />
+                {STAGE_META[k].label} {progress.stageCounts[k] || 0}
+              </span>
+            ))}
+          </div>
+
+          {progress.volumes.length > 0 && (
+            <div className="mt-4 space-y-1.5">
+              {progress.volumes.slice(0, 8).map((v) => (
+                <div key={v.id} className="flex items-center gap-2">
+                  <span className="w-20 shrink-0 truncate text-[10.5px] text-ink-500">{v.title}</span>
+                  <Progress value={v.words} max={Math.max(1, v.targetWords)} className="flex-1" />
+                  <span className="num w-24 shrink-0 text-right text-[9.5px] text-ink-400">
+                    {v.final}/{v.chapters} 章 · {v.percent}%
+                  </span>
+                </div>
+              ))}
+              {progress.volumes.length > 8 && (
+                <p className="text-[9.5px] text-ink-400">另有 {progress.volumes.length - 8} 卷，见「长线」页。</p>
+              )}
+            </div>
+          )}
+
+          {progress.chapters.length > 0 && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] text-ink-400">章节状态矩阵</p>
+                <p className="text-[9px] text-ink-300">每格一章，悬停看标题与字数</p>
+              </div>
+              <div className="mt-1.5 max-h-[110px] space-y-1 overflow-y-auto rounded-lg bg-white/45 p-1.5 hairline">
+                {progress.volumes.map((v) => (
+                  <div key={v.id} className="flex flex-wrap gap-1">
+                    {progress.chapters
+                      .filter((c) => c.volumeId === v.id)
+                      .map((c) => (
+                        <span
+                          key={c.id}
+                          title={`第 ${c.idx} 章 ${c.title} · ${STAGE_META[stageOf(c.status)].label} · ${fmt(c.words)} 字`}
+                          className={cn('h-3 w-3 rounded-[3px]', STAGE_DOT[c.status] || 'bg-ink-900/10')}
+                        />
+                      ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {[
+              [
+                '伏笔',
+                `${progress.foreshadow.pending} 待回收`,
+                progress.foreshadow.overdue ? `${progress.foreshadow.overdue} 条逾期` : '无逾期',
+              ],
+              ['记忆沉淀', `${progress.memory.arcs} 段`, `台账 ${progress.memory.canon} 条`],
+              ['后台任务', `${progress.tasks.batchRunning} 批量`, `${progress.tasks.planRunning} 规划`],
+              ['阶段覆盖', `${Object.values(progress.stageCounts).filter(Boolean).length}`, '章节状态种类'],
+            ].map(([label, value, hint]) => (
+              <div key={label} className="rounded-xl bg-white/55 px-3 py-2 hairline">
+                <p className="text-[9px] text-ink-400">{label}</p>
+                <p className="mt-0.5 text-[11px] font-medium text-ink-700">{value}</p>
+                <p className="text-[9px] text-ink-400">{hint}</p>
+              </div>
+            ))}
+          </div>
+        </Card>
+
         <Card>
           <SectionHeading
             title="近 14 日写作量"
