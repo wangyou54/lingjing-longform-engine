@@ -26,6 +26,7 @@ import { Badge, Card, SectionHeading, Progress } from '@/components/ui/primitive
 import CoverManager from '@/components/workspace/CoverManager';
 import { Select } from '@/components/ui/Select';
 import { useToast } from '@/components/ui/Toast';
+import { PublishPackPanel } from './PublishPackPanel';
 import { cn, countWords, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
 type ExportFormat = 'txt' | 'md' | 'docx' | 'split' | 'epub' | 'pdf' | 'comments';
@@ -214,6 +215,9 @@ export default function PublishTab({ data }: { data: WorkspaceData }) {
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
       <div className="space-y-4">
+        {/* 一键出版包（方案 6.42.8）：完稿检查 + 版本冻结 + 宣传素材，不替用户对外发布 */}
+        <PublishPackPanel workId={work.id} canEdit={data.workRole === 'owner' || data.workRole === 'editor'} />
+
         <Card>
           <SectionHeading
             title="发布前检查单"

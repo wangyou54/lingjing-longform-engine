@@ -10,9 +10,10 @@
 import fs from 'fs';
 import path from 'path';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
+import { dataDir } from './data-paths';
 
 const PREFIX = 'enc:v1:';
-const SECRET_FILE = process.env.LJ_SECRET_FILE?.trim() || path.join(process.cwd(), 'data', '.key-secret');
+const SECRET_FILE = process.env.LJ_SECRET_FILE?.trim() || path.join(dataDir(), '.key-secret');
 
 export function isEncryptedSecret(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith(PREFIX);

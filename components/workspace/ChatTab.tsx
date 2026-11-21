@@ -26,9 +26,11 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Undo2,
   Users,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
+import { emitSpatialPulse } from '@/lib/spatial-events';
 import type { ChatMessage } from '@/lib/types';
 import {
   acceptChatAction,
@@ -44,6 +46,7 @@ import {
   updateSetupProposalAction,
 } from '@/lib/actions/chat';
 import { getChapterContentAction, saveChapterContentAction } from '@/lib/actions/write';
+import { rollbackWriteIntentAction } from '@/lib/actions/write-intent';
 import { startPlanChatAction } from '@/lib/actions/plan';
 import PlanProgress from '@/components/workspace/PlanProgress';
 import type { AssistMode } from '@/lib/ai/cowrite';
@@ -75,6 +78,15 @@ const ACTION_LABEL: Record<string, string> = {
   chapter_generate: '生成章节初稿',
 };
 const SUPPORTED_ACTIONS = Object.keys(ACTION_LABEL);
+
+/** WriteIntent 类型 → 面向用户的中文说明（撤销列表用） */
+const INTENT_KIND_LABEL: Record<string, string> = {
+  rule_add: '新增规则',
+  character_update: '人物档案',
+  chapter_task: '任务卡',
+  chapter_body: '正文草稿',
+  outline_node: '大纲节点',
+};
 
 /** 结果卡底部操作行统一：主操作靠左，复制/关闭这类次要操作统一收到右侧 */
 const CARD_FOOTER = 'mt-2.5 flex flex-wrap items-center gap-1.5';
@@ -189,7 +201,7 @@ function chapterName(title: string) {
 }
 
 export default function ChatTab({ data }: { data: WorkspaceData }) {
-  const { work, chapters, chat, chatSummary, drafts } = data;
+  const { work, chapters, chat, chatSummary, drafts, writeIntents } = data;
   const textModels = data.models.filter((m) => m.kind === 'text' && m.enabled);
   const editable = chapters.filter((c) => c.status !== 'final');
   const [chapterId, setChapterId] = useState<number>(editable[0]?.id ?? chapters[0]?.id ?? 0);
@@ -218,6 +230,8 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
   /** 画布放大：把右侧「正文与落点」单独放大铺满，便于长段选中与原地改稿 */
   const [canvasExpanded, setCanvasExpanded] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
+  /** 最近写入默认收起：只在采纳错了想立刻撤回时展开 */
+  const [showIntents, setShowIntents] = useState(false);
   /** 上下文摘要默认收起：只占一行，需要时展开看模型记住了什么 */
   const [showSummary, setShowSummary] = useState(false);
   const [pending, start] = useTransition();
@@ -482,6 +496,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
     const ac = new AbortController();
     abortRef.current = ac;
     (async () => {
+      emitSpatialPulse('ai');
       try {
         const res = await fetch('/api/chat/stream', {
           method: 'POST',
@@ -519,6 +534,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
               setStreamText(visualIntent ? acc : extractReply(acc));
             }
             if (piece.type === 'result') {
+              emitSpatialPulse('ok');
               toast(piece.meta?.cost ? `已完成 · ${piece.meta.cost} 积分` : '已完成', 'success');
               router.refresh();
             }
@@ -528,6 +544,7 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
       } catch (e) {
         if ((e as Error).name !== 'AbortError') {
           const reason = (e as Error).message || '指令解析失败';
+          emitSpatialPulse('warn');
           toast(reason, 'error');
           setInput(message);
           setFailed({ text: message, reason });
@@ -1446,6 +1463,90 @@ export default function ChatTab({ data }: { data: WorkspaceData }) {
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+
+          {/* 最近写入：每次 AI 落盘都留一条记录，采纳错了可以按条撤回，不用整章回滚 */}
+          <div className="border-t border-ink-900/[0.06]">
+            <button
+              onClick={() => setShowIntents((v) => !v)}
+              className={cn('flex w-full items-center justify-between py-2.5 text-left', canvasExpanded ? 'px-1' : 'px-4')}
+            >
+              <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-ink-700">
+                <Undo2 size={11} className="text-ink-400" />
+                最近写入
+                <span className="font-normal text-ink-400">
+                  · {writeIntents.filter((i) => i.status === 'applied').length} 条可撤销
+                </span>
+              </span>
+              <ChevronDown size={12} className={cn('text-ink-400 transition', showIntents && 'rotate-180')} />
+            </button>
+            {showIntents && (
+              <div
+                className={cn(
+                  'max-h-[220px] space-y-2 overflow-y-auto border-t border-ink-900/[0.06] py-2.5',
+                  canvasExpanded ? 'px-1' : 'px-3'
+                )}
+              >
+                {writeIntents.length === 0 && (
+                  <p className="py-3 text-center text-[10px] text-ink-400">还没有 AI 写入记录。</p>
+                )}
+                {writeIntents.map((it) => {
+                  const rolled = it.status === 'rolled_back';
+                  const chapterIdx = it.target_type === 'chapter'
+                    ? chapters.find((c) => c.id === it.target_id)?.idx
+                    : undefined;
+                  return (
+                    <div
+                      key={it.id}
+                      className={cn(
+                        'rounded-lg border p-2.5 transition',
+                        rolled ? 'border-ink-900/[0.05] bg-ink-900/[0.02]' : 'border-ink-900/[0.07] bg-white/60'
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Badge tone="default" className="!px-1.5 !py-0 !text-[9px]">
+                            {INTENT_KIND_LABEL[it.kind] || it.kind}
+                          </Badge>
+                          <span className="truncate text-[9.5px] text-ink-500">
+                            {chapterIdx ? `第 ${chapterIdx} 章` : it.target_label || '—'} · {timeAgo(it.created_at)}
+                          </span>
+                        </span>
+                        {rolled ? (
+                          <span className="shrink-0 text-[9px] text-ink-400">已撤销</span>
+                        ) : data.workRole === 'owner' ? (
+                          <ConfirmButton
+                            onConfirm={() =>
+                              start(async () => {
+                                const res = await rollbackWriteIntentAction(work.id, it.id);
+                                if (res.ok) {
+                                  toast('已撤销这次写入', 'success');
+                                  router.refresh();
+                                } else toast(res.error || '撤销失败', 'error');
+                              })
+                            }
+                            confirmText="撤销？"
+                            title="撤销这次 AI 写入？"
+                            desc={
+                              it.kind === 'rule_add'
+                                ? '会删除这次新增的规则，其他内容不受影响。'
+                                : it.kind === 'chapter_body'
+                                  ? '会恢复写入前的正文草稿，并先存一份「撤销前」版本。定稿章不可撤销。'
+                                  : '会把该处内容恢复到写入前的版本，其他内容不受影响。'
+                            }
+                            className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] text-ink-400 transition hover:bg-ink-900/[0.05] hover:text-seal-500"
+                          >
+                            撤销
+                          </ConfirmButton>
+                        ) : (
+                          <span className="shrink-0 text-[9px] text-ink-400">仅作者可撤销</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -1,3 +1,4 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { generateChapterSegments, generateChapterStream } from '@/lib/ai/chapter';
@@ -19,9 +20,10 @@ export async function POST(req: NextRequest) {
   }
   let body: any = {};
   try {
-    body = await req.json();
-  } catch {
-    return Response.json({ ok: false, error: '请求格式错误' }, { status: 400 });
+    body = await readJsonLimited(req, 1_000_000);
+  } catch (e) {
+    const tooLarge = e instanceof BodyTooLargeError;
+    return Response.json({ ok: false, error: tooLarge ? '请求体过大' : '请求格式错误' }, { status: tooLarge ? 413 : 400 });
   }
   const chapterId = Number(body.chapterId);
   const modelId = body.modelId ? Number(body.modelId) : null;

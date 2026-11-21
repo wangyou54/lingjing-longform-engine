@@ -387,7 +387,6 @@ export async function summarizeChapter(user: User, chapterId: number, modelId?: 
   assertWorkOwner(chapter.work_id, user);
   const content = chapter.final || chapter.draft;
   if (!content) throw new Error('本章还没有正文，无法生成摘要');
-  const bundle = buildMemoryBundle(chapter.work_id, chapterId);
   const prompt = summaryPrompt(chapter, content);
   const result = await generate({
     taskKey: 'summarize_chapter',
@@ -505,7 +504,6 @@ export async function runConsistency(
 ) {
   const db = getDb();
   assertWorkOwner(workId, user);
-  const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work;
   const volume = volumeId
     ? (db.prepare(`SELECT * FROM volumes WHERE id = ? AND work_id = ?`).get(volumeId, workId) as any)
     : null;
@@ -517,7 +515,6 @@ export async function runConsistency(
     )
     .all(...(volumeId ? [workId, volumeId] : [workId])) as Chapter[];
   if (!chapters.length) throw new Error('本卷还没有正文可供审查');
-  const bundle = buildMemoryBundle(workId, chapters[0].id);
   const prompt = consistencyPrompt(workId, volumeId ?? 0, volume?.title ?? '全书', chapters);
   const result = await generate({
     taskKey: 'consistency_check',

@@ -23,6 +23,35 @@
   --dur-base: 200ms;
   --dur-slow: 250ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* ── V5 刻度（只增不改，旧变量继续生效） ─────────────── */
+  --dur-1: 90ms;
+  --dur-2: 150ms;
+  --dur-3: 220ms;
+  --dur-4: 340ms;
+  --dur-5: 600ms;
+  --dur-epic: 1800ms;
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-warp: cubic-bezier(0.7, 0, 0.2, 1);
+  --stagger: 24ms;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
+  --r-xl: 28px;
+
+  /* 深空域 */
+  --void-0: #05060b;
+  --void-1: #0a0c14;
+  --void-2: #11141f;
+  --nebula: #7c9cff;
+  --ember: #f0a35e;
+  --star: #dfe7ff;
+  /* 语义 */
+  --accent-warm: #c9a14a;
+  --accent-ai: #7c9cff;
+  --ok: #6fbfa0;
+  --warn: #e2c07f;
+  --bad: #c9563a;
 }
 
 html {
@@ -126,30 +155,189 @@ body {
     @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium;
   }
 
+  /* ── 按钮系统 V5 ─────────────────────────────────────
+     材质 = 底色渐变 + 顶部内高光 + 外阴影；
+     反馈 = 按下压缩内高光（90ms），hover 只加深阴影、不做位移（不抢点击）；
+     尺寸 = xs 24 / sm 30 / md 36 / lg 44，图标 12 / 14 / 16 / 18。 */
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-[13.5px] font-medium transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply relative inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-[13.5px] font-medium;
+    min-height: 36px;
+    isolation: isolate;
+    transition:
+      background-color var(--dur-2) var(--ease-out),
+      color var(--dur-2) var(--ease-out),
+      box-shadow var(--dur-2) var(--ease-out),
+      border-color var(--dur-2) var(--ease-out),
+      opacity var(--dur-2) var(--ease-out),
+      transform var(--dur-1) var(--ease-out);
+  }
+  .btn:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  /* 尺寸档 */
+  .btn-xs {
+    @apply gap-1.5 px-2.5 py-1 text-[11.5px];
+    min-height: 24px;
+  }
+  .btn-sm {
+    @apply gap-1.5 px-3 py-1.5 text-[12.5px];
+    min-height: 30px;
+  }
+  .btn-lg {
+    @apply gap-2.5 px-5 py-2.5 text-[14.5px];
+    min-height: 44px;
+  }
+  /* 方形图标按钮：宽度锁定，视觉尺寸小但点击区补足到 40px */
+  .btn-icon {
+    @apply px-0;
+    width: 36px;
+    min-height: 36px;
+  }
+  .btn-icon.btn-xs {
+    width: 24px;
+  }
+  .btn-icon.btn-sm {
+    width: 30px;
+  }
+  .btn-icon.btn-lg {
+    width: 44px;
+  }
+  .btn-icon::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
   }
 
   .btn-primary {
-    @apply btn bg-ink-900 text-white hover:bg-ink-800 active:scale-[0.98];
-    box-shadow: 0 10px 24px -12px rgba(17, 17, 24, 0.5);
+    @apply btn text-white;
+    background-image: linear-gradient(180deg, #23232e 0%, #17171c 58%, #121217 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 1px 2px rgba(17, 17, 24, 0.28),
+      0 12px 28px -14px rgba(17, 17, 24, 0.55);
+  }
+  .btn-primary:hover:not(:disabled) {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.24),
+      0 2px 4px rgba(17, 17, 24, 0.3),
+      0 18px 38px -16px rgba(17, 17, 24, 0.6);
+    filter: brightness(1.06);
+  }
+  .btn-primary:active:not(:disabled) {
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.55),
+      0 4px 12px -12px rgba(17, 17, 24, 0.4);
+    filter: none;
   }
 
   .btn-secondary {
-    @apply btn bg-white/70 text-ink-800 hairline hover:bg-white active:scale-[0.98];
+    @apply btn text-ink-800;
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(23, 23, 28, 0.1);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 1px 2px rgba(17, 17, 24, 0.04);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.94);
+    border-color: rgba(23, 23, 28, 0.16);
+    box-shadow:
+      inset 0 1px 0 #fff,
+      0 8px 22px -14px rgba(17, 17, 24, 0.3);
   }
 
   .btn-ghost {
-    @apply btn text-ink-600 hover:bg-ink-900/[0.05] hover:text-ink-900;
+    @apply btn text-ink-600;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: rgba(23, 23, 28, 0.05);
+    color: #17171c;
+  }
+
+  .btn-quiet {
+    @apply btn px-2 text-ink-500;
+  }
+  .btn-quiet:hover:not(:disabled) {
+    color: #17171c;
   }
 
   .btn-danger {
-    @apply btn bg-seal-50 text-seal-600 hover:bg-seal-100;
+    @apply btn bg-seal-50 text-seal-600;
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: #fbe6df;
   }
 
   .btn-danger-solid {
-    @apply btn bg-seal-500 text-white hover:bg-seal-600 active:scale-[0.98];
-    box-shadow: 0 10px 24px -12px rgba(201, 86, 58, 0.55);
+    @apply btn text-white;
+    background-image: linear-gradient(180deg, #d4634a 0%, #c9563a 60%, #b4492f 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 10px 24px -12px rgba(201, 86, 58, 0.6);
+  }
+  .btn-danger-solid:hover:not(:disabled) {
+    filter: brightness(1.05);
+  }
+
+  /* 金色：仪式感行动（签到、发布、成就），一屏最多一个 */
+  .btn-gold {
+    @apply btn text-[#2a2110];
+    background-image: linear-gradient(180deg, #e6c982 0%, #c9a14a 62%, #b98e3c 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.5),
+      0 1px 2px rgba(120, 90, 30, 0.2),
+      0 10px 26px -14px rgba(201, 161, 74, 0.7);
+  }
+  .btn-gold:hover:not(:disabled) {
+    filter: brightness(1.04);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.6),
+      0 14px 34px -14px rgba(201, 161, 74, 0.85);
+  }
+
+  /* AI 行动：静态渐变环，hover / loading 才转（reduced-motion 下不转） */
+  .btn-ai {
+    @apply btn text-white;
+    background: #14141c;
+    box-shadow: 0 10px 26px -16px rgba(124, 156, 255, 0.6);
+  }
+  .btn-ai::before {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: conic-gradient(from 0deg, #7c9cff, #b39ce0, #6fbfa0, #7c9cff);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: 0.7;
+    pointer-events: none;
+  }
+  .btn-ai:hover::before,
+  .btn-ai[aria-busy='true']::before {
+    opacity: 1;
+    animation: aiRing 3s linear infinite;
+  }
+
+  /* 键位提示 */
+  .kbd {
+    @apply inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium;
+    background: rgba(23, 23, 28, 0.06);
+    color: #565560;
+    box-shadow: inset 0 -1px 0 rgba(23, 23, 28, 0.08);
   }
 
   .field {
@@ -389,6 +577,46 @@ input[type='range'] {
   accent-color: #17171c;
 }
 
+/* 快速调价滑轨：粘性滑块 + 品牌绿描边 */
+.tune-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: #e6e4df;
+  outline: none;
+  cursor: pointer;
+}
+.tune-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #316e5b;
+  box-shadow: 0 1px 4px rgba(20, 22, 26, 0.3);
+  cursor: grab;
+}
+.tune-range::-webkit-slider-thumb:active {
+  cursor: grabbing;
+}
+.tune-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #316e5b;
+  box-shadow: 0 1px 4px rgba(20, 22, 26, 0.3);
+  cursor: grab;
+}
+.tune-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(65, 138, 113, 0.16);
+}
+.tune-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px rgba(65, 138, 113, 0.16);
+}
+
 /* 滚动条：全局统一成更轻量的细条，避免原生粗滚动条破坏卡片感 */
 * {
   scrollbar-width: thin;
@@ -489,4 +717,634 @@ input[type='range'] {
 .cv-auto {
   content-visibility: auto;
   contain-intrinsic-size: auto 640px;
+}
+
+/* ── 首页 · 灵境能力星系（太阳系母题 Hero）──────────────
+   动效全部由 components/solar/SolarSystem.tsx 的弹簧与 canvas 驱动；
+   这里只管静态外观。全局 prefers-reduced-motion 规则会关掉下面的
+   CSS 动画，JS 侧同时把弹簧直接吸附到位，两层兜底。 */
+.solar-scene {
+  background: radial-gradient(120% 90% at 60% 46%, #0c101a 0%, #070910 52%, #04050a 100%);
+}
+.solar-veil {
+  background:
+    linear-gradient(90deg, rgba(4, 5, 10, 0.86) 6%, rgba(4, 5, 10, 0.35) 34%, transparent 58%),
+    linear-gradient(180deg, rgba(4, 5, 10, 0.55), transparent 42%);
+  transition: opacity 0.7s var(--ease-out);
+}
+.solar-copy {
+  transition: opacity 0.6s var(--ease-out), transform 0.6s var(--ease-out);
+}
+.solar-scene[data-stage='planet'] .solar-copy {
+  opacity: 0;
+  transform: translateY(-10px);
+}
+.solar-scene[data-stage='planet'] .solar-veil {
+  opacity: 0;
+}
+.solar-dock {
+  transition: opacity 0.5s var(--ease-out), transform 0.5s var(--ease-out);
+}
+.solar-scene[data-stage='planet'] .solar-dock {
+  opacity: 0;
+  transform: translate(-50%, 14px);
+  pointer-events: none;
+}
+
+/* 行星球体：亮面永远朝向恒星（--lx/--ly 由每帧写入） */
+.planet-sphere {
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle at calc(50% + var(--lx, 30%)) calc(50% + var(--ly, 30%)),
+    rgba(255, 255, 255, 0.95) 0%,
+    var(--pc) 32%,
+    var(--pd) 70%,
+    #04060b 100%
+  );
+  box-shadow:
+    0 0 14px var(--pg),
+    0 0 44px var(--pg),
+    inset -3px -5px 12px rgba(0, 0, 0, 0.55);
+}
+/* 类土星环：只做风格化暗示，不追求遮挡关系 */
+.planet-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 185%;
+  height: 185%;
+  margin: -92.5% 0 0 -92.5%;
+  border-radius: 50%;
+  border: 1.5px solid var(--pc);
+  opacity: 0.4;
+  transform: rotate(-16deg) scaleY(0.34);
+  pointer-events: none;
+}
+
+@keyframes solarIn {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.solar-in {
+  animation: solarIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes solarRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.solar-rise {
+  animation: solarRise 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ── 全站退场动画层 ─────────────────────────────────
+   进场由 tailwind.config 的 keyframes（popIn/fadeIn/sheetIn/menuIn）承担；
+   这里补齐对称的退场。Modal / Select / Toast / 公告条关闭时先播退场，
+   由 components/ui/useExitMount.ts 延迟卸载。全局 prefers-reduced-motion
+   会把动画时长归零，hook 侧同时跳过等待，双层兜底。 */
+@keyframes veilOut {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes popOutY {
+  to {
+    opacity: 0;
+    transform: scale(0.97) translateY(8px);
+  }
+}
+@keyframes sheetOut {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes menuOut {
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+}
+@keyframes toastOut {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+@keyframes collapseOut {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.99);
+  }
+}
+.anim-veil-out {
+  animation: veilOut 0.18s ease both;
+}
+.anim-pop-out {
+  animation: popOutY 0.19s cubic-bezier(0.4, 0, 1, 1) both;
+}
+.anim-sheet-out {
+  animation: sheetOut 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+}
+.anim-menu-out {
+  animation: menuOut 0.13s ease both;
+}
+.anim-toast-out {
+  animation: toastOut 0.2s ease both;
+}
+.anim-collapse-out {
+  animation: collapseOut 0.18s ease both;
+}
+
+/* 可点 chip 的悬停 / 按压反馈；纯展示的 span.chip 不受影响 */
+button.chip,
+a.chip {
+  transition:
+    transform 0.12s var(--ease-out),
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease;
+}
+button.chip:hover,
+a.chip:hover {
+  border-color: rgba(23, 23, 28, 0.2);
+  background: rgba(255, 255, 255, 0.92);
+}
+button.chip:active {
+  transform: scale(0.96);
+}
+
+/* 列表错峰入场：容器加 .stagger，直接子元素依次浮现（SSR 内容同样生效） */
+@keyframes staggerRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+.stagger > * {
+  animation: staggerRise 0.5s var(--ease-out) both;
+}
+.stagger > *:nth-child(1) {
+  animation-delay: 20ms;
+}
+.stagger > *:nth-child(2) {
+  animation-delay: 70ms;
+}
+.stagger > *:nth-child(3) {
+  animation-delay: 120ms;
+}
+.stagger > *:nth-child(4) {
+  animation-delay: 170ms;
+}
+.stagger > *:nth-child(5) {
+  animation-delay: 220ms;
+}
+.stagger > *:nth-child(6) {
+  animation-delay: 270ms;
+}
+.stagger > *:nth-child(7) {
+  animation-delay: 320ms;
+}
+.stagger > *:nth-child(8) {
+  animation-delay: 360ms;
+}
+.stagger > *:nth-child(9) {
+  animation-delay: 400ms;
+}
+.stagger > *:nth-child(10) {
+  animation-delay: 440ms;
+}
+.stagger > *:nth-child(11) {
+  animation-delay: 480ms;
+}
+.stagger > *:nth-child(12) {
+  animation-delay: 520ms;
+}
+.stagger > *:nth-child(n + 13) {
+  animation-delay: 550ms;
+}
+
+/* details 手风琴渐进增强：支持 interpolate-size 的浏览器里平滑展开高度，
+   其余浏览器保持瞬时展开，不破坏任何现有行为 */
+details::details-content {
+  block-size: 0;
+  overflow-y: clip;
+  transition:
+    block-size 0.3s var(--ease-out),
+    content-visibility 0.3s allow-discrete;
+}
+details[open]::details-content {
+  block-size: auto;
+}
+@supports (interpolate-size: allow-keywords) {
+  :root {
+    interpolate-size: allow-keywords;
+  }
+}
+
+/* ── 工作台 · 轨道站 3D 交互层 ─────────────────────────────
+   壳层与仪表盘指挥舱（.space-bg / .space-deck）走深空配色；
+   其余页面由 template.tsx 装进亮色悬浮舱板（.hatch-slab）。
+   3D 只用 transform/perspective（合成器路径），无 WebGL 依赖。 */
+.space-bg {
+  background:
+    radial-gradient(1100px 520px at 12% -8%, rgba(64, 88, 138, 0.3), transparent 62%),
+    radial-gradient(900px 480px at 94% 2%, rgba(104, 66, 118, 0.24), transparent 64%),
+    radial-gradient(1300px 760px at 50% 118%, rgba(30, 64, 82, 0.22), transparent 62%),
+    #06070d;
+}
+
+/* 全息数据舱块：玻璃暗板 + 扫描光带 + 顶边高光 */
+.holo-tile {
+  position: relative;
+  border-radius: 1.2rem;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.02) 55%, rgba(255, 255, 255, 0.05));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  transform-style: preserve-3d;
+}
+.holo-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, 0.07) 46%, rgba(255, 236, 200, 0.13) 50%, rgba(255, 255, 255, 0.07) 54%, transparent 68%);
+  background-size: 260% 100%;
+  animation: holoSheen 6s var(--ease-out) infinite;
+  pointer-events: none;
+}
+.holo-tile::after {
+  content: '';
+  position: absolute;
+  inset-inline: 8%;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+}
+@keyframes holoSheen {
+  0%, 58% { background-position: 135% 0; }
+  88%, 100% { background-position: -45% 0; }
+}
+
+/* Tilt3D 驱动的 3D 倾斜（--rx/--ry 由指针写入） */
+.tilt {
+  transform: perspective(760px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateZ(0);
+  transition: transform 0.22s var(--ease-out);
+  will-change: transform;
+}
+.tilt.is-live {
+  transition: transform 0.05s linear;
+}
+
+/* 舱门路由入场：亮色页面像一块舱板从右后方推入。
+   只定义 from 帧——动画结束后元素回到无 transform 的自然态，
+   否则残留的 transform 会把子树里 position:fixed 的全屏体验
+   （星轨飞行等）困在舱板坐标系里。 */
+@keyframes hatchIn {
+  from { opacity: 0; transform: perspective(1400px) rotateY(4deg) translate3d(26px, 14px, 0); }
+}
+.hatch-in {
+  animation: hatchIn 0.5s var(--ease-out) both;
+  transform-origin: left center;
+}
+/* 只留 from 帧：动画结束后不留 transform，避免把 sticky / fixed 子树困在包含块里 */
+@keyframes deckIn {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); }
+}
+.deck-in {
+  animation: deckIn 0.45s var(--ease-out) both;
+}
+
+/* 亮色悬浮舱板：其他页面在深空壳层里的载体 */
+.hatch-slab {
+  border-radius: 1.6rem;
+  background: linear-gradient(175deg, rgba(251, 251, 250, 0.98), rgba(244, 244, 242, 0.96));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+/* 指挥舱内的按钮翻暗（CheckInButton / 向导触发等沿用 btn-* 的组件自动适配） */
+.space-deck .btn-ghost {
+  color: rgba(255, 255, 255, 0.72);
+}
+.space-deck .btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.space-deck .btn-secondary {
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.88);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.space-deck .btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.space-deck .btn-primary {
+  background: #fff;
+  color: #17171c;
+}
+.space-deck .btn-primary:hover {
+  background: rgba(255, 255, 255, 0.88);
+}
+
+/* 轨道坞激活项的旋转轨道点 */
+.dock-orbit {
+  position: absolute;
+  inset: -5px;
+  border-radius: 14px;
+  pointer-events: none;
+}
+/* 收起态（72px 轨）：把光环收成图标旁的方块，避免横向溢出被裁成半截线 */
+.dock-orbit {
+  left: 11px;
+  right: auto;
+  width: 44px;
+}
+.group\/dock:hover .dock-orbit,
+.group\/dock:focus-within .dock-orbit {
+  left: -5px;
+  right: -5px;
+  width: auto;
+  transition: left 0.24s cubic-bezier(0.16, 1, 0.3, 1), width 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dock-orbit::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 214, 150, 0.32);
+  box-shadow: 0 0 14px rgba(255, 214, 150, 0.12) inset;
+}
+.dock-orbit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background: radial-gradient(circle 2.5px at 50% -1px, #ffe3ae 99%, transparent 100%);
+  filter: drop-shadow(0 0 5px rgba(255, 214, 150, 0.9));
+  animation: dockSpin 9s linear infinite;
+}
+@keyframes dockSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── 写作台 · 元素级动效 ─────────────────────────────
+   用户点选的两大元素（章节编辑器 / 写作台）里的真实控件升级：
+   AI 胶囊充能扫光、目标进度环、上下文预算充能条、六步循环流水线、
+   章节状态辉光。全部只用 transform/opacity/box-shadow（合成器路径）。 */
+
+/* AI 胶囊：悬停能量扫过 + 主按钮火花旋转 */
+.ai-pill { position: relative; overflow: hidden; }
+.ai-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(23, 23, 28, 0.07) 50%, transparent 70%);
+  transform: translateX(-130%);
+  transition: transform 0.5s var(--ease-out);
+  pointer-events: none;
+}
+.ai-pill:hover::after { transform: translateX(130%); }
+.ai-pill-primary { position: relative; overflow: hidden; }
+.ai-pill-primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 236, 200, 0.32) 50%, transparent 68%);
+  transform: translateX(-140%);
+  transition: transform 0.55s var(--ease-out);
+  pointer-events: none;
+}
+.ai-pill-primary:hover::after { transform: translateX(140%); }
+.ai-pill-primary > svg { transition: transform 0.45s var(--ease-out); }
+.ai-pill-primary:hover > svg { transform: rotate(90deg) scale(1.12); }
+
+/* 主生成按钮：待命充能呼吸 */
+.ai-charge { animation: chargeBreath 2.6s ease-in-out infinite; }
+@keyframes chargeBreath {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(226, 192, 127, 0), 0 10px 24px -12px rgba(17, 17, 24, 0.5); }
+  50% { box-shadow: 0 0 20px 2px rgba(226, 192, 127, 0.4), 0 10px 24px -12px rgba(17, 17, 24, 0.5); }
+}
+
+/* 目标进度环：随字数平滑充填 */
+.target-ring-value { transition: stroke-dashoffset 0.6s var(--ease-out), stroke 0.3s ease; }
+
+/* 上下文预算条：入场充能 + 前沿光点 + 超限脉冲 */
+.ctx-budget .bar { transform-origin: left; animation: budgetCharge 0.8s var(--ease-out) both; transition: width 0.5s var(--ease-out); }
+@keyframes budgetCharge { from { transform: scaleX(0); } }
+.ctx-budget .tip {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 6px 1px rgba(23, 23, 28, 0.4);
+}
+.ctx-budget .bar-hot .tip {
+  background: #f2b7a3;
+  box-shadow: 0 0 8px 1px rgba(201, 86, 58, 0.65);
+  animation: hotPulse 1.4s ease-in-out infinite;
+}
+@keyframes hotPulse {
+  50% { box-shadow: 0 0 12px 2px rgba(201, 86, 58, 0.8); }
+}
+
+/* 六步循环流水线：节点依次点亮 + 光点沿轨流动 */
+.loop-pipe { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 2px; }
+.loop-pipe .rail {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  top: 3.5px;
+  height: 1px;
+  background: rgba(23, 23, 28, 0.16);
+}
+.loop-pipe .runner {
+  position: absolute;
+  top: 3px;
+  height: 2px;
+  width: 26px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgba(65, 138, 113, 0.95));
+  animation: pipeRun 3.6s linear infinite;
+  pointer-events: none;
+}
+.loop-pipe .runner.r2 { animation-delay: -1.8s; }
+@keyframes pipeRun {
+  0% { left: 0; opacity: 0; }
+  14% { opacity: 1; }
+  86% { opacity: 1; }
+  100% { left: calc(100% - 26px); opacity: 0; }
+}
+.loop-pipe .node { position: relative; z-index: 1; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.loop-pipe .node .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #c2c1c7;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.85);
+}
+.loop-pipe .node .dot { animation: nodePulse 3.6s ease-in-out infinite; animation-delay: calc(var(--i) * 0.6s); }
+@keyframes nodePulse {
+  0%, 22%, 100% { background: #c2c1c7; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.85); transform: scale(1); }
+  10% { background: #418a71; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.9), 0 0 10px rgba(65, 138, 113, 0.65); transform: scale(1.25); }
+}
+.loop-pipe .node .lb { font-size: 9px; color: #9897a0; white-space: nowrap; }
+
+/* 章节状态辉光 */
+.ch-glow-final { box-shadow: 0 0 0 1px rgba(65, 138, 113, 0.28), 0 0 10px rgba(65, 138, 113, 0.22); }
+.ch-glow-amber { animation: chAmber 2.4s ease-in-out infinite; }
+@keyframes chAmber {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(201, 161, 74, 0.3), 0 0 8px rgba(201, 161, 74, 0.25); }
+  50% { box-shadow: 0 0 0 1px rgba(201, 161, 74, 0.4), 0 0 14px rgba(201, 161, 74, 0.45); }
+}
+
+/* ── 编辑器沉浸深度：3D 长在写作体验里 ─────────────────
+   打字时（或专注模式）两侧面板沿 Z 轴退入舱壁并轻微失焦，
+   稿纸向前浮起——停笔 2.2s 自动回位。只用 transform/filter。 */
+.editor-stage { perspective: 1500px; }
+.editor-paper {
+  transition: transform 0.55s var(--ease-out), box-shadow 0.55s var(--ease-out);
+  transform-style: preserve-3d;
+}
+.editor-stage.is-deep .editor-paper {
+  transform: translateZ(28px);
+  box-shadow: 0 44px 90px -34px rgba(17, 17, 24, 0.4), var(--card-shadow);
+}
+.editor-side {
+  transition: transform 0.55s var(--ease-out), opacity 0.45s ease, filter 0.55s var(--ease-out);
+  transform-style: preserve-3d;
+}
+.editor-stage.is-deep .editor-side {
+  transform: translateZ(-150px) rotateY(-7deg);
+  opacity: 0.26;
+  filter: blur(2.5px);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-stage.is-deep .editor-paper { transform: none; }
+  .editor-stage.is-deep .editor-side { transform: none; opacity: 1; filter: none; }
+}
+
+/* ════════════════════════════════════════════════════
+   V5 · 按钮补充（材质反色 / loading 定宽 / 降动效）
+   ════════════════════════════════════════════════════ */
+@keyframes aiRing {
+  to { transform: rotate(360deg); }
+}
+
+/* loading 定宽：Button 组件在切到 loading 前把当前宽度写进 --btn-w，宽度不跳 */
+.btn[aria-busy='true'] {
+  min-width: var(--btn-w, 0);
+}
+
+/* 深空表面：容器加 data-surface="deck"（或沿用 .space-deck），按钮自动反色 */
+[data-surface='deck'] .btn-ghost {
+  color: rgba(255, 255, 255, 0.72);
+}
+[data-surface='deck'] .btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+[data-surface='deck'] .btn-quiet {
+  color: rgba(255, 255, 255, 0.55);
+}
+[data-surface='deck'] .btn-quiet:hover:not(:disabled) {
+  color: #fff;
+}
+[data-surface='deck'] .btn-secondary {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+[data-surface='deck'] .btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+[data-surface='deck'] .btn-primary {
+  background-image: linear-gradient(180deg, #ffffff 0%, #f0f0f2 100%);
+  color: #17171c;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 10px 26px -14px rgba(0, 0, 0, 0.6);
+}
+[data-surface='deck'] .btn-primary:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .btn:hover,
+  .btn:active {
+    transform: none !important;
+    filter: none;
+    transition: none;
+  }
+  .btn-ai:hover::before,
+  .btn-ai[aria-busy='true']::before {
+    animation: none;
+  }
+}
+
+/* 可滚动浮层底部渐隐：避免最后一行被容器边缘生硬切断 */
+.scroll-fade-b {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 40px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 40px), transparent 100%);
+}
+
+/* 亮色舱板：玻璃卡片在深空底上提亮到接近纸面，避免“灰蒙蒙” */
+.space-bg .card {
+  background: rgba(251, 251, 250, 0.96);
+  border-color: rgba(23, 23, 28, 0.08);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 22px 50px -34px rgba(0, 0, 0, 0.85);
+}
+.space-bg .card-flat {
+  background: rgba(251, 251, 250, 0.8);
+  border-color: rgba(23, 23, 28, 0.07);
+}
+.space-bg .space-deck {
+  background: #080a12;
+}
+
+/* ── 3D 宏观沉浸式 HUD 与空间过渡 ───────────────────────── */
+@keyframes spatialEnter {
+  0% {
+    opacity: 0;
+    transform: perspective(1200px) translate3d(0, 14px, -28px) scale(0.988);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1200px) translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.spatial-enter {
+  animation: spatialEnter var(--dur-4) var(--ease-out) both;
+}
+
+.spatial-hud {
+  background: rgba(8, 10, 18, 0.72);
+  backdrop-filter: blur(22px) saturate(155%);
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 16px 42px -22px rgba(0, 0, 0, 0.85);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spatial-enter {
+    animation: none;
+  }
 }

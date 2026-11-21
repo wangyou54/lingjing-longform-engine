@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState, useTransition } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -9,13 +10,17 @@ import {
   ArrowRight,
   CheckCircle2,
   GitBranch,
+  History,
   Info,
   Loader2,
+  Merge,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { StorylineNode, StorylineWithNodes } from '@/lib/types';
+import type { StorylineVersionMeta } from '@/lib/storyline';
 import type { WorkspaceData } from '@/lib/workspace';
 import { Badge, Card, EmptyState, SectionHeading, Stat } from '@/components/ui/primitives';
 import { ConfirmDialog, Modal } from '@/components/ui/Modal';
@@ -27,7 +32,13 @@ import {
   createStorylineAction,
   deleteNodeAction,
   deleteStorylineAction,
+  deleteStorylineVersionAction,
+  listStorylineVersionsAction,
+  mergeNodesAction,
   moveNodeAction,
+  restoreStorylineVersionAction,
+  saveStorylineVersionAction,
+  splitNodeAction,
   updateNodeAction,
   updateStorylineAction,
 } from '@/lib/actions/storyline';
@@ -74,7 +85,7 @@ const FILTERS = [
 type FilterKey = (typeof FILTERS)[number]['key'];
 
 export default function StorylineTab({ data }: { data: WorkspaceData }) {
-  const { work, chapters, foreshadowings } = data;
+  const { work, chapters } = data;
   const { rows, stats, diagnostics } = data.storyline;
   const [filter, setFilter] = useState<FilterKey>('all');
   const [activeStoryId, setActiveStoryId] = useState<number | null>(rows[0]?.id ?? null);
@@ -82,6 +93,10 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
   const [newStoryOpen, setNewStoryOpen] = useState(false);
   const [newNodeOpen, setNewNodeOpen] = useState(false);
   const [removeStory, setRemoveStory] = useState<StorylineWithNodes | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [dragging, setDragging] = useState<{ id: number; start: number; end: number } | null>(null);
+  // 拖拽结束时间：用来忽略紧随其后的那次 click，避免拖完又选中节点
+  const dragEndRef = useRef(0);
   const [pending, start] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
@@ -129,6 +144,52 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
     setActiveNodeId(nodeId);
   };
 
+  /**
+   * 泳道拖拽：只对鼠标/触屏笔生效，触屏保留页面滚动，改用起止章输入。
+   * 拖动过程只改本地位置，松手才写库（服务端会自动留档）。
+   */
+  const beginDrag = (e: ReactPointerEvent<HTMLButtonElement>, node: StorylineNode) => {
+    if (!canEdit || pending || e.pointerType === 'touch' || e.button !== 0) return;
+    e.preventDefault();
+    const origin = { id: node.id, pointerId: e.pointerId, x: e.clientX, start: node.start_chapter, end: node.end_chapter };
+    let latest: { start: number; end: number } | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== origin.pointerId) return;
+      const delta = Math.round((ev.clientX - origin.x) / PX);
+      if (!delta) {
+        latest = null;
+        setDragging(null);
+        return;
+      }
+      const start = Math.max(1, origin.start + delta);
+      const end = Math.max(start, origin.end + delta);
+      latest = { start, end };
+      setDragging({ id: origin.id, start, end });
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      setDragging(null);
+      const target = latest;
+      if (!target) return;
+      // 拖拽结束后浏览器仍会派发一次 click，用时间戳忽略它，避免顺手选中节点
+      dragEndRef.current = Date.now();
+      start(async () => {
+        const res = await updateNodeAction(work.id, origin.id, {
+          start_chapter: target.start,
+          end_chapter: target.end,
+        });
+        if (res.ok) router.refresh();
+        else toast(res.error || '移动节点失败', 'error');
+      });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
   const buildSkeleton = () =>
     start(async () => {
       const res = await buildStorylineSkeletonAction(work.id);
@@ -149,6 +210,9 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
         action={
           canEdit ? (
             <>
+              <button type="button" className="btn-secondary !py-2 !text-[12px]" onClick={() => setVersionsOpen(true)}>
+                <History size={13} /> 版本
+              </button>
               <button type="button" className="btn-secondary !py-2 !text-[12px]" onClick={buildSkeleton} disabled={pending}>
                 {pending ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                 从大纲生成骨架
@@ -305,26 +369,35 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
                           <span className="absolute left-2 top-4 text-[10.5px] text-ink-300">暂无节点</span>
                         )}
                         {story.nodes.map((node) => {
-                          const width = Math.max(34, (node.end_chapter - node.start_chapter + 1) * PX - 4);
+                          const pos =
+                            dragging?.id === node.id
+                              ? dragging
+                              : { id: node.id, start: node.start_chapter, end: node.end_chapter };
+                          const width = Math.max(34, (pos.end - pos.start + 1) * PX - 4);
+                          const isDragging = dragging?.id === node.id;
                           return (
                             <button
                               key={node.id}
                               type="button"
-                              title={`${node.title} · 第 ${node.start_chapter}–${node.end_chapter} 章 · ${KIND_LABEL[node.kind]} · ${NODE_STATUS_LABEL[node.status]}`}
+                              title={`${node.title} · 第 ${pos.start}–${pos.end} 章 · ${KIND_LABEL[node.kind]} · ${NODE_STATUS_LABEL[node.status]}${canEdit ? '（按住可左右拖动）' : ''}`}
+                              onPointerDown={(e) => beginDrag(e, node)}
                               onClick={(e) => {
                                 e.stopPropagation();
+                                if (Date.now() - dragEndRef.current < 250) return;
                                 selectNode(story.id, node.id);
                               }}
                               className={cn(
                                 'absolute top-2 h-9 overflow-hidden rounded-lg border px-1.5 text-left leading-tight transition hover:z-10 hover:brightness-[0.98]',
                                 NODE_STATUS_CLASS[node.status],
-                                activeNode?.id === node.id && 'ring-2 ring-ink-900/35'
+                                canEdit && 'cursor-grab active:cursor-grabbing',
+                                isDragging && 'z-30 shadow-lg ring-2 ring-ink-900/40',
+                                activeNode?.id === node.id && !isDragging && 'ring-2 ring-ink-900/35'
                               )}
-                              style={{ left: (node.start_chapter - 1) * PX, width }}
+                              style={{ left: (pos.start - 1) * PX, width }}
                             >
                               <span className="block truncate text-[10.5px] font-medium">{node.title}</span>
                               <span className="block truncate text-[9.5px] opacity-70">
-                                {KIND_LABEL[node.kind]} · {node.start_chapter}–{node.end_chapter}
+                                {KIND_LABEL[node.kind]} · {pos.start}–{pos.end}
                               </span>
                             </button>
                           );
@@ -344,7 +417,7 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
                 {NODE_STATUS_LABEL[s]}
               </span>
             ))}
-            {canEdit && <span className="ml-auto">节点可左右平移，区间用起止章控制</span>}
+            {canEdit && <span className="ml-auto">鼠标按住节点可左右拖动；触屏用起止章输入，区间可在右侧拆分/合并</span>}
           </div>
         </Card>
       </div>
@@ -440,6 +513,8 @@ export default function StorylineTab({ data }: { data: WorkspaceData }) {
         workId={work.id}
         hasMain={rows.some((s) => s.type === 'main')}
       />
+
+      <VersionsModal open={versionsOpen} onClose={() => setVersionsOpen(false)} workId={work.id} />
 
       {activeStory && (
         <NewNodeModal
@@ -609,8 +684,19 @@ function NodeEditor({
   });
   const [pending, start] = useTransition();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitAt, setSplitAt] = useState(String(Math.floor((node.start_chapter + node.end_chapter) / 2)));
+  const [mergeOpen, setMergeOpen] = useState(false);
   const { toast } = useToast();
   const router = useRouter();
+
+  // 合并只能跟同一故事线的下一个节点做，避免跨线把区间抹平
+  const siblings = useMemo(
+    () => [...story.nodes].sort((a, b) => a.start_chapter - b.start_chapter || a.id - b.id),
+    [story.nodes]
+  );
+  const nextNode = siblings[siblings.findIndex((n) => n.id === node.id) + 1] ?? null;
+  const splittable = node.end_chapter - node.start_chapter >= 1;
 
   const update = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -639,6 +725,28 @@ function NodeEditor({
       if (res.ok) router.refresh();
       else toast(res.error || '移动失败', 'error');
     });
+
+  const doSplit = () =>
+    start(async () => {
+      const res = await splitNodeAction(data.work.id, node.id, Number(splitAt));
+      if (res.ok) {
+        toast('节点已拆成两段', 'success');
+        setSplitOpen(false);
+        router.refresh();
+      } else toast(res.error || '拆分失败', 'error');
+    });
+
+  const doMerge = () => {
+    if (!nextNode) return;
+    start(async () => {
+      const res = await mergeNodesAction(data.work.id, [node.id, nextNode.id]);
+      if (res.ok) {
+        toast(`已与「${nextNode.title}」合并`, 'success');
+        setMergeOpen(false);
+        router.refresh();
+      } else toast(res.error || '合并失败', 'error');
+    });
+  };
 
   const chapter = chapterByIdx.get(node.start_chapter);
 
@@ -773,6 +881,24 @@ function NodeEditor({
             <button type="button" className="btn-ghost !py-1.5 !text-[11.5px]" onClick={() => move(1)} disabled={pending}>
               右移 <ArrowRight size={12} />
             </button>
+            <button
+              type="button"
+              className="btn-ghost !py-1.5 !text-[11.5px]"
+              onClick={() => setSplitOpen(true)}
+              disabled={pending || !splittable}
+              title={splittable ? '把这段区间拆成两个节点' : '区间只有一章，无法拆分'}
+            >
+              <Scissors size={12} /> 拆分
+            </button>
+            <button
+              type="button"
+              className="btn-ghost !py-1.5 !text-[11.5px]"
+              onClick={() => setMergeOpen(true)}
+              disabled={pending || !nextNode}
+              title={nextNode ? `与「${nextNode.title}」合并` : '没有下一个节点可合并'}
+            >
+              <Merge size={12} /> 合并
+            </button>
             <button type="button" className="btn-ghost !py-1.5 !text-[11.5px] text-seal-600" onClick={() => setConfirmOpen(true)}>
               <Trash2 size={12} /> 删除
             </button>
@@ -793,6 +919,48 @@ function NodeEditor({
       {node.source_key && (
         <p className="text-[10px] text-ink-300">该节点由大纲骨架生成（{node.source_key}），重复生成只会更新区间，不会覆盖你改过的状态。</p>
       )}
+
+      <Modal
+        open={splitOpen}
+        onClose={() => setSplitOpen(false)}
+        title="拆分节点"
+        desc={`把「${node.title}」在指定章之后切开，后一段自动命名为「（续）」，状态与关联伏笔一起继承。`}
+        width="max-w-sm"
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setSplitOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn-primary" onClick={doSplit} disabled={pending}>
+              {pending && <Loader2 size={13} className="animate-spin" />} 拆分
+            </button>
+          </>
+        }
+      >
+        <label className="block">
+          <span className="text-[12px] text-ink-600">拆分点（该章留在前半段）</span>
+          <input
+            type="number"
+            min={node.start_chapter + 1}
+            max={node.end_chapter - 1}
+            className="field mt-1"
+            value={splitAt}
+            onChange={(e) => setSplitAt(e.target.value)}
+          />
+        </label>
+        <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+          拆成 第 {node.start_chapter}–{Number(splitAt) || '?'} 章 与 第 {(Number(splitAt) || 0) + 1}–{node.end_chapter} 章。
+        </p>
+      </Modal>
+
+      <ConfirmDialog
+        open={mergeOpen}
+        onClose={() => setMergeOpen(false)}
+        onConfirm={doMerge}
+        title={`与「${nextNode?.title ?? ''}」合并？`}
+        desc={`合并后区间为第 ${Math.min(node.start_chapter, nextNode?.start_chapter ?? node.start_chapter)}–${Math.max(node.end_chapter, nextNode?.end_chapter ?? node.end_chapter)} 章，标题与类型沿用「${node.title}」，另一个节点会被删除。`}
+        confirmText="合并节点"
+      />
 
       <ConfirmDialog
         open={confirmOpen}
@@ -1014,6 +1182,173 @@ function NewNodeModal({
         </label>
         <p className="text-[10.5px] text-ink-400">当前作品共 {chapterCount} 章，区间超出会在结构诊断里提示。</p>
       </div>
+    </Modal>
+  );
+}
+
+/**
+ * 故事线版本：每次编辑前服务端自动留档，这里可以手动留一份、回滚或清理。
+ * 只存故事线与节点，不动正文。
+ */
+function VersionsModal({ open, onClose, workId }: { open: boolean; onClose: () => void; workId: number }) {
+  const [versions, setVersions] = useState<StorylineVersionMeta[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [label, setLabel] = useState('');
+  const [pending, start] = useTransition();
+  const [restoring, setRestoring] = useState<StorylineVersionMeta | null>(null);
+  const [removing, setRemoving] = useState<StorylineVersionMeta | null>(null);
+  const { toast } = useToast();
+  const router = useRouter();
+
+  const refresh = async () => {
+    const res = await listStorylineVersionsAction(workId);
+    if (!res.ok) {
+      toast(res.error || '读取版本失败', 'error');
+      return;
+    }
+    setVersions(res.versions);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setLabel('');
+    setLoading(true);
+    listStorylineVersionsAction(workId)
+      .then((res) => {
+        if (res.ok) setVersions(res.versions);
+        else toast(res.error || '读取版本失败', 'error');
+      })
+      .finally(() => setLoading(false));
+  }, [open, workId, toast]);
+
+  const save = () =>
+    start(async () => {
+      const res = await saveStorylineVersionAction(workId, label.trim());
+      if (!res.ok) {
+        toast(res.error || '留档失败', 'error');
+        return;
+      }
+      toast('已保存当前故事线', 'success');
+      setLabel('');
+      await refresh();
+    });
+
+  const doRestore = () => {
+    const target = restoring;
+    if (!target) return;
+    setRestoring(null);
+    start(async () => {
+      const res = await restoreStorylineVersionAction(workId, target.id);
+      if (!res.ok) {
+        toast(res.error || '恢复失败', 'error');
+        return;
+      }
+      toast(`已恢复到 ${target.created_at} 的版本`, 'success');
+      onClose();
+      router.refresh();
+    });
+  };
+
+  const doRemove = () => {
+    const target = removing;
+    if (!target) return;
+    setRemoving(null);
+    start(async () => {
+      const res = await deleteStorylineVersionAction(workId, target.id);
+      if (!res.ok) {
+        toast(res.error || '删除失败', 'error');
+        return;
+      }
+      await refresh();
+    });
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="故事线版本"
+      desc="每次修改前会自动留一份快照，最多保留 20 版；回滚只替换故事线与节点，不动正文。"
+      width="max-w-2xl"
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose}>
+          关闭
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1">
+            <span className="text-[11px] text-ink-500">留档说明（可选）</span>
+            <input
+              className="field mt-1"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              maxLength={60}
+              placeholder="例如：重构第三卷主线之前"
+            />
+          </label>
+          <button type="button" className="btn-primary !py-2 !text-[11.5px]" onClick={save} disabled={pending}>
+            {pending && <Loader2 size={12} className="animate-spin" />} 保存当前版本
+          </button>
+        </div>
+
+        {loading ? (
+          <p className="py-6 text-center text-[11.5px] text-ink-400">正在读取版本…</p>
+        ) : versions.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-ink-900/10 py-8 text-center text-[11.5px] text-ink-400">
+            还没有历史版本。首次修改故事线后，这里会自动出现快照。
+          </p>
+        ) : (
+          <ul className="max-h-[52vh] space-y-1.5 overflow-y-auto pr-1">
+            {versions.map((v) => (
+              <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-ink-900/[0.03] px-3 py-2">
+                <div className="min-w-0">
+                  <p className="truncate text-[12px] font-medium text-ink-800">{v.label || '自动留档'}</p>
+                  <p className="mt-0.5 text-[10.5px] text-ink-400">
+                    {v.created_at} · {v.storyline_count} 条线 · {v.node_count} 个节点
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    className="rounded-md px-2 py-1 text-[11px] text-ink-600 transition hover:bg-ink-900/5"
+                    onClick={() => setRestoring(v)}
+                    disabled={pending}
+                  >
+                    恢复
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-md px-2 py-1 text-[11px] text-seal-600 transition hover:bg-seal-50"
+                    onClick={() => setRemoving(v)}
+                    disabled={pending}
+                  >
+                    删除
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={!!restoring}
+        onClose={() => setRestoring(null)}
+        onConfirm={doRestore}
+        title={`恢复到 ${restoring?.created_at ?? ''}？`}
+        desc="当前故事线会先自动留档，然后用这个版本整体替换。正文、章节与伏笔不受影响。"
+        confirmText="恢复这个版本"
+      />
+
+      <ConfirmDialog
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        onConfirm={doRemove}
+        title="删除这个版本？"
+        desc="只删除快照记录，不影响当前故事线。"
+      />
     </Modal>
   );
 }

@@ -8,7 +8,6 @@ import {
   Bot,
   Check,
   CheckCircle2,
-  ChevronDown,
   CircleDashed,
   CircleDot,
   ClipboardCheck,
@@ -134,6 +133,35 @@ type Suggestion = {
   reason: string;
   due_date: string;
 };
+
+type FlowStepView = { name: string; duty: string; status: string; log: string; output: string; via?: string; cost?: number; deptId?: number | null };
+
+/** 兼容旧版步骤 JSON（无 via 字段）与新版（含真实模型产出），坏数据按空处理不阻塞页面 */
+function parseFlowSteps(raw: string | null | undefined): FlowStepView[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((s) => s && typeof s === 'object')
+      .map((s) => ({
+        name: String(s.name ?? ''),
+        duty: String(s.duty ?? ''),
+        status: String(s.status ?? 'done'),
+        log: String(s.log ?? ''),
+        output: String(s.output ?? ''),
+        via: typeof s.via === 'string' ? s.via : undefined,
+        cost: typeof s.cost === 'number' ? s.cost : undefined,
+        deptId: typeof s.deptId === 'number' ? s.deptId : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function clampText(text: string, max: number) {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
 
 export default function TeamTab({ data }: { data: WorkspaceData }) {
   const { work, workOwner, workMembers, workGroups, assignments, comments, chapters, activities, departments, agentTasks } = data;
@@ -1288,47 +1316,77 @@ export default function TeamTab({ data }: { data: WorkspaceData }) {
             )}
             <div className="space-y-2">
               {agentTasks.length ? (
-                agentTasks.slice(0, 8).map((t) => (
-                  <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-900/[0.06] bg-white/60 px-3 py-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-[11.5px] font-medium text-ink-800">{t.title}</p>
-                      <p className="text-[9px] text-ink-400">
-                        {chapterOf(t.chapter_id) ? `第 ${chapterOf(t.chapter_id)!.idx} 章 · ` : ''}
-                        {t.status === 'running' ? '流程运行中' : t.status === 'waiting' ? '等待人工确认' : t.status === 'done' ? '已完成' : t.status === 'failed' ? '失败' : '未开始'}
-                      </p>
+                agentTasks.slice(0, 8).map((t) => {
+                  const steps = parseFlowSteps(t.steps);
+                  return (
+                  <div key={t.id} className="rounded-xl border border-ink-900/[0.06] bg-white/60 px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-[11.5px] font-medium text-ink-800">{t.title}</p>
+                        <p className="text-[9px] text-ink-400">
+                          {chapterOf(t.chapter_id) ? `第 ${chapterOf(t.chapter_id)!.idx} 章 · ` : ''}
+                          {t.status === 'running' ? '流程运行中' : t.status === 'waiting' ? '等待人工确认' : t.status === 'done' ? '已完成' : t.status === 'failed' ? '失败' : '未开始'}
+                          {steps.length ? ` · ${steps.filter((s) => s.via === 'model').length}/${steps.filter((s) => s.deptId != null).length} 环节走模型` : ''}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {t.status === 'waiting' && (
+                          <button
+                            type="button"
+                            className="btn-secondary !px-2 !py-1 !text-[10px]"
+                            onClick={() =>
+                              start(async () => {
+                                const res = await finishAgentTask(work.id, t.id);
+                                if (!res.ok) toast(res.error || '操作失败', 'error');
+                              })
+                            }
+                          >
+                            <Check size={10} /> 确认
+                          </button>
+                        )}
+                        {(t.status === 'idle' || t.status === 'failed') && canEdit && (
+                          <button
+                            type="button"
+                            className="btn-secondary !px-2 !py-1 !text-[10px]"
+                            onClick={() =>
+                              start(async () => {
+                                const res = await runAgentFlow(work.id, t.id);
+                                if (!res.ok) toast(res.error || '启动失败', 'error');
+                                else toast('流转完成，展开任务卡查看各部门产出', 'success');
+                              })
+                            }
+                          >
+                            <Send size={10} /> {t.status === 'failed' ? '重试' : '启动'}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {t.status === 'waiting' && (
-                        <button
-                          type="button"
-                          className="btn-secondary !px-2 !py-1 !text-[10px]"
-                          onClick={() =>
-                            start(async () => {
-                              const res = await finishAgentTask(work.id, t.id);
-                              if (!res.ok) toast(res.error || '操作失败', 'error');
-                            })
-                          }
-                        >
-                          <Check size={10} /> 确认
-                        </button>
-                      )}
-                      {(t.status === 'idle' || t.status === 'failed') && canEdit && (
-                        <button
-                          type="button"
-                          className="btn-secondary !px-2 !py-1 !text-[10px]"
-                          onClick={() =>
-                            start(async () => {
-                              const res = await runAgentFlow(work.id, t.id);
-                              if (!res.ok) toast(res.error || '启动失败', 'error');
-                            })
-                          }
-                        >
-                          <Send size={10} /> {t.status === 'failed' ? '重试' : '启动'}
-                        </button>
-                      )}
-                    </div>
+                    {steps.length > 0 && (
+                      <details className="mt-1.5">
+                        <summary className="cursor-pointer list-none text-[9.5px] text-ink-500 transition hover:text-ink-800">
+                          执行轨迹 · {steps.length} 步（点击展开各部门产出）
+                        </summary>
+                        <ol className="mt-1.5 space-y-1.5 border-l border-ink-900/10 pl-2.5">
+                          {steps.map((s, i) => (
+                            <li key={i} className="text-[10px] leading-relaxed">
+                              <p className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-ink-800">{s.name}</span>
+                                {s.via === 'model' && (
+                                  <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[8.5px] text-emerald-700">模型{s.cost != null ? ` · ${s.cost} 积分` : ''}</span>
+                                )}
+                                {s.via === 'rules' && <span className="rounded-full bg-ink-100 px-1.5 py-0.5 text-[8.5px] text-ink-500">规则引擎</span>}
+                                {s.status === 'waiting' && <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[8.5px] text-amber-700">待确认</span>}
+                              </p>
+                              {s.log && <p className="mt-0.5 text-[9px] text-ink-400">{s.log}</p>}
+                              {s.output && <p className="mt-0.5 whitespace-pre-wrap text-[9.5px] text-ink-600">{clampText(s.output, 400)}</p>}
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
                   </div>
-                ))
+                  );
+                })
               ) : (
                 <p className="rounded-xl border border-dashed border-ink-900/10 px-3 py-5 text-center text-[10.5px] text-ink-400">
                   还没有 AI 任务。可先建部门流水线，再把章节交给它。

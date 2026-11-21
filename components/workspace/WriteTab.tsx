@@ -19,6 +19,8 @@ import {
 import type { WorkspaceData } from '@/lib/workspace';
 import { appendChapters } from '@/lib/actions/work';
 import { Badge, Card, EmptyState, PageHeader, Progress, SectionHeading } from '@/components/ui/primitives';
+import { Tilt3D } from '@/components/ui/Tilt3D';
+import { FlightLaunch } from './FlightLaunch';
 import { useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
@@ -35,6 +37,32 @@ const STATUS: Record<string, { label: string; tone: 'default' | 'green' | 'amber
 /** 标题里自带「第N章」时不要再拼一遍 */
 function chapterName(title: string) {
   return title.replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || title;
+}
+
+/** 六步循环流水线：节点依次点亮，光点沿轨流动（前两步由系统自动完成，用空心点区分） */
+const PIPE_STEPS: Array<{ label: string; auto?: boolean }> = [
+  { label: '调大纲', auto: true },
+  { label: '调记忆', auto: true },
+  { label: '写提示词', auto: true },
+  { label: '生成初稿' },
+  { label: '人工修改' },
+  { label: '更新记忆' },
+];
+
+function LoopPipeline() {
+  return (
+    <div className="loop-pipe" role="img" aria-label="六步循环：调大纲、调记忆、写提示词、生成初稿、人工修改、更新记忆">
+      <span className="rail" aria-hidden />
+      <span className="runner" aria-hidden />
+      <span className="runner r2" aria-hidden />
+      {PIPE_STEPS.map((s, i) => (
+        <span key={s.label} className="node" style={{ ['--i' as string]: String(i) }}>
+          <span className="dot" style={s.auto ? { background: '#8cc4ae' } : undefined} aria-hidden />
+          <span className="lb">{s.label}</span>
+        </span>
+      ))}
+    </div>
+  );
 }
 
 export default function WriteTab({ data }: { data: WorkspaceData }) {
@@ -90,36 +118,38 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
     const st = STATUS[ch.status] || STATUS.empty;
     const confirmed = confirmedThisChapter(ch.id);
     return (
-      <Link key={ch.id} href={`/app/works/${work.id}/chapters/${ch.id}`} className="group card card-hover p-3.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="num flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-ink-900/[0.05] text-[9.5px] text-ink-500">{ch.idx}</span>
-            <p className="min-w-0 truncate text-[12.5px] font-medium text-ink-900" title={ch.title}>{chapterName(ch.title)}</p>
+      <Tilt3D key={ch.id} className="h-full" max={5}>
+        <Link href={`/app/works/${work.id}/chapters/${ch.id}`} className="group card card-hover flex h-full flex-col p-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="num flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-ink-900/[0.05] text-[9.5px] text-ink-500">{ch.idx}</span>
+              <p className="min-w-0 truncate text-[12.5px] font-medium text-ink-900" title={ch.title}>{chapterName(ch.title)}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="num text-[9px] text-ink-400" title={`目标 ${work.chapter_words} 字`}>{fmt(ch.word_count)}/{fmt(work.chapter_words)}</span>
+              <Badge tone={st.tone} className={cn('!px-2 !py-0.5 !text-[8.5px]', st.tone === 'green' && 'ch-glow-final', st.tone === 'amber' && 'ch-glow-amber')}>{st.label}</Badge>
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="num text-[9px] text-ink-400" title={`目标 ${work.chapter_words} 字`}>{fmt(ch.word_count)}/{fmt(work.chapter_words)}</span>
-            <Badge tone={st.tone} className="!px-2 !py-0.5 !text-[8.5px]">{st.label}</Badge>
+          <p className="mt-2 line-clamp-2 min-h-[30px] text-[10.5px] leading-relaxed text-ink-500" title={ch.task_card || ''}>{ch.task_card || '任务卡为空，去大纲补一行。'}</p>
+          <div className="mt-auto pt-2.5">
+            <div className="mb-1 flex items-center justify-between text-[9px] text-ink-400">
+              <span className="truncate">{ch.rhythm} · {ch.hook_type || '无'}钩</span>
+              {ch.word_count > 0 && ch.word_count >= work.chapter_words * 0.8 && <span className="shrink-0 text-jade-600">已达标</span>}
+            </div>
+            <Progress value={ch.word_count} max={work.chapter_words} tone={ch.word_count >= work.chapter_words * 0.8 ? 'jade' : 'dark'} />
           </div>
-        </div>
-        <p className="mt-2 line-clamp-2 min-h-[30px] text-[10.5px] leading-relaxed text-ink-500" title={ch.task_card || ''}>{ch.task_card || '任务卡为空，去大纲补一行。'}</p>
-        <div className="mt-2.5">
-          <div className="mb-1 flex items-center justify-between text-[9px] text-ink-400">
-            <span className="truncate">{ch.rhythm} · {ch.hook_type || '无'}钩</span>
-            {ch.word_count > 0 && ch.word_count >= work.chapter_words * 0.8 && <span className="shrink-0 text-jade-600">已达标</span>}
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-[9px]">
+              <span className={cn('flex shrink-0 items-center gap-1', confirmed ? 'text-jade-600' : 'text-ink-400')}>
+                <ClipboardCheck size={10} /> {confirmed ? '摘要已回写' : '摘要未确认'}
+              </span>
+              <span className="text-ink-300">·</span>
+              <span className="truncate text-ink-400">更新 {timeAgo(ch.updated_at)}</span>
+            </div>
+            <ArrowRight size={13} className="shrink-0 text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-ink-700" />
           </div>
-          <Progress value={ch.word_count} max={work.chapter_words} tone={ch.word_count >= work.chapter_words * 0.8 ? 'jade' : 'dark'} />
-        </div>
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5 text-[9px]">
-            <span className={cn('flex shrink-0 items-center gap-1', confirmed ? 'text-jade-600' : 'text-ink-400')}>
-              <ClipboardCheck size={10} /> {confirmed ? '摘要已回写' : '摘要未确认'}
-            </span>
-            <span className="text-ink-300">·</span>
-            <span className="truncate text-ink-400">更新 {timeAgo(ch.updated_at)}</span>
-          </div>
-          <ArrowRight size={13} className="shrink-0 text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-ink-700" />
-        </div>
-      </Link>
+        </Link>
+      </Tilt3D>
     );
   }
 
@@ -158,6 +188,12 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
         desc="每章都从同一套记忆里出发。生成初稿不覆盖定稿；确认摘要后，记忆库才开始承接下一章。"
         actions={
           <>
+            <FlightLaunch
+              workId={work.id}
+              workTitle={work.title}
+              genre={work.genre}
+              chapters={chapters.map((c) => ({ id: c.id, idx: c.idx, title: c.title, status: c.status, words: c.word_count || 0 }))}
+            />
             {latest && (
               <Link href={`/app/works/${work.id}?tab=outline#batch-generate`} className="btn-ghost whitespace-nowrap">
                 <Sparkles size={13} /> 批量生成
@@ -237,7 +273,7 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
                   {g.target > 0 && <Progress className="!w-16" value={g.words} max={g.target} tone={g.words >= g.target * 0.8 ? 'jade' : 'dark'} />}
                 </div>
               </div>
-              <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="stagger grid gap-2.5 sm:grid-cols-2">
                 {g.list.map((ch) => renderCard(ch))}
               </div>
             </section>
@@ -245,7 +281,7 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
           {loose.length > 0 && (
             <section>
               <div className="mb-2 px-1 text-[9px] text-ink-400">未分卷章节</div>
-              <div className="grid gap-2.5 sm:grid-cols-2">{loose.map((ch) => renderCard(ch))}</div>
+              <div className="stagger grid gap-2.5 sm:grid-cols-2">{loose.map((ch) => renderCard(ch))}</div>
             </section>
           )}
           {filtered.length > visible && (
@@ -263,7 +299,7 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
         <aside className="space-y-4">
           <Card>
             <SectionHeading title="这一章的上下文" desc={memoryPreview.chapter ? `第 ${memoryPreview.chapter.idx} 章《${memoryPreview.chapter.title}》` : '尚未选择章节'} />
-            <div className="space-y-1.5">
+            <div className="stagger space-y-1.5">
               {[
                 { label: '本章大纲', value: memoryPreview.chapter?.task_card ? '已就绪' : '缺失', ok: !!memoryPreview.chapter?.task_card, icon: Database },
                 { label: '出场人物卡', value: `${memoryPreview.characters.length} 张`, ok: true, icon: PenLine },
@@ -280,9 +316,12 @@ export default function WriteTab({ data }: { data: WorkspaceData }) {
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-[9px] leading-relaxed text-ink-400">
-              六步循环：调大纲 → 调记忆 → 写提示词 → 生成初稿 → 人工修改 → 更新记忆。前两步由系统自动完成。
+            <p className="mt-3 text-[9px] leading-relaxed text-ink-400">
+              前两步由系统自动完成，人在第三步之后介入。每写一章都走完同一圈：
             </p>
+            <div className="mt-2">
+              <LoopPipeline />
+            </div>
             {memoryPreview.chapter && (
               <Link href={`/app/works/${work.id}/chapters/${memoryPreview.chapter.id}`} className="btn-primary mt-3 w-full !py-2 !text-[11px]">
                 进入本章写作 <ArrowRight size={12} />

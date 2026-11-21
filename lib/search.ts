@@ -38,8 +38,6 @@ const SNIPPET_LEN = 110;
  * FTS5：按字切分 + 增量同步
  * ------------------------------------------------------------------ */
 
-const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
-
 /** 汉字前后补空格，让 unicode61 把每个汉字当成独立 token；拉丁字母/数字连写保持原样 */
 export function segmentCJK(text: string) {
   return text

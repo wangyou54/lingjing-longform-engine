@@ -1,5 +1,5 @@
 import { getDb } from './db';
-import { buildMemoryBundle, formatCharacters, formatForeshadowings, formatRecap, formatRules, getPromptTemplate, renderTemplate } from './memory';
+import { buildMemoryBundle, formatCharacters, formatForeshadowings, formatRules, getPromptTemplate, renderTemplate } from './memory';
 import { resolveBookPlan, wordLabel } from './plan';
 import type { Chapter, Work } from './types';
 import { parseJSON } from './utils';

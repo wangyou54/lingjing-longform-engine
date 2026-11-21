@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { ToastProvider } from '@/components/ui/Toast';
+import { WebVitals } from '@/components/perf/WebVitals';
 
 export const metadata: Metadata = {
   title: '灵境 · 长文引擎 | AI 长篇小说写作工作台',
@@ -18,7 +19,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="zh-CN">
       <body className="min-h-screen antialiased">
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider>
+          {children}
+          <WebVitals />
+        </ToastProvider>
       </body>
     </html>
   );

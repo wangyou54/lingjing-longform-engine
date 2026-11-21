@@ -41,6 +41,12 @@ const config: Config = {
           600: '#316e5b',
           700: '#285749',
         },
+        /* V5 深空域 */
+        void: { 0: '#05060b', 1: '#0a0c14', 2: '#11141f' },
+        nebula: '#7c9cff',
+        ember: '#f0a35e',
+        star: '#dfe7ff',
+        warm: '#c9a14a',
       },
       fontFamily: {
         sans: [
@@ -58,6 +64,11 @@ const config: Config = {
         glass: '0 1px 1px rgba(17,17,24,.03), 0 12px 40px -12px rgba(17,17,24,.12)',
         lift: '0 2px 4px rgba(17,17,24,.04), 0 24px 60px -20px rgba(17,17,24,.18)',
         inner1: 'inset 0 1px 0 rgba(255,255,255,.9)',
+        /* V5 四级阴影 */
+        e1: '0 1px 2px rgba(17,17,24,.05)',
+        e2: '0 10px 24px -12px rgba(17,17,24,.16)',
+        e3: '0 24px 48px -18px rgba(17,17,24,.22)',
+        e4: '0 40px 80px -28px rgba(17,17,24,.3)',
       },
       borderRadius: {
         xl2: '1.25rem',
@@ -84,10 +95,10 @@ const config: Config = {
           '0%, 100%': { opacity: '1' },
           '50%': { opacity: '0' },
         },
-        // 弹层（Modal / 下拉面板）：缩放 + 微上移，比纯位移更有"浮出来"的感觉
+        // 弹层（Modal / 下拉面板）：3D 翻开——绕 X 轴轻旋 + 上移，比纯位移更有"翻开舱盖"的手感
         popIn: {
-          '0%': { opacity: '0', transform: 'scale(.97) translateY(6px)' },
-          '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+          '0%': { opacity: '0', transform: 'perspective(1000px) rotateX(5deg) scale(.97) translateY(6px)' },
+          '100%': { opacity: '1', transform: 'perspective(1000px) rotateX(0deg) scale(1) translateY(0)' },
         },
         popOut: {
           '0%': { opacity: '1', transform: 'scale(1)' },
@@ -101,12 +112,16 @@ const config: Config = {
         // Tab 内容切换：短促、克制的入场，不打断阅读节奏
         tabEnter: {
           '0%': { opacity: '0', transform: 'translateY(5px)' },
-          '100%': { opacity: '1', transform: 'translateY(0)' },
         },
-        // 下拉面板：120–160ms 淡入 + 轻微位移，关闭即时
+        // 路由级入场：切换一级页面时整页轻浮起（template.tsx 挂在内容外壳）。
+        // 只留 from 帧：结束后回归无 transform 的自然态，避免困住 fixed 子树。
+        routeIn: {
+          '0%': { opacity: '0', transform: 'translateY(10px)' },
+        },
+        // 下拉面板：120–160ms 淡入 + 绕 X 轴翻开，关闭即时
         menuIn: {
-          '0%': { opacity: '0', transform: 'translateY(-4px)' },
-          '100%': { opacity: '1', transform: 'translateY(0)' },
+          '0%': { opacity: '0', transform: 'perspective(900px) rotateX(7deg) translateY(-5px)' },
+          '100%': { opacity: '1', transform: 'perspective(900px) rotateX(0deg) translateY(0)' },
         },
         sheetIn: {
           '0%': { opacity: '0.7', transform: 'translateY(14px)' },
@@ -130,6 +145,7 @@ const config: Config = {
         popOut: 'popOut .16s ease both',
         slideDown: 'slideDown .2s cubic-bezier(.16,1,.3,1) both',
         tabEnter: 'tabEnter .22s cubic-bezier(.16,1,.3,1) both',
+        routeIn: 'routeIn .28s cubic-bezier(.16,1,.3,1) both',
         menuIn: 'menuIn .14s cubic-bezier(.16,1,.3,1) both',
         sheetIn: 'sheetIn .16s cubic-bezier(.16,1,.3,1) both',
         slideUp: 'slideUp .3s cubic-bezier(.16,1,.3,1) both',

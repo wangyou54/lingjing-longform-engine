@@ -8,7 +8,13 @@ import {
   createStoryline,
   deleteNode,
   deleteStoryline,
+  deleteStorylineVersion,
+  listStorylineVersions,
+  mergeNodes,
   moveNode,
+  restoreStorylineVersion,
+  snapshotStorylines,
+  splitNode,
   updateNode,
   updateStoryline,
   type NodeInput,
@@ -122,5 +128,76 @@ export async function moveNodeAction(workId: number, id: number, delta: number) 
     return { ok: true as const };
   } catch (e) {
     return fail(e, '移动节点失败');
+  }
+}
+
+export async function splitNodeAction(workId: number, id: number, atChapter: number) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    splitNode(workId, id, atChapter);
+    invalidate(workId);
+    return { ok: true as const };
+  } catch (e) {
+    return fail(e, '拆分节点失败');
+  }
+}
+
+export async function mergeNodesAction(workId: number, ids: number[]) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    mergeNodes(workId, ids);
+    invalidate(workId);
+    return { ok: true as const };
+  } catch (e) {
+    return fail(e, '合并节点失败');
+  }
+}
+
+export async function listStorylineVersionsAction(workId: number) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    return { ok: true as const, versions: listStorylineVersions(workId) };
+  } catch (e) {
+    return { ...fail(e, '读取版本失败'), versions: [] };
+  }
+}
+
+export async function saveStorylineVersionAction(workId: number, label: string) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    const id = snapshotStorylines(workId, (label || '').trim() || '手动留档');
+    if (!id) return { ok: false as const, error: '与上一个版本内容一致，无需重复留档' };
+    invalidate(workId);
+    return { ok: true as const, id };
+  } catch (e) {
+    return fail(e, '保存版本失败');
+  }
+}
+
+export async function restoreStorylineVersionAction(workId: number, versionId: number) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    const res = restoreStorylineVersion(workId, versionId);
+    invalidate(workId);
+    return { ok: true as const, ...res };
+  } catch (e) {
+    return fail(e, '恢复版本失败');
+  }
+}
+
+export async function deleteStorylineVersionAction(workId: number, versionId: number) {
+  try {
+    const u = await requireUser();
+    assertWorkOwner(workId, u);
+    deleteStorylineVersion(workId, versionId);
+    invalidate(workId);
+    return { ok: true as const };
+  } catch (e) {
+    return fail(e, '删除版本失败');
   }
 }

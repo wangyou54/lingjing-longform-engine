@@ -1,8 +1,100 @@
 import { createHash } from 'crypto';
 import { getDb } from '../db';
 import { decryptSecret, isEncryptedSecret } from '../secrets';
-import { debitUser, ensureModelUsable, getModelById, getModels, getPlanDiscount, getTaskPrice, pickImageModel, pickModel, refundUser } from '../billing';
-import { cachedCostPoints, estimateCost, estimateTokens, imageTierCostPoints, round3, textCostPoints } from '../pricing';
+import {
+  debitUser,
+  ensureModelUsable,
+  getModelById,
+  getModels,
+  getPlanDiscount,
+  getTaskPrice,
+  getUserSpendableBalance,
+  isPromoEligibleModel,
+  pickImageModel,
+  pickModel,
+  refundUser,
+} from '../billing';
+import {
+  cachedCostPoints,
+  estimateCost,
+  estimateTokens,
+  imageTierCostPoints,
+  resolveTextPricePoints,
+  round3,
+} from '../pricing';
+
+interface PoolCharge {
+  promoUsed: number;
+  subQuotaUsed: number;
+  quotaUsed: number;
+  pointsUsed: number;
+}
+
+function zeroCharge(): PoolCharge {
+  return { promoUsed: 0, subQuotaUsed: 0, quotaUsed: 0, pointsUsed: 0 };
+}
+
+function addCharge(a: PoolCharge, b: Partial<PoolCharge>): PoolCharge {
+  return {
+    promoUsed: round3(a.promoUsed + Number(b.promoUsed ?? 0)),
+    subQuotaUsed: round3(a.subQuotaUsed + Number(b.subQuotaUsed ?? 0)),
+    quotaUsed: round3(a.quotaUsed + Number(b.quotaUsed ?? 0)),
+    pointsUsed: round3(a.pointsUsed + Number(b.pointsUsed ?? 0)),
+  };
+}
+
+function chargeTotal(c: PoolCharge): number {
+  return round3(c.promoUsed + c.subQuotaUsed + c.quotaUsed + c.pointsUsed);
+}
+
+/** 预扣与实耗差额多退少补：补扣顺着 4 层优先级扣，退差逆着优先退回永久积分池 */
+function settleChargeDiff(
+  user: User,
+  model: ModelConfig,
+  charged: PoolCharge,
+  estimate: number,
+  actualCost: number,
+  note: string
+): { charged: PoolCharge; finalCost: number } {
+  if (user.role === 'admin') return { charged, finalCost: actualCost };
+  const diff = round3(actualCost - estimate);
+  if (diff > 0.005) {
+    try {
+      const extra = debitUser(user, diff, `${note} · 用量补扣`, { allowPromo: isPromoEligibleModel(model) });
+      return { charged: addCharge(charged, extra), finalCost: actualCost };
+    } catch {
+      return { charged, finalCost: estimate };
+    }
+  }
+  if (diff < -0.005) {
+    let rem = Math.min(round3(-diff), chargeTotal(charged));
+    const rPoints = Math.min(rem, charged.pointsUsed);
+    rem = round3(rem - rPoints);
+    const rQuota = Math.min(rem, charged.quotaUsed);
+    rem = round3(rem - rQuota);
+    const rSub = Math.min(rem, charged.subQuotaUsed);
+    rem = round3(rem - rSub);
+    const rPromo = Math.min(rem, charged.promoUsed);
+    const refundSum = round3(rPoints + rQuota + rSub + rPromo);
+    if (refundSum > 0) {
+      refundUser(
+        user.id,
+        { promoUsed: rPromo, subQuotaUsed: rSub, quotaUsed: rQuota, pointsUsed: rPoints },
+        '用量结算 · 退还差额'
+      );
+      return {
+        charged: {
+          promoUsed: round3(charged.promoUsed - rPromo),
+          subQuotaUsed: round3(charged.subQuotaUsed - rSub),
+          quotaUsed: round3(charged.quotaUsed - rQuota),
+          pointsUsed: round3(charged.pointsUsed - rPoints),
+        },
+        finalCost: round3(estimate - refundSum),
+      };
+    }
+  }
+  return { charged, finalCost: actualCost };
+}
 import {
   findTier,
   getTierPreset,
@@ -17,6 +109,7 @@ import {
 import type { ModelConfig, User } from '../types';
 import { AIError } from './error';
 import { parseAnthropicStream, parseOpenAIStream } from './streams';
+import { safeFetchImage } from '../rankscan/safe-fetch';
 
 export interface GenerateOptions {
   taskKey: string;
@@ -49,6 +142,8 @@ export interface GenerateResult {
   taskKey: string;
   quotaUsed: number;
   pointsUsed: number;
+  promoUsed?: number;
+  subQuotaUsed?: number;
   /** validate 通过后的结构化结果，避免调用方重复解析 */
   parsed?: unknown;
 }
@@ -629,14 +724,20 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
 
   const inputTokens = estimateTokens(opts.prompt);
   const expectedOut = opts.expectedOutputTokens ?? 2000;
-  const estimate = estimateCost(task, model, opts.user.plan, inputTokens, expectedOut);
+  const allowPromo = isPromoEligibleModel(model);
+  const estimate = task || model.kind === 'image'
+    ? estimateCost(task, model, opts.user.plan, inputTokens, expectedOut)
+    : resolveTextPricePoints(model, {
+        inputTokens,
+        outputTokens: expectedOut,
+        plan: opts.user.plan,
+        vipTier: opts.user.vip_tier,
+      });
 
   if (estimate > 0 && opts.user.role !== 'admin') {
-    const balance = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(opts.user.id) as
-      | { points: number; quota_points: number }
-      | undefined;
-    if (!balance || balance.points + balance.quota_points < estimate) {
-      throw new AIError(`积分不足。本任务预计消耗 ${estimate} 积分，当前余额 ${Math.round((balance?.points ?? 0) + (balance?.quota_points ?? 0))}。`, 'INSUFFICIENT');
+    const balance = getUserSpendableBalance(opts.user.id, { allowPromo });
+    if (balance.total < estimate) {
+      throw new AIError(`积分不足。本任务预计消耗 ${estimate} 积分，当前可用余额 ${Math.round(balance.total)}。`, 'INSUFFICIENT');
     }
   }
 
@@ -657,12 +758,9 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
       }
       if (cacheOk) {
       const cachedCost = cachedCostPoints(model, inputTokens, opts.user.plan);
-      let quotaUsed = 0;
-      let pointsUsed = 0;
+      let charge = zeroCharge();
       if (cachedCost > 0 && opts.user.role !== 'admin') {
-        const charged = debitUser(opts.user, cachedCost, `缓存命中 · ${task?.name ?? opts.taskKey}`);
-        quotaUsed = charged.quotaUsed;
-        pointsUsed = charged.pointsUsed;
+        charge = debitUser(opts.user, cachedCost, `缓存命中 · ${task?.name ?? opts.taskKey}`, { allowPromo });
       }
       db.prepare(
         `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, model_id, price_in, price_out, price_unit, tier, input_tokens, output_tokens, points, status, cache_hit, note)
@@ -678,17 +776,19 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
         cacheHit: true,
         via: 'api',
         taskKey: opts.taskKey,
-        quotaUsed,
-        pointsUsed,
+        quotaUsed: charge.quotaUsed,
+        pointsUsed: charge.pointsUsed,
+        promoUsed: charge.promoUsed,
+        subQuotaUsed: charge.subQuotaUsed,
         parsed: cachedParsed,
       };
       }
     }
   }
 
-  let charged = { quotaUsed: 0, pointsUsed: 0 };
+  let charged = zeroCharge();
   if (estimate > 0 && opts.user.role !== 'admin') {
-    charged = debitUser(opts.user, estimate, `${task?.name ?? opts.taskKey} · ${model.label}`);
+    charged = debitUser(opts.user, estimate, `${task?.name ?? opts.taskKey} · ${model.label}`, { allowPromo });
   }
 
   let content: string;
@@ -732,8 +832,8 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
       }
     }
   } catch (err) {
-    if (charged.quotaUsed || charged.pointsUsed) {
-      refundUser(opts.user.id, charged.quotaUsed, charged.pointsUsed, '生成失败 · 自动退还');
+    if (chargeTotal(charged) > 0) {
+      refundUser(opts.user.id, charged, '生成失败 · 自动退还');
     }
     db.prepare(
       `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, model_id, price_in, price_out, price_unit, tier, input_tokens, output_tokens, points, status, cache_hit, note)
@@ -756,29 +856,15 @@ export async function generate(opts: GenerateOptions): Promise<GenerateResult> {
     throw err instanceof AIError ? err : new AIError(err instanceof Error ? err.message : '生成失败', 'PROVIDER_ERROR');
   }
 
-  const actualCost = textCostPoints(model, finalIn, finalOut, opts.user.plan);
-  cost = actualCost;
-  if (opts.user.role !== 'admin') {
-    const diff = round3(actualCost - estimate);
-    if (diff > 0.005) {
-      try {
-        const extra = debitUser(opts.user, diff, `${task?.name ?? opts.taskKey} · 用量补扣`);
-        charged = { quotaUsed: charged.quotaUsed + extra.quotaUsed, pointsUsed: charged.pointsUsed + extra.pointsUsed };
-      } catch {
-        // 补扣失败不阻断产出，按预扣结算
-      }
-    } else if (diff < -0.005) {
-      const refundTotal = Math.min(round3(-diff), round3(charged.quotaUsed + charged.pointsUsed));
-      const refundPoints = Math.min(refundTotal, charged.pointsUsed);
-      const refundQuota = Math.min(round3(refundTotal - refundPoints), charged.quotaUsed);
-      if (refundPoints + refundQuota > 0) {
-        refundUser(opts.user.id, refundQuota, refundPoints, '用量结算 · 退还差额');
-        charged.quotaUsed = round3(charged.quotaUsed - refundQuota);
-        charged.pointsUsed = round3(charged.pointsUsed - refundPoints);
-        cost = round3(estimate - refundTotal);
-      }
-    }
-  }
+  const actualCost = resolveTextPricePoints(model, {
+    inputTokens: finalIn,
+    outputTokens: finalOut,
+    plan: opts.user.plan,
+    vipTier: opts.user.vip_tier,
+  });
+  const settled = settleChargeDiff(opts.user, model, charged, estimate, actualCost, task?.name ?? opts.taskKey);
+  charged = settled.charged;
+  cost = settled.finalCost;
 
   db.prepare(
     `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, model_id, price_in, price_out, price_unit, tier, input_tokens, output_tokens, points, status, cache_hit, note)
@@ -857,28 +943,34 @@ export async function generateStream(
 
   const inputTokens = estimateTokens(opts.prompt);
   const expectedOut = opts.expectedOutputTokens ?? 2000;
-  const estimate = estimateCost(task, model, opts.user.plan, inputTokens, expectedOut);
+  const allowPromo = isPromoEligibleModel(model);
+  const estimate = task || model.kind === 'image'
+    ? estimateCost(task, model, opts.user.plan, inputTokens, expectedOut)
+    : resolveTextPricePoints(model, {
+        inputTokens,
+        outputTokens: expectedOut,
+        plan: opts.user.plan,
+        vipTier: opts.user.vip_tier,
+      });
 
   if (estimate > 0 && opts.user.role !== 'admin') {
-    const balance = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(opts.user.id) as
-      | { points: number; quota_points: number }
-      | undefined;
-    if (!balance || balance.points + balance.quota_points < estimate) {
+    const balance = getUserSpendableBalance(opts.user.id, { allowPromo });
+    if (balance.total < estimate) {
       throw new AIError(
-        `积分不足。本任务预计消耗 ${estimate} 积分，当前余额 ${Math.round((balance?.points ?? 0) + (balance?.quota_points ?? 0))}。`,
+        `积分不足。本任务预计消耗 ${estimate} 积分，当前可用余额 ${Math.round(balance.total)}。`,
         'INSUFFICIENT'
       );
     }
   }
 
-  let charged = { quotaUsed: 0, pointsUsed: 0 };
+  let charged = zeroCharge();
   if (estimate > 0 && opts.user.role !== 'admin') {
-    charged = debitUser(opts.user, estimate, `${task?.name ?? opts.taskKey} · ${model.label}`);
+    charged = debitUser(opts.user, estimate, `${task?.name ?? opts.taskKey} · ${model.label}`, { allowPromo });
   }
 
   const fail = (err: unknown, note: string) => {
-    if (charged.quotaUsed || charged.pointsUsed) {
-      refundUser(opts.user.id, charged.quotaUsed, charged.pointsUsed, '生成中断 · 自动退还');
+    if (chargeTotal(charged) > 0) {
+      refundUser(opts.user.id, charged, '生成中断 · 自动退还');
     }
     db.prepare(
       `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, model_id, price_in, price_out, price_unit, tier, input_tokens, output_tokens, points, status, cache_hit, note)
@@ -970,27 +1062,14 @@ export async function generateStream(
     }
   }
 
-  const actualCost = textCostPoints(model, finalIn, finalOut, opts.user.plan);
-  if (opts.user.role !== 'admin') {
-    const diff = round3(actualCost - estimate);
-    if (diff > 0.005) {
-      try {
-        const extra = debitUser(opts.user, diff, `${task?.name ?? opts.taskKey} · 用量补扣`);
-        charged = { quotaUsed: charged.quotaUsed + extra.quotaUsed, pointsUsed: charged.pointsUsed + extra.pointsUsed };
-      } catch {
-        // 补扣失败不阻断产出，按预扣结算
-      }
-    } else if (diff < -0.005) {
-      const refundTotal = Math.min(round3(-diff), charged.quotaUsed + charged.pointsUsed);
-      const refundPoints = Math.min(refundTotal, charged.pointsUsed);
-      const refundQuota = Math.min(round3(refundTotal - refundPoints), charged.quotaUsed);
-      if (refundPoints + refundQuota > 0) {
-        refundUser(opts.user.id, refundQuota, refundPoints, '用量结算 · 退还差额');
-        charged.quotaUsed = round3(charged.quotaUsed - refundQuota);
-        charged.pointsUsed = round3(charged.pointsUsed - refundPoints);
-      }
-    }
-  }
+  const actualCost = resolveTextPricePoints(model, {
+    inputTokens: finalIn,
+    outputTokens: finalOut,
+    plan: opts.user.plan,
+    vipTier: opts.user.vip_tier,
+  });
+  const settled = settleChargeDiff(opts.user, model, charged, estimate, actualCost, task?.name ?? opts.taskKey);
+  charged = settled.charged;
 
   db.prepare(
     `INSERT INTO usage_logs (user_id, work_id, chapter_id, module, task_key, model_label, model_id, price_in, price_out, price_unit, tier, input_tokens, output_tokens, points, status, cache_hit, note)
@@ -1133,16 +1212,15 @@ export async function generateImage(
 
   const promptTokens = estimateTokens(opts.prompt);
   const estimate = imageTierCostPoints(tierPrice, user.plan, 1);
-  let charged = { quotaUsed: 0, pointsUsed: 0 };
+  const allowPromo = isPromoEligibleModel(model);
+  let charged = zeroCharge();
 
   if (estimate > 0 && user.role !== 'admin') {
-    const balance = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(user.id) as
-      | { points: number; quota_points: number }
-      | undefined;
-    if (!balance || balance.points + balance.quota_points < estimate) {
+    const balance = getUserSpendableBalance(user.id, { allowPromo });
+    if (balance.total < estimate) {
       throw new AIError(`积分不足。本次图片生成预计需要 ${estimate} 积分。`, 'INSUFFICIENT');
     }
-    charged = debitUser(user, estimate, `${task?.name ?? '图片生成'} · ${model.label} · ${tierNote}`);
+    charged = debitUser(user, estimate, `${task?.name ?? '图片生成'} · ${model.label} · ${tierNote}`, { allowPromo });
   }
 
   const logUsage = (status: string, note: string, points = 0, inputTokens = 0, outputTokens = 0) =>
@@ -1282,11 +1360,16 @@ export async function generateImage(
     if (b64) {
       buffer = Buffer.from(b64, 'base64');
     } else if (remoteUrl) {
-      // 部分厂商只回 URL，这里下载下来统一存本地，避免外链过期
-      const img = await fetch(remoteUrl, { signal: abortCtrl.signal });
-      if (!img.ok) throw new AIError('图片下载失败，请重试', 'BAD_RESPONSE');
-      buffer = Buffer.from(await img.arrayBuffer());
-      mime = img.headers.get('content-type') || 'image/png';
+      // 部分厂商只回 URL，这里下载下来统一存本地，避免外链过期。
+      // 走安全抓取层：公网地址校验（防 SSRF）、逐跳重定向、8MB 上限、15s 超时、
+      // 按文件头只收位图（拒 SVG），不再直接 fetch 上游给的任意地址。
+      try {
+        const img = await safeFetchImage(remoteUrl, { signal: abortCtrl.signal, maxBytes: 8 * 1024 * 1024 });
+        buffer = img.bytes;
+        mime = img.contentType;
+      } catch {
+        throw new AIError('图片下载失败，请重试', 'BAD_RESPONSE');
+      }
     }
     if (!buffer || buffer.length < 800) {
       throw new AIError('模型没有返回有效图片，请换一个图像模型或调整描述后重试', 'EMPTY_RESPONSE');
@@ -1302,8 +1385,8 @@ export async function generateImage(
     logUsage('success', `${opts.note ?? '封面生成'} · ${sizeNote}`, actualCost, usageIn || promptTokens, usageOut);
     return { buffer, mime, cost: actualCost, model: model.label };
   } catch (err) {
-    if (charged.quotaUsed || charged.pointsUsed) {
-      refundUser(user.id, charged.quotaUsed, charged.pointsUsed, '封面生成失败 · 自动退还');
+    if (chargeTotal(charged) > 0) {
+      refundUser(user.id, charged, '封面生成失败 · 自动退还');
     }
     const userAborted = !!opts.signal?.aborted;
     // 注意：超时是我们自己的 timer 触发的 abort，此时 opts.signal 并没有被中止，

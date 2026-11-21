@@ -15,9 +15,21 @@ const WRITE_API_PREFIX = [
 ];
 
 function clientIp(req: NextRequest): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) return forwarded.split(',')[0].trim();
-  return req.headers.get('x-real-ip') || 'local';
+  // 只有部署在自管反向代理之后、且显式设置 LJ_TRUST_PROXY=1 时才信任转发头，
+  // 并取链尾（最近一跳，反代看到的真实对端）。X-Forwarded-For 链首由客户端完全
+  // 可控，直接取首值等于没有限流；直连部署一律按本机处理。
+  if (process.env.LJ_TRUST_PROXY === '1') {
+    const forwarded = req.headers.get('x-forwarded-for');
+    if (forwarded) {
+      const hops = forwarded
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (hops.length) return hops[hops.length - 1];
+    }
+    return req.headers.get('x-real-ip') || 'local';
+  }
+  return 'local';
 }
 
 function isWriteMethod(method: string) {

@@ -3,23 +3,24 @@ import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { RegisterForm } from '@/components/auth/AuthForms';
 import { Logo } from '@/components/Logo';
+import { SpatialStage } from '@/components/space/SpatialStage';
 
 export default async function RegisterPage() {
   const user = await getCurrentUser();
   if (user) redirect('/app');
   return (
-    <div className="relative flex min-h-screen flex-col">
-      <div className="ambient" aria-hidden />
+    <div className="space-bg relative flex min-h-screen flex-col">
+      <SpatialStage />
       <header className="flex items-center justify-between px-6 py-5">
         <Link href="/">
-          <Logo />
+          <Logo dark />
         </Link>
-        <Link href="/login" className="text-[12px] text-ink-500 hover:text-ink-900">
+        <Link href="/login" className="text-[12px] text-white/60 transition hover:text-white">
           已有账号？登录
         </Link>
       </header>
       <div className="flex flex-1 items-center justify-center px-5 pb-16">
-        <div className="grid w-full max-w-4xl overflow-hidden rounded-[1.8rem] glass-strong md:grid-cols-[1fr_0.92fr]">
+        <div className="spatial-enter grid w-full max-w-4xl overflow-hidden rounded-[1.8rem] bg-[#fbfbfa]/95 shadow-[0_24px_70px_-24px_rgba(0,0,0,0.85)] ring-1 ring-white/20 md:grid-cols-[1fr_0.92fr]">
           <div className="p-8 sm:p-11">
             <RegisterForm />
           </div>
@@ -32,7 +33,7 @@ export default async function RegisterPage() {
                 <br />
                 是陪你写到完结。
               </p>
-              <div className="mt-8 space-y-4">
+              <div className="stagger mt-8 space-y-4">
                 {[
                   ['开书向导', '世界观、人物卡、力量体系、风格样本'],
                   ['正文六步循环', '按需检索 → 生成 → 人工改 → 回写'],

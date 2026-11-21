@@ -16,6 +16,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as fontkitModule from 'fontkit';
 import { safeFetch } from './safe-fetch';
+import { dataDir } from '../data-paths';
 import type { RankBook, RankRule } from './types';
 
 // fontkit 是纯 ESM 包：webpack/tsx 的 CJS 互操作下 default 可能为空，做一次兼容取命名空间
@@ -25,7 +26,7 @@ const OUT = 48;
 const DIFF_LIMIT = OUT * OUT * 0.1; // 与 Qbook 同阈值：10% 像素差
 const MAX_FONT_CANDIDATES = 3;
 
-const DATA_DIR = path.join(process.cwd(), 'data', 'rankscan');
+const DATA_DIR = path.join(dataDir(), 'rankscan');
 const FONT_DIR = path.join(DATA_DIR, 'fonts');
 const CACHE_FILE = path.join(DATA_DIR, 'pua-decoder.json');
 // 参照字体：思源黑体简体 Normal（Adobe 开源；约 16MB，下载一次缓存到 data/）

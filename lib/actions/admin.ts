@@ -17,6 +17,7 @@ import {
   type ProviderProtocol,
   type SaveProviderInput,
 } from '../model-cleanup';
+import { savePurchaseUrlsConfig, type PurchaseUrlsConfig } from '../purchase-urls';
 
 const MODEL_PROVIDERS = ['deepseek', 'openai', 'qwen', 'gemini', 'anthropic'];
 const UNIFIED_TIER = 'unified';
@@ -66,6 +67,15 @@ export async function adminUpdateModel(id: number, patch: Record<string, string 
       'capabilities',
       'supports_temperature',
       'token_field',
+      'min_plan',
+      'cost_in',
+      'cost_out',
+      'context_tier_threshold',
+      'price_in_long',
+      'price_out_long',
+      'price_cache_write',
+      'price_cache_read',
+      'peak_multiplier',
     ];
     const statusPatch = typeof patch.status === 'string' ? patch.status : null;
     for (const [k, v] of Object.entries(patch)) {
@@ -183,6 +193,168 @@ function syncDerivedRates(db: ReturnType<typeof getDb>, id: number) {
     db.prepare(
       `UPDATE models SET input_rate = 0, output_rate = 0, per1000 = 0, updated_at = datetime('now','localtime') WHERE id = ?`
     ).run(id);
+  }
+}
+
+export async function adminSavePurchaseUrls(input: Partial<PurchaseUrlsConfig>) {
+  try {
+    const a = await admin();
+    const saved = savePurchaseUrlsConfig(input);
+    getDb()
+      .prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '配置外链购买地址', ?)`)
+      .run(a.id, JSON.stringify({ globalUrl: saved.globalUrl, skuCount: Object.keys(saved.skuUrls).length }));
+    revalidatePath('/admin/pricing');
+    revalidatePath('/admin/coupons');
+    revalidatePath('/app/billing');
+    return { ok: true as const, config: saved };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
+/**
+ * 双向批量快速调价：
+ * - 支持涨价与降价（-80% ~ +300%），或一键还原至上游成本基线（reset_cost）；
+ * - 支持全量、按类型（text/image）、按供应商、或勾选指定模型子集调整；
+ * - 同步缩放主价、长上下文阶梯价、缓存读写价及图像清晰度档位价。
+ */
+export async function adminAdjustModelPrices(input: {
+  percent: number;
+  scope?: 'all' | 'text' | 'image' | 'selected';
+  modelIds?: number[];
+  provider?: string;
+  mode?: 'percent' | 'reset_cost';
+}) {
+  try {
+    const a = await admin();
+    const mode = input?.mode === 'reset_cost' ? 'reset_cost' : 'percent';
+    const percent = Number(input?.percent ?? 0);
+    if (mode === 'percent') {
+      if (!Number.isFinite(percent)) return { ok: false as const, error: '调价幅度无效' };
+      if (percent < -80 || percent > 300) return { ok: false as const, error: '调价幅度需在 -80% ~ +300% 之间' };
+    }
+    const scope =
+      input?.scope === 'text' || input?.scope === 'image' || input?.scope === 'selected' ? input.scope : 'all';
+    const selectedSet = new Set((input?.modelIds ?? []).map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0));
+    if (scope === 'selected' && selectedSet.size === 0) {
+      return { ok: false as const, error: '请先在下方列表勾选要调价的模型' };
+    }
+    const providerFilter = String(input?.provider ?? '').trim();
+    const factor = 1 + percent / 100;
+    const round4 = (v: number) => Math.round(v * 10000) / 10000;
+    const round3 = (v: number) => Math.round(v * 1000) / 1000;
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT id, provider, kind, price_in, price_out, cost_in, cost_out,
+                price_in_long, price_out_long, price_cache_write, price_cache_read, image_tiers
+         FROM models WHERE kind IN ('text', 'image')`
+      )
+      .all() as {
+      id: number;
+      provider: string;
+      kind: string;
+      price_in: number;
+      price_out: number;
+      cost_in: number;
+      cost_out: number;
+      price_in_long: number;
+      price_out_long: number;
+      price_cache_write: number;
+      price_cache_read: number;
+      image_tiers: string;
+    }[];
+
+    let updated = 0;
+    let belowCostCount = 0;
+    const tx = db.transaction(() => {
+      for (const row of rows) {
+        if (scope === 'selected' && !selectedSet.has(row.id)) continue;
+        if ((scope === 'text' || scope === 'image') && row.kind !== scope) continue;
+        if (providerFilter && row.provider !== providerFilter) continue;
+
+        if (row.kind === 'text') {
+          if (mode === 'reset_cost') {
+            if (!(row.cost_in > 0) || !(row.cost_out > 0)) continue;
+            db.prepare(
+              `UPDATE models SET price_in = ?, price_out = ?, updated_at = datetime('now','localtime') WHERE id = ?`
+            ).run(round4(row.cost_in), round4(row.cost_out), row.id);
+            syncDerivedRates(db, row.id);
+            updated += 1;
+            continue;
+          }
+          if (!(row.price_in > 0) || !(row.price_out > 0)) continue;
+          const nextIn = round4(row.price_in * factor);
+          const nextOut = round4(row.price_out * factor);
+          if (nextIn <= 0 || nextOut <= 0) continue;
+          const nextInLong = row.price_in_long > 0 ? round4(row.price_in_long * factor) : 0;
+          const nextOutLong = row.price_out_long > 0 ? round4(row.price_out_long * factor) : 0;
+          const nextCW = row.price_cache_write > 0 ? round4(row.price_cache_write * factor) : 0;
+          const nextCR = row.price_cache_read > 0 ? round4(row.price_cache_read * factor) : 0;
+          if ((row.cost_in > 0 && nextIn < row.cost_in) || (row.cost_out > 0 && nextOut < row.cost_out) || factor < 1) {
+            belowCostCount += 1;
+          }
+          db.prepare(
+            `UPDATE models
+             SET price_in = ?, price_out = ?, price_in_long = ?, price_out_long = ?,
+                 price_cache_write = ?, price_cache_read = ?, updated_at = datetime('now','localtime')
+             WHERE id = ?`
+          ).run(nextIn, nextOut, nextInLong, nextOutLong, nextCW, nextCR, row.id);
+          syncDerivedRates(db, row.id);
+          updated += 1;
+        } else {
+          if (mode === 'reset_cost') {
+            if (!(row.cost_in > 0)) continue;
+            const config = parseImageTierConfig(row.image_tiers);
+            const nextTiers = config.tiers.map((t, i) => (i === 0 ? { ...t, price: round3(row.cost_in) } : t));
+            const next = { ...config, tiers: nextTiers };
+            db.prepare(
+              `UPDATE models SET image_tiers = ?, price_in = ?, price_unit = 'per_image', image_tokens = 0,
+                      updated_at = datetime('now','localtime') WHERE id = ?`
+            ).run(serializeImageTierConfig(next), round3(row.cost_in), row.id);
+            updated += 1;
+            continue;
+          }
+          const config = parseImageTierConfig(row.image_tiers);
+          const priced = config.tiers.filter((t) => t.price > 0);
+          if (!priced.length) {
+            if (!(row.price_in > 0)) continue;
+            const nextIn = round3(row.price_in * factor);
+            if (nextIn <= 0) continue;
+            if ((row.cost_in > 0 && nextIn < row.cost_in) || factor < 1) belowCostCount += 1;
+            db.prepare(`UPDATE models SET price_in = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(
+              nextIn,
+              row.id
+            );
+            updated += 1;
+            continue;
+          }
+          const tiers = priced.map((t) => ({ ...t, price: round3(t.price * factor) }));
+          if (tiers.some((t) => !(t.price > 0))) continue;
+          const next = { ...config, tiers };
+          const lowest = lowestTierPrice(next);
+          if ((row.cost_in > 0 && lowest < row.cost_in) || factor < 1) belowCostCount += 1;
+          db.prepare(
+            `UPDATE models SET image_tiers = ?, price_in = ?, price_unit = 'per_image', image_tokens = 0,
+                    updated_at = datetime('now','localtime') WHERE id = ?`
+          ).run(serializeImageTierConfig(next), lowest, row.id);
+          updated += 1;
+        }
+      }
+    });
+    tx();
+
+    if (!updated) return { ok: false as const, error: '没有符合条件的已定价（或已填成本）模型' };
+    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '批量调整模型价格', ?)`).run(
+      a.id,
+      JSON.stringify({ mode, percent, scope, provider: providerFilter, selectedCount: selectedSet.size, updated, belowCostCount })
+    );
+    revalidatePath('/admin/pricing');
+    revalidatePath('/admin/models');
+    revalidatePath('/app/billing');
+    return { ok: true as const, updated, belowCostCount };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '调价失败' };
   }
 }
 
@@ -361,32 +533,162 @@ export async function adminActivateTemplate(id: number, key: string) {
   }
 }
 
+export async function adminSaveLotteryBudget(dailyBudget: number) {
+  try {
+    const a = await admin();
+    const clean = Math.max(100, Math.min(1_000_000, Math.round(Number(dailyBudget) || 0)));
+    const db = getDb();
+    db.prepare(`INSERT OR REPLACE INTO meta (k, v) VALUES ('lottery_daily_budget', ?)`).run(String(clean));
+    db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '配置抽奖日预算', ?)`).run(a.id, `${clean} 点/日`);
+    revalidatePath('/admin/coupons');
+    revalidatePath('/admin');
+    revalidatePath('/app/billing');
+    return { ok: true as const, budget: clean };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '保存失败' };
+  }
+}
+
 export async function adminAdjustUser(
   userId: number,
-  data: { pointsDelta?: number; plan?: string; role?: string; note?: string }
+  data: {
+    pointsDelta?: number;
+    quotaDelta?: number;
+    subQuotaDelta?: number;
+    promoDelta?: number;
+    plan?: string;
+    vipTier?: string;
+    vipDays?: number;
+    subTier?: string;
+    subDays?: number;
+    quotaResetCards?: number;
+    pointsResetCards?: number;
+    lotteryTicketsDelta?: number;
+    role?: string;
+    note?: string;
+  }
 ) {
   try {
     const a = await admin();
     const db = getDb();
     const target = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as any;
     if (!target) return { ok: false, error: '用户不存在' };
+
+    const { applySubscriptionTierInTx, applyVipTierInTx, grantUserCard } = await import('../subscription');
+    const { SUBSCRIPTION_PLANS, VIP_PLANS } = await import('../pricing');
+    const { addDays } = await import('../utils');
+
     const tx = db.transaction(() => {
+      const note = (data.note || '管理员手动调账').trim();
+      const promoExpiry = addDays(new Date(), 7).slice(0, 10);
+
       if (data.pointsDelta) {
         const updated = db
           .prepare(`UPDATE users SET points = points + ? WHERE id = ? AND points + ? >= 0 RETURNING points`)
           .get(data.pointsDelta, userId, data.pointsDelta) as { points: number } | undefined;
-        if (!updated) throw new Error('调账后积分不能为负数');
+        if (!updated) throw new Error('调账后永久积分不能为负数');
         db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'grant', ?, ?, ?)`).run(
           userId,
           data.pointsDelta,
           updated.points,
-          data.note || '管理员手动调账'
+          `${note}（永久算力池）`
         );
       }
-      if (data.plan && ['free', 'vip', 'svip'].includes(data.plan)) {
+
+      if (data.quotaDelta) {
+        const updated = db
+          .prepare(
+            `UPDATE users SET quota_points = quota_points + ? WHERE id = ? AND quota_points + ? >= 0 RETURNING points`
+          )
+          .get(data.quotaDelta, userId, data.quotaDelta) as { points: number } | undefined;
+        if (!updated) throw new Error('调账后 VIP 周期池不能为负数');
+        db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'grant', ?, ?, ?)`).run(
+          userId,
+          data.quotaDelta,
+          updated.points,
+          `${note}（VIP 周期池）`
+        );
+      }
+
+      if (data.subQuotaDelta) {
+        const updated = db
+          .prepare(
+            `UPDATE users SET sub_quota_points = sub_quota_points + ? WHERE id = ? AND sub_quota_points + ? >= 0 RETURNING points`
+          )
+          .get(data.subQuotaDelta, userId, data.subQuotaDelta) as { points: number } | undefined;
+        if (!updated) throw new Error('调账后订阅窗口池不能为负数');
+        db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'grant', ?, ?, ?)`).run(
+          userId,
+          data.subQuotaDelta,
+          updated.points,
+          `${note}（订阅窗口池）`
+        );
+      }
+
+      if (data.promoDelta) {
+        const updated = db
+          .prepare(
+            `UPDATE users
+             SET promo_points = promo_points + ?,
+                 promo_expires_at = CASE WHEN ? > 0 AND (promo_expires_at IS NULL OR promo_expires_at < ?) THEN ? ELSE promo_expires_at END
+             WHERE id = ? AND promo_points + ? >= 0 RETURNING points`
+          )
+          .get(data.promoDelta, data.promoDelta, promoExpiry, promoExpiry, userId, data.promoDelta) as
+          | { points: number }
+          | undefined;
+        if (!updated) throw new Error('调账后限时体验池不能为负数');
+        db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'grant', ?, ?, ?)`).run(
+          userId,
+          data.promoDelta,
+          updated.points,
+          `${note}（限时体验池）`
+        );
+      }
+
+      if (data.vipTier && data.vipTier !== 'unchanged') {
+        if (data.vipTier === 'free') {
+          db.prepare(
+            `UPDATE users SET vip_tier = 'free', plan = CASE WHEN sub_tier IN ('sub_pro','sub_max','sub_ultra') THEN 'svip' WHEN sub_tier = 'sub_lite' THEN 'vip' ELSE 'free' END, plan_expires_at = NULL, quota_points = 0 WHERE id = ?`
+          ).run(userId);
+        } else if (data.vipTier in VIP_PLANS) {
+          const days = Math.max(1, Math.round(Number(data.vipDays) || 30));
+          applyVipTierInTx(userId, data.vipTier as keyof typeof VIP_PLANS, days, note);
+        }
+      } else if (data.plan && ['free', 'vip', 'svip'].includes(data.plan)) {
         db.prepare(`UPDATE users SET plan = ? WHERE id = ?`).run(data.plan, userId);
       }
-      if (data.role && ['user', 'admin'].includes(data.role)) {
+
+      if (data.subTier && data.subTier !== 'unchanged') {
+        if (data.subTier === 'none') {
+          db.prepare(
+            `UPDATE users SET sub_tier = 'none', sub_expires_at = NULL, sub_quota_points = 0, sub_quota_cap = 0, sub_refresh_date = NULL, sub_window_reset_at = NULL WHERE id = ?`
+          ).run(userId);
+        } else if (data.subTier in SUBSCRIPTION_PLANS) {
+          const days = Math.max(1, Math.round(Number(data.subDays) || 30));
+          applySubscriptionTierInTx(userId, data.subTier as keyof typeof SUBSCRIPTION_PLANS, days, note);
+        }
+      }
+
+      if (data.quotaResetCards && data.quotaResetCards > 0) {
+        grantUserCard(userId, 'quota_reset', Math.round(data.quotaResetCards), `后台发放 · ${note}`);
+      }
+      if (data.pointsResetCards && data.pointsResetCards > 0) {
+        grantUserCard(userId, 'points_reset', Math.round(data.pointsResetCards), `后台发放 · ${note}`);
+      }
+      if (data.lotteryTicketsDelta) {
+        const updated = db
+          .prepare(
+            `UPDATE users SET lottery_tickets = lottery_tickets + ? WHERE id = ? AND lottery_tickets + ? >= 0 RETURNING lottery_tickets`
+          )
+          .get(Math.round(data.lotteryTicketsDelta), userId, Math.round(data.lotteryTicketsDelta));
+        if (!updated) throw new Error('调整后抽奖券不能为负数');
+      }
+
+      if (data.role && ['user', 'admin'].includes(data.role) && data.role !== target.role) {
+        if (target.role === 'admin' && data.role === 'user') {
+          const adminCount = (db.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin'`).get() as { n: number }).n;
+          if (adminCount <= 1) throw new Error('系统至少保留 1 位管理员，不能撤销最后一位管理员权限');
+        }
         db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(data.role, userId);
       }
     });
@@ -397,6 +699,8 @@ export async function adminAdjustUser(
     );
     revalidatePath('/admin/users');
     revalidatePath('/admin');
+    revalidatePath('/app');
+    revalidatePath('/app/billing');
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '操作失败' };
@@ -660,5 +964,26 @@ export async function adminProbeEnabledModels(): Promise<ProbeActionResult> {
     return { ok: true, results, summary };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '批量探测失败' };
+  }
+}
+
+/**
+ * 发布价格版本（方案 6.38.8 / 6.35.9）。
+ * 只冻结当前价目表，不改任何价格——调价与发布分开，避免「点了发布顺便改了价」。
+ */
+export async function adminPublishPriceVersion(label?: string, note?: string) {
+  try {
+    const a = await admin();
+    const { publishPriceVersion } = await import('../pricing-center');
+    const r = publishPriceVersion({ label, note, publishedBy: a.id });
+    if (!r.ok) return r;
+    getDb()
+      .prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '发布价格版本', ?)`)
+      .run(a.id, JSON.stringify({ id: r.id, taskCount: r.taskCount, modelCount: r.modelCount, note: note || '' }));
+    revalidatePath('/admin/models');
+    revalidatePath('/app/billing');
+    return r;
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '发布失败' };
   }
 }

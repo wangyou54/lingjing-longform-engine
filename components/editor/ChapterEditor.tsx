@@ -26,7 +26,6 @@ import {
   ChevronRight,
   Copy,
   RotateCcw,
-  CornerDownLeft,
   AlertTriangle,
   FileText,
   Gauge,
@@ -74,9 +73,10 @@ import type { AssistMode } from '@/lib/ai/cowrite';
 import { POLISH_DIRECTIONS, CONTINUE_DIRECTIONS, CONTINUE_WORD_OPTIONS } from '@/lib/ai/writing-directions';
 import { ConfirmButton, Modal } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
-import { Badge, Card, EmptyState, PageHeader, Progress, SectionHeading } from '@/components/ui/primitives';
+import { Badge, Card, EmptyState, PageHeader, SectionHeading } from '@/components/ui/primitives';
 import { PLAN_INFO } from '@/lib/pricing';
-import { cn, countWords, fmt, parseJSON, wordDiff, timeAgo } from '@/lib/utils';
+import { emitSpatialPulse } from '@/lib/spatial-events';
+import { cn, countWords, fmt, wordDiff, timeAgo } from '@/lib/utils';
 
 interface EditorProps {
   work: { id: number; title: string; tone: string; pov: string; chapter_words: number; locked_model: string | null; platform: string };
@@ -137,6 +137,34 @@ interface EditorProps {
 
 type PanelTab = 'context' | 'prompt' | 'summary' | 'check' | 'trace' | 'versions' | 'comments';
 
+/** 目标进度环：字数越接近目标，环越满；达标转玉色并点亮圆心 */
+function TargetRing({ words, max }: { words: number; max: number }) {
+  const pct = Math.min(1, words / Math.max(1, max));
+  const R = 8.5;
+  const C = 2 * Math.PI * R;
+  const done = pct >= 1;
+  return (
+    <span className="relative inline-flex h-[22px] w-[22px] items-center justify-center" title={`目标 ${max} 字`}>
+      <svg viewBox="0 0 22 22" className="h-[22px] w-[22px] -rotate-90">
+        <circle cx="11" cy="11" r={R} fill="none" stroke="rgba(23,23,28,0.1)" strokeWidth="2.4" />
+        <circle
+          className="target-ring-value"
+          cx="11"
+          cy="11"
+          r={R}
+          fill="none"
+          stroke={done ? '#418a71' : 'rgba(23,23,28,0.72)'}
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeDasharray={C}
+          strokeDashoffset={C * (1 - pct)}
+        />
+      </svg>
+      {done && <span className="absolute h-1 w-1 rounded-full bg-jade-600 shadow-[0_0_6px_rgba(65,138,113,0.8)]" aria-hidden />}
+    </span>
+  );
+}
+
 /** 标题里自带「第N章」时，错误条里不要再拼一遍 */
 function chapterNameForEditor(title: string) {
   return title.replace(/^第\s*\d+\s*章[\s·:：.-]*/, '').trim() || title;
@@ -158,7 +186,7 @@ interface SummaryState {
   fout: string;
 }
 
-function initSummary(summary: EditorProps['summary'], chapter: Chapter): SummaryState {
+function initSummary(summary: EditorProps['summary']): SummaryState {
   if (!summary) {
     return { core_event: '', time_span: '', changes: [], entities: [], reveals: [], fin: '', fout: '' };
   }
@@ -182,7 +210,7 @@ function initSummary(summary: EditorProps['summary'], chapter: Chapter): Summary
 }
 
 export default function ChapterEditor(props: EditorProps) {
-  const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, skillsPool = [], mountedSkills = [], tasks, user, characters, readOnly, canDelete } = props;
+  const { work, chapter, volume, prev, next, blocks, prompt, templateVersion, stats, versions, comments, models, skillsPool = [], mountedSkills = [], tasks, user, readOnly, canDelete } = props;
   const canEdit = props.canEdit ?? !readOnly;
   const canReview = props.canReview ?? false;
   const canFinalize = props.canFinalize ?? !readOnly;
@@ -203,7 +231,7 @@ export default function ChapterEditor(props: EditorProps) {
   const [inputFocused, setInputFocused] = useState(false);
   const [savedAt, setSavedAt] = useState('');
   const [saveError, setSaveError] = useState('');
-  const [summaryState, setSummaryState] = useState<SummaryState>(initSummary(props.summary, chapter));
+  const [summaryState, setSummaryState] = useState<SummaryState>(initSummary(props.summary));
   const [summaryConfirmed, setSummaryConfirmed] = useState(!!props.summary?.confirmed);
   const [checks, setChecks] = useState<any[] | null>(null);
   const [polishOpen, setPolishOpen] = useState(false);
@@ -213,6 +241,14 @@ export default function ChapterEditor(props: EditorProps) {
   const [fontSize, setFontSize] = useState(16.5);
   const [lineHeight, setLineHeight] = useState(2.05);
   const [focusMode, setFocusMode] = useState(false);
+  // 沉浸深度：打字时两侧舱壁向后退，停笔 2.2s 回位——3D 是写作体验的一部分
+  const [writing, setWriting] = useState(false);
+  const writingTimer = useRef<number | null>(null);
+  const pokeWriting = () => {
+    setWriting(true);
+    if (writingTimer.current) window.clearTimeout(writingTimer.current);
+    writingTimer.current = window.setTimeout(() => setWriting(false), 2200);
+  };
   const [polishScope, setPolishScope] = useState<'chapter' | 'selection'>('chapter');
   const [polishRange, setPolishRange] = useState({ start: 0, end: 0 });
   const [polishMode, setPolishMode] = useState<'polish' | 'expand' | 'refine'>('polish');
@@ -325,7 +361,6 @@ export default function ChapterEditor(props: EditorProps) {
     streamingRef.current = streaming;
   }, [streaming]);
 
-  const selectedModel = models.find((m) => m.id === modelId) || models[0];
   const discount = user.role === 'admin' ? 1 : PLAN_INFO[user.plan as keyof typeof PLAN_INFO]?.discount ?? 1;
   const estimate = useMemo(() => {
     if (!tasks.write) return 0;
@@ -352,9 +387,9 @@ export default function ChapterEditor(props: EditorProps) {
   }, [comments]);
   // 与写作台的胶囊控件同一套尺寸：11px 字号、无阴影、hairline 描边、移动端 40px 触摸目标
   const aiPill =
-    'flex shrink-0 items-center gap-1 rounded-full bg-white/55 px-3 py-1.5 text-[11px] text-ink-600 hairline transition hover:bg-white hover:text-ink-900 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-[40px]';
+    'ai-pill flex shrink-0 items-center gap-1 rounded-full bg-white/55 px-3 py-1.5 text-[11px] text-ink-600 hairline transition hover:bg-white hover:text-ink-900 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-[40px]';
   const aiPillPrimary =
-    'flex shrink-0 items-center gap-1 rounded-full bg-ink-900 px-3.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-[40px]';
+    'ai-pill-primary flex shrink-0 items-center gap-1 rounded-full bg-ink-900 px-3.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-ink-800 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-[40px]';
   const miniAction =
     'flex items-center gap-1 rounded-full bg-white/55 px-2.5 py-1 text-[11px] text-ink-500 hairline transition hover:bg-white hover:text-ink-900 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-h-[40px]';
 
@@ -470,6 +505,7 @@ export default function ChapterEditor(props: EditorProps) {
     if (dirtyRef.current) await persist(false, true);
     generatingRef.current = true;
     setStreaming(true);
+    emitSpatialPulse('ai');
     setStreamText('');
     setStatusText('正在按需检索记忆库…');
     setGenMeta(null);
@@ -528,6 +564,7 @@ export default function ChapterEditor(props: EditorProps) {
       setSummaryConfirmed(false);
       setChecks(null);
       setPanel('summary');
+      emitSpatialPulse('ok');
       toast(`初稿已生成，写入草稿与版本历史`, 'success');
       router.refresh();
     } catch (e) {
@@ -537,6 +574,7 @@ export default function ChapterEditor(props: EditorProps) {
         const message = e instanceof Error ? e.message : '生成失败';
         const code = (e as { code?: string } | undefined)?.code;
         setGenError({ message, code });
+        emitSpatialPulse('warn');
         toast(message, 'error');
       }
     } finally {
@@ -1249,7 +1287,7 @@ export default function ChapterEditor(props: EditorProps) {
   }
 
   return (
-    <div className="pb-12 lg:pb-0">
+    <div className="rounded-[1.75rem] bg-[#fbfbfa] p-4 pb-12 text-ink shadow-[0_36px_90px_-44px_rgba(0,0,0,0.9)] ring-1 ring-white/10 sm:p-5 lg:p-6 lg:pb-8">
       <div className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] text-ink-400">
         <Link href={`/app/works/${work.id}?tab=write`} className="inline-flex w-fit items-center gap-1.5 transition hover:text-ink-800">
           <ArrowLeft size={12} /> 写作台
@@ -1420,8 +1458,8 @@ export default function ChapterEditor(props: EditorProps) {
         </div>
       </div>
 
-      <div className={cn('grid gap-4', !focusMode && 'lg:grid-cols-[minmax(0,1fr)_320px]')}>
-        <Card className="!p-0 overflow-hidden">
+      <div className={cn('grid grid-cols-1 min-w-0 gap-4 editor-stage', (writing || focusMode) && 'is-deep', !focusMode && 'lg:grid-cols-[minmax(0,1fr)_320px]')}>
+        <Card className="editor-paper !p-0 overflow-hidden min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink-900/[0.06] px-5 py-3">
             <PillNav
               ariaLabel="编辑与阅读模式"
@@ -1478,9 +1516,9 @@ export default function ChapterEditor(props: EditorProps) {
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="hidden items-center gap-2.5 sm:flex">
+                <span className="hidden items-center gap-2 sm:flex">
                   <span>目标</span>
-                  <Progress value={words} max={work.chapter_words} className="!w-16" />
+                  <TargetRing words={words} max={work.chapter_words} />
                   <span className="num">{Math.round((words / Math.max(1, work.chapter_words)) * 100)}%</span>
                 </span>
                 <span className="flex items-center gap-1">
@@ -1609,6 +1647,7 @@ export default function ChapterEditor(props: EditorProps) {
                   if (streaming || isFinal || readOnly) return;
                   setContent(e.target.value);
                   setDirty(true);
+                  pokeWriting();
                   if (aiUndo) setAiUndo(null);
                 }}
                 onFocus={() => setInputFocused(true)}
@@ -1671,7 +1710,7 @@ export default function ChapterEditor(props: EditorProps) {
         </Card>
 
         {!focusMode && (
-        <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start lg:max-h-[calc(100vh-32px)] lg:overflow-y-auto lg:pr-1">
+        <aside className="editor-side space-y-4 lg:sticky lg:top-4 lg:self-start lg:max-h-[calc(100vh-32px)] lg:overflow-y-auto lg:pr-1">
           <Card>
             <SectionHeading title="生成初稿" desc="一次生成整章，按当前上下文组装提示词" />
             <div className="space-y-3">
@@ -1739,7 +1778,7 @@ export default function ChapterEditor(props: EditorProps) {
                   <Square size={13} /> 停止生成（积分退回）
                 </button>
               ) : (
-                <button onClick={() => generate()} className="btn-primary w-full">
+                <button onClick={() => generate()} className="ai-charge btn-primary w-full">
                   <Sparkles size={14} /> {content ? '重新生成整章' : '生成整章初稿'}
                 </button>
               )}
@@ -2608,17 +2647,19 @@ function ContextPanel({ stats, blocks }: { stats: EditorProps['stats']; blocks: 
               {stats.budget.totalChars} 字 · {fmt(stats.budget.totalTokens)} tokens
             </span>
           </div>
-          <div className="mt-2 space-y-1.5">
+          <div className="mt-2 space-y-1.5 ctx-budget">
             {stats.budget.sections.map((s) => (
               <div key={s.key} className="flex items-center gap-2 text-[11px]">
                 <span className="w-[72px] shrink-0 truncate text-ink-600" title={s.label}>
                   {SHORT_LABEL[s.key] || s.label}
                 </span>
-                <div className="h-1 flex-1 overflow-hidden rounded-full bg-ink-900/[0.06]">
+                <div className="h-1 flex-1 rounded-full bg-ink-900/[0.06]">
                   <div
-                    className={cn('h-full rounded-full', s.trimmed ? 'bg-seal-500' : 'bg-ink-900/50')}
+                    className={cn('bar relative h-full rounded-full', s.trimmed ? 'bar-hot bg-seal-500' : 'bg-ink-900/50')}
                     style={{ width: `${Math.min(100, (s.chars / Math.max(1, s.budget)) * 100)}%` }}
-                  />
+                  >
+                    <span className="tip" aria-hidden />
+                  </div>
                 </div>
                 <span className={cn('num w-[64px] shrink-0 text-right', s.trimmed ? 'text-seal-500' : 'text-ink-500')}>
                   {s.chars}/{s.budget}

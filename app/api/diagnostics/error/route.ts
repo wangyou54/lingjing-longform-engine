@@ -1,3 +1,4 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
@@ -19,9 +20,10 @@ function clip(value: unknown, max: number): string {
 export async function POST(req: Request) {
   let body: unknown = null;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ ok: false, error: '请求格式错误' }, { status: 400 });
+    body = await readJsonLimited(req, 64_000);
+  } catch (e) {
+    const tooLarge = e instanceof BodyTooLargeError;
+    return NextResponse.json({ ok: false, error: tooLarge ? '请求体过大' : '请求格式错误' }, { status: tooLarge ? 413 : 400 });
   }
   const raw = (body ?? {}) as Record<string, unknown>;
   const entry = {

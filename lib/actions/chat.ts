@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { getDb } from '../db';
+import { recordWriteIntent } from '../write-intent';
 import { assertWorkOwner, getCurrentUser } from '../auth';
 import { generate, generateStream } from '../ai/gateway';
 import { generatePrepDraft } from '../ai/prep';
@@ -325,6 +326,18 @@ export async function applyChatProposalAction(
     }
     const saved = await saveChapterContentAction(chapter.id, next, false);
     if (!saved.ok) return { ok: false, error: saved.error || '写入失败' };
+    recordWriteIntent({
+      workId,
+      userId: u.id,
+      source: 'chat',
+      kind: 'chapter_body',
+      targetType: 'chapter',
+      targetId: chapter.id,
+      targetLabel: `第 ${chapter.idx} 章正文`,
+      before: JSON.stringify({ draft: body }),
+      after: JSON.stringify({ draft: next }),
+      meta: { mode: opts.mode, messageId },
+    });
     db.prepare(`UPDATE chat_messages SET proposal_status = 'applied' WHERE id = ?`).run(messageId);
     logActivity(
       workId,
@@ -406,11 +419,20 @@ export async function acceptChatAction(workId: number, messageId: number, action
     let detail = '';
     if (action.type === 'rule_add') {
       const payload = action.payload || {};
-      db.prepare(`INSERT INTO world_rules (work_id, category, content, rule_type, referenced) VALUES (?, ?, ?, 'blank', 0)`).run(
+      const info = db
+        .prepare(`INSERT INTO world_rules (work_id, category, content, rule_type, referenced) VALUES (?, ?, ?, 'blank', 0)`)
+        .run(workId, payload.category || '留白', payload.content || action.summary || '新增规则');
+      recordWriteIntent({
         workId,
-        payload.category || '留白',
-        payload.content || action.summary || '新增规则',
-      );
+        userId: u.id,
+        source: 'chat',
+        kind: 'rule_add',
+        targetType: 'world_rule',
+        targetId: Number(info.lastInsertRowid),
+        targetLabel: payload.category || '留白',
+        before: '{}',
+        after: JSON.stringify({ content: payload.content || action.summary || '' }),
+      });
       detail = '已写入世界观规则（留白区）';
     } else if (action.type === 'character_update') {
       const target = action.target || action.payload?.name;
@@ -426,6 +448,17 @@ export async function acceptChatAction(workId: number, messageId: number, action
         JSON.stringify(merged),
         ch.id
       );
+      recordWriteIntent({
+        workId,
+        userId: u.id,
+        source: 'chat',
+        kind: 'character_update',
+        targetType: 'character',
+        targetId: ch.id,
+        targetLabel: target,
+        before: JSON.stringify({ profile: ch.profile, current_state: ch.current_state }),
+        after: JSON.stringify({ profile: JSON.stringify(merged) }),
+      });
       detail = `已更新角色「${target}」的档案`;
     } else if (action.type === 'chapter_update') {
       const idx = chapterIdxFrom(action.target || '') ?? chapterIdxFrom(action.summary || '');
@@ -437,6 +470,17 @@ export async function acceptChatAction(workId: number, messageId: number, action
       const before = ch.task_card;
       const after = `${ch.task_card ? ch.task_card + '；' : ''}${instruction}`;
       db.prepare(`UPDATE chapters SET task_card = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(after, ch.id);
+      recordWriteIntent({
+        workId,
+        userId: u.id,
+        source: 'chat',
+        kind: 'chapter_task',
+        targetType: 'chapter',
+        targetId: ch.id,
+        targetLabel: `第 ${ch.idx} 章任务卡`,
+        before: JSON.stringify({ task_card: before }),
+        after: JSON.stringify({ task_card: after }),
+      });
       action.before = before;
       action.after = after;
       detail = `已更新第 ${ch.idx} 章任务卡`;

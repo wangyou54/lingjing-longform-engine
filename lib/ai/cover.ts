@@ -22,10 +22,12 @@ import {
   type CoverTitlePosition,
 } from '../cover-art';
 import { strictJSON } from './prep';
+import { dataDir } from '../data-paths';
+import { archiveCoverVersion } from '../cover-versions';
 
 export { COVER_SIZE, COVER_SIZES, COVER_STYLES, coverStyleHint, coverStyleLabel };
 
-const COVER_DIR = path.join(process.cwd(), 'data', 'covers');
+const COVER_DIR = path.join(dataDir(), 'covers');
 
 /** 校验图片真实类型：不信任前端给的 MIME，按文件头判断 */
 export function sniffImageMime(buffer: Buffer): string | null {
@@ -260,7 +262,7 @@ export async function generateCoverImage(
   });
 
   const url = saveCoverFile(workId, result.buffer, result.mime);
-  removeCoverFile(work.cover_url);
+  archiveCoverVersion(workId, work.cover_url, 'AI 生成前封面');
   db.prepare(`UPDATE works SET cover_url = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(url, workId);
 
   return { url, cost: result.cost, model: result.model };

@@ -11,7 +11,7 @@
  * Edge 不存在/启动失败时抛 BrowserUnavailableError，调用方回落到原行为。
  */
 
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { chromium, type Browser } from 'playwright-core';
 
 export class BrowserUnavailableError extends Error {
   constructor(message: string) {
@@ -26,8 +26,6 @@ export class ChallengePersistError extends Error {
     this.name = 'ChallengePersistError';
   }
 }
-
-const ACCESS_CONTROL_STATUSES = new Set([401, 403, 429]);
 
 let headlessBrowser: Browser | null = null;
 let headlessLaunching: Promise<Browser> | null = null;

@@ -1,9 +1,10 @@
 'use client';
 
-import { Component, type ReactNode } from 'react';
+import { Component, useEffect, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import type { WorkspaceData } from '@/lib/workspace';
+import { emitSpatialPulse } from '@/lib/spatial-events';
 import { SkeletonCard } from '@/components/ui/Skeleton';
 
 /** 切换 Tab 时的占位：保持与真实卡片同尺寸，避免切换瞬间跳版 */
@@ -32,6 +33,7 @@ const ChatTab = dynamic(() => import('./ChatTab'), { loading: TabSkeleton });
 const TeamTab = dynamic(() => import('./TeamTab'), { loading: TabSkeleton });
 const PublishTab = dynamic(() => import('./PublishTab'), { loading: TabSkeleton });
 const LongformTab = dynamic(() => import('./LongformTab'), { loading: TabSkeleton });
+const MapWorkbench = dynamic(() => import('./MapWorkbench'), { loading: TabSkeleton });
 
 const TAB_LABELS: Record<string, string> = {
   overview: '总览',
@@ -41,6 +43,7 @@ const TAB_LABELS: Record<string, string> = {
   outline: '大纲规划',
   storyline: '故事线',
   longform: '长线',
+  map: '地图与势力',
   write: '写作台',
   quality: '质量防线',
   continuation: '续写中心',
@@ -137,6 +140,9 @@ export function WorkspaceTabs({
     case 'longform':
       content = <LongformTab data={data} />;
       break;
+    case 'map':
+      content = <MapWorkbench data={data} />;
+      break;
     case 'write':
       content = <WriteTab data={data} />;
       break;
@@ -163,9 +169,15 @@ export function WorkspaceTabs({
   }
 
   const key = Object.prototype.hasOwnProperty.call(TAB_LABELS, tab) ? tab : 'overview';
+  useEffect(() => {
+    emitSpatialPulse('ai');
+  }, [key]);
+
   return (
     <TabErrorBoundary key={key} label={TAB_LABELS[key]} workId={data.work.id}>
-      {content}
+      <div key={key} className="spatial-enter">
+        {content}
+      </div>
     </TabErrorBoundary>
   );
 }

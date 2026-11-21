@@ -6,6 +6,7 @@ import { useState, useTransition } from 'react';
 import { ArrowRight, BookOpen, Check, ChevronRight, Loader2, Sparkles, X } from 'lucide-react';
 import { completeOnboardingAction } from '@/lib/actions/onboarding';
 import { cn } from '@/lib/utils';
+import { useExitMount } from '@/components/ui/useExitMount';
 
 export interface OnboardingStep {
   key: string;
@@ -31,8 +32,10 @@ export default function OnboardingGuide({
   const [pending, start] = useTransition();
   const router = useRouter();
   const doneCount = steps.filter((s) => s.done).length;
+  // 关闭先播退场（veilOut + popOut），动画结束才卸载
+  const show = useExitMount(open, 200);
 
-  if (!open) return null;
+  if (!show) return null;
 
   const finish = () =>
     start(async () => {
@@ -44,9 +47,19 @@ export default function OnboardingGuide({
     });
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-end justify-center bg-ink-900/25 p-4 backdrop-blur-sm sm:items-center">
-      <div className="absolute inset-0" onClick={() => setOpen(false)} aria-hidden />
-      <div className="glass-strong relative w-full max-w-2xl overflow-hidden rounded-[1.6rem] animate-fadeUp">
+    <div
+      className={cn(
+        'fixed inset-0 z-[75] flex items-end justify-center bg-ink-900/25 p-4 backdrop-blur-sm sm:items-center',
+        !open && 'pointer-events-none'
+      )}
+    >
+      <div className={cn('absolute inset-0', open ? 'animate-fadeIn' : 'anim-veil-out')} onClick={() => setOpen(false)} aria-hidden />
+      <div
+        className={cn(
+          'glass-strong relative w-full max-w-2xl overflow-hidden rounded-[1.6rem]',
+          open ? 'animate-popIn' : 'anim-pop-out'
+        )}
+      >
         <div className="flex items-start justify-between gap-4 border-b border-ink-900/[0.07] px-6 py-5">
           <div>
             <p className="text-[9.5px] font-medium uppercase tracking-[0.18em] text-ink-400">First book</p>

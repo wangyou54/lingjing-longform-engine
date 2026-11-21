@@ -1,9 +1,9 @@
 import { getDb } from './db';
 import type { WorkActivity } from './types';
-import { ACTIVITY_LABEL, type ActivityAction } from './activity-labels';
+import type { ActivityAction } from './activity-labels';
 
-export { ACTIVITY_LABEL };
-export type { ActivityAction };
+export { ACTIVITY_LABEL } from './activity-labels';
+export type { ActivityAction } from './activity-labels';
 
 export function logActivity(
   workId: number,

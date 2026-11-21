@@ -1,3 +1,4 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextRequest } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { runAssist } from '@/lib/ai/cowrite';
@@ -17,9 +18,10 @@ export async function POST(req: NextRequest) {
 
   let body: any;
   try {
-    body = await req.json();
-  } catch {
-    return new Response('请求格式错误', { status: 400 });
+    body = await readJsonLimited(req, 512_000);
+  } catch (e) {
+    const tooLarge = e instanceof BodyTooLargeError;
+    return new Response(tooLarge ? '请求体过大' : '请求格式错误', { status: tooLarge ? 413 : 400 });
   }
 
   const workId = Number(body.workId);

@@ -10,7 +10,6 @@ import {
   Circle,
   AlertTriangle,
   ChevronRight,
-  Layers,
   GitBranch,
   Clock3,
   BookOpen,
@@ -27,7 +26,9 @@ import { ConfirmButton } from '@/components/ui/Modal';
 import { useToast } from '@/components/ui/Toast';
 import { deleteWork } from '@/lib/actions/work';
 import { markNotificationsReadAction } from '@/lib/actions/notifications';
-import { countWords, fmt, timeAgo, parseJSON } from '@/lib/utils';
+import { fmt, timeAgo, parseJSON } from '@/lib/utils';
+import JourneyCard from './JourneyCard';
+import { RescuePanel } from './RescuePanel';
 
 const STATUS_LABEL: Record<string, string> = {
   empty: '待写',
@@ -124,6 +125,11 @@ export default function OverviewTab({ data }: { data: WorkspaceData }) {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_330px]">
         <div className="space-y-4">
+          <JourneyCard data={data} />
+
+          {/* 断更急救（方案 6.42.3）：只在断更/卡文时展开，正常时只占一行 */}
+          <RescuePanel workId={data.work.id} />
+
           <Card className="!p-4">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ink-900/[0.05] text-ink-600">

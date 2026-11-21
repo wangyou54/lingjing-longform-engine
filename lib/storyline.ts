@@ -403,6 +403,7 @@ export function buildStorylineSkeleton(workId: number): SkeletonResult {
 
   let created = 0;
   let updated = 0;
+  snapshotStorylines(workId, '从大纲生成骨架');
   const tx = db.transaction(() => {
     for (const draft of drafts) {
       const existing = db
@@ -463,6 +464,7 @@ export interface StorylineInput {
 
 export function createStoryline(workId: number, input: StorylineInput) {
   const db = getDb();
+  snapshotStorylines(workId, '新建故事线');
   const type = pick(input.type, TYPES, 'sub');
   const title = textOf(input.title, type === 'main' ? '主线' : '新支线', 60);
   const summary = textOf(input.summary, '', 240);
@@ -482,6 +484,7 @@ export function createStoryline(workId: number, input: StorylineInput) {
 
 export function updateStoryline(workId: number, id: number, patch: StorylineInput) {
   const db = getDb();
+  snapshotStorylines(workId, '编辑故事线');
   const sets: string[] = [];
   const values: unknown[] = [];
   if (patch.title !== undefined) {
@@ -513,6 +516,7 @@ export function updateStoryline(workId: number, id: number, patch: StorylineInpu
 
 export function deleteStoryline(workId: number, id: number) {
   const db = getDb();
+  snapshotStorylines(workId, '删除故事线');
   db.transaction(() => {
     db.prepare(`DELETE FROM storyline_nodes WHERE storyline_id = ? AND work_id = ?`).run(id, workId);
     db.prepare(`DELETE FROM storylines WHERE id = ? AND work_id = ?`).run(id, workId);
@@ -536,6 +540,7 @@ export function createNode(workId: number, storylineId: number, input: NodeInput
     .prepare(`SELECT id FROM storylines WHERE id = ? AND work_id = ?`)
     .get(storylineId, workId) as { id: number } | undefined;
   if (!owner) throw new Error('故事线不存在');
+  snapshotStorylines(workId, '新建节点');
 
   const start = intOf(input.start_chapter, 1, 1, 9999);
   const end = Math.max(start, intOf(input.end_chapter, start, 1, 9999));
@@ -571,6 +576,7 @@ export function updateNode(workId: number, id: number, patch: NodeInput) {
     .prepare(`SELECT * FROM storyline_nodes WHERE id = ? AND work_id = ?`)
     .get(id, workId) as StorylineNode | undefined;
   if (!current) throw new Error('节点不存在');
+  snapshotStorylines(workId, '编辑节点');
 
   const start =
     patch.start_chapter !== undefined
@@ -619,6 +625,7 @@ export function updateNode(workId: number, id: number, patch: NodeInput) {
 }
 
 export function deleteNode(workId: number, id: number) {
+  snapshotStorylines(workId, '删除节点');
   getDb().prepare(`DELETE FROM storyline_nodes WHERE id = ? AND work_id = ?`).run(id, workId);
 }
 
@@ -676,6 +683,7 @@ export function moveNode(workId: number, id: number, delta: number) {
     .prepare(`SELECT start_chapter, end_chapter FROM storyline_nodes WHERE id = ? AND work_id = ?`)
     .get(id, workId) as { start_chapter: number; end_chapter: number } | undefined;
   if (!row) return;
+  snapshotStorylines(workId, '平移节点');
   const step = delta >= 0 ? 1 : -1;
   const start = Math.max(1, row.start_chapter + step);
   const end = Math.max(start, row.end_chapter + step);
@@ -683,4 +691,263 @@ export function moveNode(workId: number, id: number, delta: number) {
     `UPDATE storyline_nodes SET start_chapter = ?, end_chapter = ?, updated_at = datetime('now','localtime')
       WHERE id = ? AND work_id = ?`
   ).run(start, end, id, workId);
+}
+
+/**
+ * 把一个节点在 atChapter 处拆成两段：前段保留原标题，后段加「（续）」。
+ * 两侧都必须至少有一章，否则不是拆分而是改区间或删除。
+ */
+export function splitNode(workId: number, id: number, atChapter: number) {
+  const db = getDb();
+  const node = db
+    .prepare(`SELECT * FROM storyline_nodes WHERE id = ? AND work_id = ?`)
+    .get(id, workId) as StorylineNode | undefined;
+  if (!node) throw new Error('节点不存在');
+
+  const at = intOf(atChapter, 0, 1, 9999);
+  if (at <= node.start_chapter || at >= node.end_chapter) {
+    throw new Error('拆分点要落在节点区间内部，前后两段都至少保留一章');
+  }
+
+  snapshotStorylines(workId, `拆分节点：${node.title}`);
+  const nextSort = (
+    db
+      .prepare(`SELECT COALESCE(MAX(sort), -1) + 1 AS next FROM storyline_nodes WHERE storyline_id = ?`)
+      .get(node.storyline_id) as { next: number }
+  ).next;
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE storyline_nodes SET end_chapter = ?, updated_at = datetime('now','localtime')
+        WHERE id = ? AND work_id = ?`
+    ).run(at, id, workId);
+    db.prepare(
+      `INSERT INTO storyline_nodes
+         (work_id, storyline_id, title, summary, kind, start_chapter, end_chapter, status,
+          foreshadowing_id, notes, sort, source_key)
+       VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '')`
+    ).run(
+      workId,
+      node.storyline_id,
+      textOf(`${node.title}（续）`, '续', 60),
+      node.kind,
+      at + 1,
+      node.end_chapter,
+      node.status,
+      node.foreshadowing_id,
+      '',
+      nextSort
+    );
+  });
+  tx();
+  return { id, start: node.start_chapter, end: at };
+}
+
+/**
+ * 合并同一条故事线上的多个节点：区间取并集，标题/类型沿用最早的那个。
+ * 仅当所有节点都已完成时才标记完成，避免把未写的章节算成已完成。
+ */
+export function mergeNodes(workId: number, ids: number[]) {
+  const db = getDb();
+  const unique = Array.from(new Set(ids.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)));
+  if (unique.length < 2) throw new Error('至少选择两个节点才能合并');
+
+  const holes = unique.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM storyline_nodes WHERE work_id = ? AND id IN (${holes})
+        ORDER BY start_chapter, sort, id`
+    )
+    .all(workId, ...unique) as StorylineNode[];
+  if (rows.length !== unique.length) throw new Error('部分节点不存在或已被删除');
+  if (new Set(rows.map((r) => r.storyline_id)).size > 1) throw new Error('只能合并同一条故事线下的节点');
+
+  const [keep, ...rest] = rows;
+  const start = rows.reduce((min, r) => Math.min(min, r.start_chapter), keep.start_chapter);
+  const end = rows.reduce((max, r) => Math.max(max, r.end_chapter), keep.end_chapter);
+  const notes = Array.from(new Set(rows.map((r) => r.notes).filter(Boolean))).join('；').slice(0, 400);
+  const status: StorylineNode['status'] = rows.every((r) => r.status === 'done') ? 'done' : keep.status;
+
+  snapshotStorylines(workId, `合并节点：${keep.title}`);
+  const restIds = rest.map((r) => r.id);
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE storyline_nodes
+          SET start_chapter = ?, end_chapter = ?, notes = ?, status = ?,
+              summary = CASE WHEN TRIM(summary) = '' THEN ? ELSE summary END,
+              updated_at = datetime('now','localtime')
+        WHERE id = ? AND work_id = ?`
+    ).run(start, end, notes, status, rest.find((r) => r.summary)?.summary || '', keep.id, workId);
+    if (restIds.length) {
+      db.prepare(
+        `DELETE FROM storyline_nodes WHERE work_id = ? AND id IN (${restIds.map(() => '?').join(',')})`
+      ).run(workId, ...restIds);
+    }
+  });
+  tx();
+  return { id: keep.id, start, end };
+}
+
+/** 快照保留上限：方案 6.5 建议至少 20 版 */
+export const MAX_STORYLINE_VERSIONS = 20;
+
+export interface StorylineVersionMeta {
+  id: number;
+  label: string;
+  storyline_count: number;
+  node_count: number;
+  created_at: string;
+}
+
+interface StorylineSnapshot {
+  storylines: Array<Pick<Storyline, 'id' | 'type' | 'title' | 'summary' | 'status' | 'color' | 'sort'>>;
+  nodes: Array<
+    Pick<
+      StorylineNode,
+      | 'id'
+      | 'storyline_id'
+      | 'title'
+      | 'summary'
+      | 'kind'
+      | 'start_chapter'
+      | 'end_chapter'
+      | 'status'
+      | 'foreshadowing_id'
+      | 'notes'
+      | 'sort'
+      | 'source_key'
+    >
+  >;
+}
+
+function readSnapshot(workId: number): StorylineSnapshot {
+  const db = getDb();
+  const storylines = db
+    .prepare(`SELECT id, type, title, summary, status, color, sort FROM storylines WHERE work_id = ? ORDER BY id`)
+    .all(workId) as StorylineSnapshot['storylines'];
+  const nodes = db
+    .prepare(
+      `SELECT id, storyline_id, title, summary, kind, start_chapter, end_chapter, status,
+              foreshadowing_id, notes, sort, source_key
+         FROM storyline_nodes WHERE work_id = ? ORDER BY id`
+    )
+    .all(workId) as StorylineSnapshot['nodes'];
+  return { storylines, nodes };
+}
+
+function trimVersions(workId: number) {
+  const db = getDb();
+  const extra = db
+    .prepare(`SELECT id FROM storyline_versions WHERE work_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?`)
+    .all(workId, MAX_STORYLINE_VERSIONS) as { id: number }[];
+  for (const row of extra) db.prepare(`DELETE FROM storyline_versions WHERE id = ?`).run(row.id);
+}
+
+/**
+ * 写操作前自动留档。与最新一版内容完全相同时跳过，避免「拖一下就算一版」把 20 版名额刷满。
+ * 返回新版本 id；跳过时返回 null。
+ */
+export function snapshotStorylines(workId: number, label: string): number | null {
+  try {
+    const db = getDb();
+    const snap = readSnapshot(workId);
+    const payload = JSON.stringify(snap);
+    const latest = db
+      .prepare(`SELECT payload FROM storyline_versions WHERE work_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(workId) as { payload: string } | undefined;
+    if (latest?.payload === payload) return null;
+
+    const info = db
+      .prepare(
+        `INSERT INTO storyline_versions (work_id, label, payload, storyline_count, node_count)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(workId, textOf(label, '自动留档', 60), payload, snap.storylines.length, snap.nodes.length);
+    trimVersions(workId);
+    return Number(info.lastInsertRowid);
+  } catch {
+    // 留档失败不能阻断正常编辑
+    return null;
+  }
+}
+
+export function listStorylineVersions(workId: number, limit = MAX_STORYLINE_VERSIONS): StorylineVersionMeta[] {
+  return getDb()
+    .prepare(
+      `SELECT id, label, storyline_count, node_count, created_at
+         FROM storyline_versions WHERE work_id = ? ORDER BY id DESC LIMIT ?`
+    )
+    .all(workId, Math.max(1, Math.min(limit, 50))) as StorylineVersionMeta[];
+}
+
+export function deleteStorylineVersion(workId: number, versionId: number) {
+  getDb().prepare(`DELETE FROM storyline_versions WHERE id = ? AND work_id = ?`).run(versionId, workId);
+}
+
+/**
+ * 回滚到某个快照：先自动留一份「恢复前」，再整体替换故事线与节点。
+ * 节点 id 原样写回，避免与故事线里的引用脱节。
+ */
+export function restoreStorylineVersion(workId: number, versionId: number) {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT payload FROM storyline_versions WHERE id = ? AND work_id = ?`)
+    .get(versionId, workId) as { payload: string } | undefined;
+  if (!row) throw new Error('版本不存在或已被清理');
+
+  let snap: StorylineSnapshot;
+  try {
+    snap = JSON.parse(row.payload) as StorylineSnapshot;
+  } catch {
+    throw new Error('版本数据已损坏，无法恢复');
+  }
+  if (!Array.isArray(snap?.storylines) || !Array.isArray(snap?.nodes)) throw new Error('版本数据格式不正确');
+
+  snapshotStorylines(workId, '恢复前自动备份');
+  const insertStory = db.prepare(
+    `INSERT INTO storylines (id, work_id, type, title, summary, status, color, sort)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insertNode = db.prepare(
+    `INSERT INTO storyline_nodes
+       (id, work_id, storyline_id, title, summary, kind, start_chapter, end_chapter, status,
+        foreshadowing_id, notes, sort, source_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM storyline_nodes WHERE work_id = ?`).run(workId);
+    db.prepare(`DELETE FROM storylines WHERE work_id = ?`).run(workId);
+    for (const s of snap.storylines) {
+      insertStory.run(
+        Number(s.id),
+        workId,
+        pick(s.type, TYPES, 'sub'),
+        textOf(s.title, '未命名故事线', 60),
+        textOf(s.summary, '', 240),
+        pick(s.status, STORYLINE_STATUSES, 'active'),
+        textOf(s.color, '#2563eb', 24),
+        intOf(s.sort, 0, -99999, 99999)
+      );
+    }
+    for (const n of snap.nodes) {
+      insertNode.run(
+        Number(n.id),
+        workId,
+        Number(n.storyline_id),
+        textOf(n.title, '节点', 60),
+        textOf(n.summary, '', 400),
+        pick(n.kind, KINDS, 'progress'),
+        intOf(n.start_chapter, 1, 1, 9999),
+        intOf(n.end_chapter, 1, 1, 9999),
+        pick(n.status, NODE_STATUSES, 'planned'),
+        n.foreshadowing_id ? Number(n.foreshadowing_id) : null,
+        textOf(n.notes, '', 400),
+        intOf(n.sort, 0, -99999, 99999),
+        textOf(n.source_key, '', 120)
+      );
+    }
+  });
+  tx();
+  return { storylines: snap.storylines.length, nodes: snap.nodes.length };
 }

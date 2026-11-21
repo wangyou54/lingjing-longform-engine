@@ -2,13 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Image as ImageIcon, Loader2, Sparkles, Trash2, Upload, X, RefreshCw, Check } from 'lucide-react';
+import { Image as ImageIcon, Loader2, Sparkles, Trash2, Upload, X, RefreshCw, Check, History } from 'lucide-react';
 import {
   clearCoverAction,
+  deleteCoverVersionAction,
   genCoverPromptAction,
+  listCoverVersionsAction,
+  restoreCoverVersionAction,
   setCoverFromDataUrlAction,
   setCoverWithTitleAction,
 } from '@/lib/actions/cover';
+import type { CoverVersion } from '@/lib/cover-versions';
 import { AiModelPicker, resolveDefaultModel } from '@/components/workspace/AiModelPicker';
 import { ConfirmDialog, Modal } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
@@ -97,6 +101,11 @@ export default function CoverManager({
   const [pendingApply, setPendingApply] = useState<Candidate | null>(null);
   const [busy, setBusy] = useState<'prompt' | 'upload' | 'clear' | null>(null);
   const [promptCost, setPromptCost] = useState(0);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [versions, setVersions] = useState<CoverVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<CoverVersion | null>(null);
+  const [versionBusy, setVersionBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const imageModel = imageModels.find((m) => m.id === imageModelId);
@@ -111,6 +120,18 @@ export default function CoverManager({
     const first = tierConfig.tiers[0]?.key ?? '';
     setTier((prev) => (tierConfig.tiers.some((t) => t.key === prev) ? prev : first));
   }, [tierConfig]);
+
+  // 历史封面只在打开弹窗时才查，避免每次进入发布页都多一次查询
+  useEffect(() => {
+    if (!versionsOpen) return;
+    setVersionsLoading(true);
+    listCoverVersionsAction(work.id)
+      .then((res) => {
+        if (res.ok) setVersions(res.versions);
+        else toast(res.error || '读取历史封面失败', 'error');
+      })
+      .finally(() => setVersionsLoading(false));
+  }, [versionsOpen, work.id, toast]);
 
   const anyBusy = genBusy || busy !== null || setting;
   const composed = composeCoverPrompt(fields, title.trim() || work.title, titleMode, titlePosition);
@@ -327,6 +348,32 @@ export default function CoverManager({
     router.refresh();
   };
 
+  const restoreVersion = async (version: CoverVersion) => {
+    setPendingRestore(null);
+    setVersionBusy(true);
+    const res = await restoreCoverVersionAction(work.id, version.id);
+    setVersionBusy(false);
+    if (!res.ok) {
+      toast(res.error, 'error');
+      return;
+    }
+    setCurrent(res.url);
+    setVersions((prev) => prev.filter((v) => v.id !== version.id));
+    toast('已恢复这张封面', 'success');
+    router.refresh();
+  };
+
+  const removeVersion = async (version: CoverVersion) => {
+    setVersionBusy(true);
+    const res = await deleteCoverVersionAction(work.id, version.id);
+    setVersionBusy(false);
+    if (!res.ok) {
+      toast(res.error, 'error');
+      return;
+    }
+    setVersions((prev) => prev.filter((v) => v.id !== version.id));
+  };
+
   const openModal = () => {
     setFields(EMPTY_COVER_FIELDS);
     setManualPrompt(null);
@@ -381,6 +428,12 @@ export default function CoverManager({
             </button>
           )}
         </div>
+        <button
+          onClick={() => setVersionsOpen(true)}
+          className="btn-ghost w-full !py-1.5 !text-[10.5px]"
+        >
+          <History size={11} /> 历史封面
+        </button>
         {imageModels.length ? (
           <p className="text-center text-[11px] leading-relaxed text-ink-400">AI 可生成竖版或方图，选定后才写入作品封面</p>
         ) : (
@@ -729,6 +782,72 @@ export default function CoverManager({
           </>
         )}
       </Modal>
+
+      <Modal
+        open={versionsOpen}
+        onClose={() => setVersionsOpen(false)}
+        title="历史封面"
+        desc="换封面时旧图会自动留档，最多保留 12 张；回滚会把当前封面也存进历史，随时可以再切回来。"
+        width="max-w-2xl"
+        footer={
+          <button type="button" className="btn-secondary" onClick={() => setVersionsOpen(false)}>
+            关闭
+          </button>
+        }
+      >
+        {versionsLoading ? (
+          <p className="py-8 text-center text-[11.5px] text-ink-400">正在读取历史封面…</p>
+        ) : versions.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-ink-900/10 py-10 text-center text-[11.5px] text-ink-400">
+            还没有历史封面。之后每次更换封面，上一张都会自动出现在这里。
+          </p>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {versions.map((v) => (
+              <div key={v.id} className="overflow-hidden rounded-xl bg-white/60 hairline">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={v.url} alt={v.label || '历史封面'} className="aspect-[3/4] w-full bg-ink-900/[0.04] object-cover" />
+                <div className="space-y-1 px-2 py-1.5">
+                  <p className="truncate text-[10px] text-ink-400" title={v.created_at}>
+                    {v.created_at}
+                  </p>
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPendingRestore(v)}
+                      disabled={!canEdit || versionBusy}
+                      className="rounded-md bg-ink-900 px-2 py-1 text-[9.5px] text-white disabled:opacity-40"
+                    >
+                      恢复
+                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => void removeVersion(v)}
+                        disabled={versionBusy}
+                        className="rounded-md px-1.5 py-1 text-[9.5px] text-seal-600 transition hover:bg-seal-50 disabled:opacity-40"
+                      >
+                        删除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!pendingRestore}
+        onClose={() => setPendingRestore(null)}
+        onConfirm={() => {
+          if (pendingRestore) void restoreVersion(pendingRestore);
+        }}
+        title="恢复这张封面？"
+        desc="当前封面会转入历史，这张会重新写入作品。"
+        confirmText="恢复封面"
+      />
 
       <ConfirmDialog
         open={!!pendingApply}

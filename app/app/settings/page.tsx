@@ -6,7 +6,9 @@ import { MODEL_USABLE_SQL, MODEL_PICKER_ORDER_SQL } from '@/lib/billing';
 import { timeAgo } from '@/lib/utils';
 import { PLAN_INFO } from '@/lib/pricing';
 import { ProfileForm, MemoryBudgetForm, ModelLockList, PasswordForm, LogoutButton } from '@/components/settings/SettingsForms';
-import { Badge, Card, PageHeader, SectionHeading } from '@/components/ui/primitives';
+import { BillingModeSelector } from '@/components/billing/BillingModeSelector';
+import {Badge, Card, SectionHeading} from '@/components/ui/primitives';
+import { DeckHeader } from '@/components/space/DeckHeader';
 import type { Work } from '@/lib/types';
 
 export default async function SettingsPage() {
@@ -27,7 +29,7 @@ export default async function SettingsPage() {
 
   return (
     <div>
-      <PageHeader
+      <DeckHeader
         eyebrow="偏好设置"
         title="设置"
         desc="账号与模型路由偏好。模型密钥只在运营后台配置，作者端不会显示。"
@@ -49,8 +51,11 @@ export default async function SettingsPage() {
           <div className="mt-5 flex flex-wrap gap-2 border-t border-ink-900/[0.06] pt-4">
             <Badge tone="green">{plan.name}</Badge>
             <Badge>{user.role === 'admin' ? '管理员' : '作者'}</Badge>
-            <Badge>可用积分 {Math.round(user.points + user.quota_points).toLocaleString('zh-CN')}</Badge>
+            <Badge>可用积分 {Math.round(Number(user.promo_points ?? 0) + Number(user.sub_quota_points ?? 0) + user.quota_points + user.points).toLocaleString('zh-CN')}</Badge>
             {user.plan_expires_at && <Badge>有效期至 {user.plan_expires_at}</Badge>}
+          </div>
+          <div className="mt-5 border-t border-ink-900/[0.06] pt-4">
+            <BillingModeSelector current={user.billing_mode ?? 'auto'} compact />
           </div>
         </Card>
 

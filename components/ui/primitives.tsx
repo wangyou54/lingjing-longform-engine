@@ -102,7 +102,7 @@ export function EmptyState({
   className?: string;
 }) {
   return (
-    <div className={cn('flex flex-col items-center justify-center rounded-2xl border border-dashed border-ink-900/10 bg-white/40 px-6 py-12 text-center', className)}>
+    <div className={cn('flex flex-col items-center justify-center rounded-2xl border border-dashed border-ink-900/10 bg-white/40 px-6 py-12 text-center animate-fadeUp', className)}>
       {icon && <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-white/80 text-ink-400 hairline">{icon}</div>}
       <p className="text-[13.5px] font-medium text-ink-700">{title}</p>
       {desc && <p className="mt-1.5 max-w-sm text-[12px] leading-relaxed text-ink-400">{desc}</p>}

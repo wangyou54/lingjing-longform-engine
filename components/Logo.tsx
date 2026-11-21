@@ -12,13 +12,17 @@ export function LogoMark({ className }: { className?: string }) {
   );
 }
 
-export function Logo({ compact = false }: { compact?: boolean }) {
+export function Logo({ compact = false, dark = false }: { compact?: boolean; dark?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
       <LogoMark />
       <div className="leading-none">
-        <div className="text-[16px] font-semibold tracking-tight text-ink-900">灵境</div>
-        {!compact && <div className="mt-1 text-[9px] font-medium uppercase tracking-[0.2em] text-ink-400">Longform Engine</div>}
+        <div className={cn('text-[16px] font-semibold tracking-tight', dark ? 'text-white' : 'text-ink-900')}>灵境</div>
+        {!compact && (
+          <div className={cn('mt-1 text-[9px] font-medium uppercase tracking-[0.2em]', dark ? 'text-white/45' : 'text-ink-400')}>
+            Longform Engine
+          </div>
+        )}
       </div>
     </div>
   );

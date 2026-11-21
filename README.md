@@ -35,7 +35,6 @@ lib/
   storyline.ts       故事线台账、结构诊断与骨架生成
   insights.ts        榜单导入、多书解读与选题生成
   rankscan/          热榜风向：规则 DSL 榜单引擎（安全抓取/解析/快照对比）
-  book-sources.ts    书源订阅导入与 CSS 规则引擎（仅文风蒸馏）
 data/                SQLite 主库、备份、封面、密钥文件（不入 Git）
 docs/                设计与更新方案
 tests/               最小自动化测试
@@ -62,7 +61,7 @@ npm run start
 
 > 若 `next build` 报 `Zone Allocation failed` / out of memory（部分机器默认堆较小），可先设置 `NODE_OPTIONS=--max-old-space-size=4096` 再构建。
 
-Windows 可直接双击 `启动网站.bat`：会校验 Node 24、预加载 `better-sqlite3`、首次自动安装依赖、优先使用生产构建启动，并自动打开浏览器。
+Windows 可直接双击 `启动网站.bat`：会校验 Node 24、预加载 `better-sqlite3`、首次自动安装依赖，并自动选择启动方式——`.next` 生产构建存在且不比源码旧时用生产模式，否则自动回退开发模式（避免 `next start` 读到旧构建、界面看不到最新改动）；就绪后自动打开浏览器。
 
 ## 环境变量
 
@@ -74,6 +73,7 @@ Windows 可直接双击 `启动网站.bat`：会校验 Node 24、预加载 `bett
 | `LJ_ADMIN_PASSWORD` | 推荐 | 管理员初始口令。缺失时首次启动生成随机口令并在日志打印一次 |
 | `LJ_COOKIE_SECURE` | 否 | 设为 `1` 强制会话 Cookie 带 `Secure`；默认按 `x-forwarded-proto` 自动判断 |
 | `LJ_ALLOWED_ORIGINS` | 否 | 额外允许的写请求来源，逗号分隔，如 `https://your-domain.com` |
+| `LJ_TRUST_PROXY` | 否 | 部署在 Nginx 等自管反向代理之后时设为 `1`，限流与登录节流按 `x-forwarded-for` 链尾的真实对端 IP 计数。**直连部署不要设置**：不设置时一律按本机计数，所有访问共享同一限流桶（可防伪造 XFF 绕过，但多人同时登录时容易撞上 10 次/5 分钟的上限） |
 | `LJ_CHROME_PATH` | 否 | Chrome/Edge 可执行文件路径，用于 PDF 导出；设置后以此为准（路径错误会明确报错，不再回退到系统浏览器） |
 | `LJ_DB_PATH` | 否 | 自定义 SQLite 路径（测试用） |
 | `DEEPSEEK_API_KEY` 等 | 否 | 对应厂商环境变量，作为后台模型 Key 的兜底 |
@@ -113,7 +113,7 @@ npm run build       # 生产构建
 - **`CoWriteTab` 与写作台入口有功能重叠**：合并会影响现有交互习惯，暂保持现状。
 - **`notFound()` 状态码**：已在作品页 metadata 阶段做存在性检查；若 Next 流式响应仍无法改写状态码，属于框架限制，内容与安全不受影响。
 - **PDF 导出依赖本机 Chrome/Edge**：找不到浏览器时返回 503 并提示安装浏览器、设置 `LJ_CHROME_PATH` 或改用 DOCX/EPUB。
-- **热榜风向的解析在进程内执行**（不隔离 worker 线程）：规则仅管理员可写、正则过启发式校验、抓榜 SSE 有 maxDuration 兜底，与书源 CSS 引擎同一信任级别。
+- **热榜风向的解析在进程内执行**（不隔离 worker 线程）：规则仅管理员可写、正则过启发式校验、抓榜 SSE 有 maxDuration 兜底，与规则引擎同一信任级别。
 
 ## 热榜风向（规则驱动榜单引擎）
 
@@ -129,5 +129,4 @@ npm run build       # 生产构建
 - `docs/storyline.md`：故事线台账、诊断规则与骨架生成
 - `docs/insights.md`：榜单导入、自动抓榜、解读口径与合规边界
 - `docs/rankscan.md`：热榜风向引擎——规则 DSL、安全抓取、快照轮次与后台管理
-- `docs/book-sources.md`：书源订阅、CSS 规则子集与蒸馏取材边界
 - `docs/skills.md`、`docs/skill-market.md`、`docs/covers.md`、`docs/mobile-access.html`

@@ -1,6 +1,7 @@
 'use client';
 
 import { Select } from '@/components/ui/Select';
+import { ReaderSimPanel } from './ReaderSimPanel';
 import { useEffect, useMemo, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -12,7 +13,6 @@ import {
   BookMarked,
   Loader2,
   Play,
-  ChevronDown,
   ArrowRight,
   CheckCircle2,
   XCircle,
@@ -21,8 +21,10 @@ import {
 import type { WorkspaceData } from '@/lib/workspace';
 import { consistencyAction } from '@/lib/actions/write';
 import { latestReviewReportAction, reviewChapterBatchAction } from '@/lib/actions/qa';
+import { saveQualityRunAction } from '@/lib/actions/quality';
 import { AiModelPicker } from '@/components/workspace/AiModelPicker';
 import QaTextPanel from '@/components/workspace/QaTextPanel';
+import QualityLedger from '@/components/workspace/QualityLedger';
 import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
 import { cn, parseJSON, timeAgo } from '@/lib/utils';
@@ -43,6 +45,7 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [aiIssues, setAiIssues] = useState<any[] | null>(null);
   const [runInfo, setRunInfo] = useState<any>(null);
+  const [ledgerKey, setLedgerKey] = useState(0);
   const [pending, start] = useTransition();
   const { toast } = useToast();
   const router = useRouter();
@@ -126,6 +129,13 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
         if (reportId) {
           setReviewMeta({ score, verdict, cost, model, strengths });
           setRunInfo(null);
+          const saved = await saveQualityRunAction(work.id, {
+            chapterId,
+            scope: 'chapter',
+            summary: `AI 审稿 · ${score} 分${verdict ? ` · ${verdict}` : ''}`,
+            issues: all,
+          });
+          if (saved.ok) setLedgerKey((n) => n + 1);
           toast(`本章评审完成 · ${score} 分 · ${all.length} 条问题${cost ? ` · ${cost} 积分` : ''}`, 'success');
           router.refresh();
         }
@@ -136,6 +146,13 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
         setAiIssues(res.aiIssues || []);
         setRunInfo(res.meta);
         setReviewMeta(null);
+        const saved = await saveQualityRunAction(work.id, {
+          chapterId: null,
+          scope,
+          summary: `一致性审查 · ${scope === 'volume' ? '所选卷' : '全书'}`,
+          issues: [...(issues as any[]), ...(res.aiIssues || [])],
+        });
+        if (saved.ok) setLedgerKey((n) => n + 1);
         toast(`一致性审查完成 · 发现 ${res.aiIssues?.length ?? 0} 条 AI 疑似问题`, 'success');
         router.refresh();
       } else toast(res.error || '审查失败', 'error');
@@ -454,6 +471,11 @@ export default function QualityTab({ data }: { data: WorkspaceData }) {
           </Card>
         </aside>
       </div>
+
+      <QualityLedger workId={work.id} refreshKey={ledgerKey} />
+
+      {/* 读者模拟器（方案 6.42.4）：五类阅读偏好的反馈 + 原文证据，不代表真实读者数据 */}
+      <ReaderSimPanel workId={work.id} chapters={chapters.map((c) => ({ id: c.id, idx: c.idx, title: c.title }))} />
     </div>
   );
 }

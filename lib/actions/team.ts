@@ -5,6 +5,9 @@ import { getDb } from '../db';
 import { assertWorkOwner, getCurrentUser } from '../auth';
 import { logActivity } from '../activity';
 import { structuralIssues, rhythmHealth } from '../checks';
+import { generate } from '../ai/gateway';
+import { AIError } from '../ai/error';
+import { DEPT_TASK_KEY, buildDeptPrompt, ruleFallbackStep, type FlowContext, type FlowStep } from '../agent-flow';
 
 import type { Department } from '../types';
 
@@ -192,46 +195,90 @@ export async function runAgentFlow(workId: number, taskId: number) {
     if (!task) return { ok: false, error: '任务不存在' };
     const deps = db.prepare(`SELECT * FROM departments WHERE work_id = ? ORDER BY sort, id`).all(workId) as Department[];
     if (!deps.length) return { ok: false, error: '请先配置部门' };
+
+    const work = db.prepare(`SELECT title, genre, synopsis, tone FROM works WHERE id = ?`).get(workId) as any;
+    const chapter = task.chapter_id
+      ? (db
+          .prepare(`SELECT id, idx, title, outline, task_card, status FROM chapters WHERE id = ? AND work_id = ?`)
+          .get(task.chapter_id, workId) as any)
+      : null;
+    const lastSummary = chapter
+      ? ((db
+          .prepare(
+            `SELECT s.core_event FROM summaries s JOIN chapters c ON c.id = s.chapter_id
+             WHERE s.work_id = ? AND s.confirmed = 1 AND c.idx < ? ORDER BY c.idx DESC LIMIT 1`
+          )
+          .get(workId, chapter.idx) as { core_event: string } | undefined)?.core_event ?? '')
+      : '';
+    const characters = db
+      .prepare(`SELECT name, current_state FROM characters WHERE work_id = ? ORDER BY last_chapter DESC, id LIMIT 8`)
+      .all(workId) as { name: string; current_state: string }[];
+    const nodes = db
+      .prepare(
+        `SELECT title, summary, kind, status, start_chapter, end_chapter FROM storyline_nodes
+         WHERE work_id = ? AND status IN ('planned', 'progress') ORDER BY start_chapter LIMIT 5`
+      )
+      .all(workId) as any[];
+    const openForeshadows = (
+      db
+        .prepare(`SELECT COUNT(*) AS n FROM foreshadowings WHERE work_id = ? AND status IN ('candidate', 'confirmed', 'advancing')`)
+        .get(workId) as { n: number }
+    ).n;
     const issues = structuralIssues(workId);
     const rhythm = rhythmHealth(workId);
-    const steps: any[] = [];
+    const ctx: FlowContext = {
+      workTitle: work?.title ?? '',
+      genre: work?.genre ?? '',
+      synopsis: work?.synopsis ?? '',
+      tone: work?.tone ?? '',
+      chapter,
+      lastSummary,
+      characters,
+      nodes,
+      openForeshadows,
+      redIssues: issues.filter((i) => i.severity === 'red').length,
+      worldConflicts: issues.filter((i) => i.type === '世界观冲突').length,
+      rhythmIssue: rhythm.issues[0] ?? '',
+    };
+
+    const steps: FlowStep[] = [];
+    let modelCalls = 0;
+    let totalCost = 0;
     let t = Date.now();
     for (const dep of deps) {
-      let log = '';
-      let output = '';
-      if (dep.name.includes('秘书')) {
-        log = '读取作者目标，拆分本章任务并核对大纲进度。';
-        output = task.title;
-      } else if (dep.name.includes('编辑')) {
-        log = `组装上下文：${dep.input_spec || '任务卡 + 记忆片段'}，按六步循环产出初稿。`;
-        output = '章节初稿（待审）';
-      } else if (dep.name.includes('设定')) {
-        log = `对照世界观规则库与力量体系校验，发现 ${issues.filter((i) => i.type === '世界观冲突').length} 个疑似冲突。`;
-        output = '规则冲突报告';
-      } else if (dep.name.includes('角色')) {
-        log = '对照人物卡的行为准则与说话习惯，校准对白长度与称呼。';
-        output = '对白校准建议';
-      } else if (dep.name.includes('审校')) {
-        log = `核对人物状态与时间线，发现 ${issues.filter((i) => i.severity === 'red').length} 个红色问题。`;
-        output = '审校意见';
-      } else if (dep.name.includes('质控') || dep.name.includes('质检')) {
-        log = `检查逻辑与伏笔回收；节奏提醒：${rhythm.issues[0] ?? '未发现明显节奏问题'}。`;
-        output = '待修订清单';
-      } else {
-        log = `按职责「${dep.duty}」执行，读取最新上下文。`;
-        output = dep.output_spec || '环节产出';
+      let step: FlowStep;
+      try {
+        const result = await generate({
+          user: u,
+          workId,
+          chapterId: task.chapter_id ?? null,
+          module: 'team',
+          taskKey: DEPT_TASK_KEY,
+          prompt: buildDeptPrompt(dep, ctx),
+          expectedOutputTokens: 900,
+          useCache: false,
+        });
+        modelCalls += 1;
+        totalCost += result.cost;
+        step = {
+          deptId: dep.id,
+          name: dep.name,
+          duty: dep.duty,
+          agents: dep.agent_count,
+          status: 'done',
+          at: new Date(t).toISOString(),
+          log: `模型 ${result.modelLabel} · 消耗 ${result.cost} 积分 · 输出 ${result.content.length} 字`,
+          output: result.content.trim(),
+          via: 'model',
+          modelLabel: result.modelLabel,
+          cost: result.cost,
+        };
+      } catch (err) {
+        const reason = err instanceof AIError ? (err.code === 'INSUFFICIENT' ? '积分不足' : err.code === 'NO_MODEL' || err.code === 'NO_KEY' ? '未接入模型' : err.code) : '调用失败';
+        step = ruleFallbackStep(dep, ctx, new Date(t).toISOString(), reason);
       }
-      t += 1200 + dep.agent_count * 400;
-      steps.push({
-        deptId: dep.id,
-        name: dep.name,
-        duty: dep.duty,
-        agents: dep.agent_count,
-        status: 'done',
-        at: new Date(t).toISOString(),
-        log,
-        output,
-      });
+      t += 1000 + dep.agent_count * 300;
+      steps.push(step);
     }
     steps.push({
       deptId: null,
@@ -240,12 +287,16 @@ export async function runAgentFlow(workId: number, taskId: number) {
       agents: 1,
       status: 'waiting',
       at: new Date(t + 800).toISOString(),
-      log: '自动流转已到作者节点。你可以接受、打回重跑，或把某一步改为人工处理。',
+      log:
+        modelCalls > 0
+          ? `${modelCalls} 个环节由真实模型完成（共 ${totalCost} 积分），其余走规则引擎。产出不会自动写入正文，确认后才生效。`
+          : '当前没有可用模型，所有环节由规则引擎给出结论。产出不会自动写入正文，确认后才生效。',
       output: '等待作者确认',
     });
     db.prepare(
       `UPDATE agent_tasks SET status = 'waiting', current_dept_id = ?, steps = ?, updated_at = datetime('now','localtime') WHERE id = ?`
     ).run(deps[deps.length - 1].id, JSON.stringify(steps), taskId);
+    logActivity(workId, u.id, 'agent_flow', `「${task.title}」流转完成：${modelCalls}/${deps.length} 环节走模型，消耗 ${totalCost} 积分`);
     invalidate(workId);
     return { ok: true, steps };
   } catch (e) {

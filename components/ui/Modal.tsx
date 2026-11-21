@@ -4,6 +4,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useExitMount } from './useExitMount';
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -97,12 +98,19 @@ export function Modal({
     };
   }, [open]);
 
-  if (!open || typeof document === 'undefined') return null;
+  // 关闭时先播退场动画（veilOut + popOut），动画结束才真正卸载
+  const shouldRender = useExitMount(open, 200);
+  if (!shouldRender || typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-end justify-center px-0 py-0 sm:items-center sm:px-4 sm:py-4">
+    <div
+      className={cn(
+        'fixed inset-0 z-[70] flex items-end justify-center px-0 py-0 sm:items-center sm:px-4 sm:py-4',
+        !open && 'pointer-events-none'
+      )}
+    >
       <div
-        className="absolute inset-0 animate-fadeIn bg-ink-900/25 backdrop-blur-sm"
+        className={cn('absolute inset-0 bg-ink-900/25 backdrop-blur-sm', open ? 'animate-fadeIn' : 'anim-veil-out')}
         onClick={onClose}
         aria-hidden
       />
@@ -114,8 +122,9 @@ export function Modal({
         aria-describedby={desc ? descId : undefined}
         tabIndex={-1}
         className={cn(
-          'glass-strong relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[1.4rem] outline-none animate-popIn sm:max-h-[90vh] sm:rounded-[1.6rem]',
-          width
+          'glass-strong relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[1.4rem] outline-none sm:max-h-[90vh] sm:rounded-[1.6rem]',
+          width,
+          open ? 'animate-popIn' : 'anim-pop-out'
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-ink-900/[0.07] px-5 py-4 sm:px-6 sm:py-5">

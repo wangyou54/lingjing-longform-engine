@@ -19,7 +19,6 @@ import {
   rhythmFor,
   stageFor,
   taskTypeFor,
-  type BookPlanConfig,
   type BookPlanDraft,
 } from '../plan';
 import { extractJSON } from '../utils';
@@ -464,7 +463,6 @@ export async function mainlineAI(user: User, workId: number, requirement: string
   const db = getDb();
   const work = db.prepare(`SELECT * FROM works WHERE id = ?`).get(workId) as Work | undefined;
   if (!work) throw new Error('作品不存在');
-  const volumes = db.prepare(`SELECT * FROM volumes WHERE work_id = ? ORDER BY idx`).all(workId) as Volume[];
   const memory = memoryBrief(workId);
   const prompt = `你是长篇小说结构顾问。请为下面这部作品写一条可执行的三幕主线。
 作品：《${work.title}》｜题材：${work.genre}｜文风：${work.tone}｜视角：${work.pov}

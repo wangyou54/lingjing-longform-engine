@@ -3,6 +3,9 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 title 灵境·长文引擎 - 一键启动
+set "NEXT_TELEMETRY_DISABLED=1"
+if "%PORT%"=="" set "PORT=3000"
+set "APP_URL=http://localhost:%PORT%"
 
 echo ==========================================
 echo    灵境·长文引擎  本地一键启动
@@ -51,37 +54,53 @@ if errorlevel 1 (
 
 if not exist "data\" mkdir "data" >nul 2>nul
 
+rem ---- 启动模式：生产构建是否可用且未过期 ----
+rem 只读 .next/BUILD_ID 的 next start 会一直显示旧界面；源码比构建新时自动改用开发模式。
+set "MODE=dev"
 if exist ".next\BUILD_ID" (
-  set "MODE=start"
+  for /f "delims=" %%m in ('node scripts\launcher-mode.mjs') do set "MODE=%%m"
 ) else (
-  set "MODE=dev"
+  echo [提示] 未找到生产构建，本次使用开发模式启动（首次打开页面需要几秒编译）。
+)
+if /i "%MODE%"=="dev" (
+  echo [提示] 开发模式会实时反映最新代码；如需生产模式，请先关闭本窗口执行 npm run build。
 )
 
 if "%LJ_LAUNCHER_DRY%"=="1" (
-  echo [DRY RUN] 启动模式：%MODE%
+  echo [DRY RUN] 启动模式：%MODE%（%APP_URL%）
   exit /b 0
 )
 
-powershell -NoProfile -Command "try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000' -UseBasicParsing -TimeoutSec 3; if ($r.StatusCode -eq 200) { exit 0 } else { exit 1 } } catch { exit 1 }"
-if not errorlevel 1 (
-  echo 网站已经在运行，正在打开浏览器...
-  start "" "http://localhost:3000"
+rem ---- 检查端口上是否已有服务，并校验其构建/模式是否最新 ----
+set "HEALTH_STATE=DOWN"
+for /f "delims=" %%s in ('node scripts\check-running.mjs %MODE% %PORT%') do set "HEALTH_STATE=%%s"
+
+if /i "%HEALTH_STATE%"=="OK" (
+  echo 网站已经在运行且为最新版本，正在打开浏览器...
+  start "" "%APP_URL%"
   exit /b 0
 )
 
-start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\open-when-ready.ps1"
+if /i "%HEALTH_STATE%"=="RESTART_NEEDED" (
+  echo [提示] 端口 %PORT% 存在旧版本或不同模式的残留进程，正在先停止旧进程...
+  node scripts\restart.mjs --stop %PORT%
+  if errorlevel 1 (
+    echo [错误] 无法自动停止端口 %PORT% 的旧进程，请手动关闭旧控制台窗口后重试。
+    pause
+    exit /b 1
+  )
+)
 
-if "%MODE%"=="start" (
-  echo 正在以生产模式启动，地址：http://localhost:3000
-  echo 关闭此窗口即可停止网站。
-  echo.
-  call npm run start
+echo 启动模式：%MODE%（地址 %APP_URL%）
+echo 关闭此窗口即可停止网站。
+echo.
+
+start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\open-when-ready.ps1" -Url "%APP_URL%"
+
+if /i "%MODE%"=="start" (
+  call npm run start -- -p %PORT%
 ) else (
-  echo 未找到生产构建，正在以开发模式启动。
-  echo 首次打开页面需要几秒编译，请稍候。
-  echo 关闭此窗口即可停止网站。
-  echo.
-  call npm run dev
+  call npm run dev -- -p %PORT%
 )
 
 echo.

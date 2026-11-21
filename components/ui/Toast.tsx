@@ -8,6 +8,8 @@ interface ToastItem {
   id: number;
   message: string;
   kind: ToastKind;
+  /** 进入退场动画阶段，播完再从数组移除 */
+  leaving?: boolean;
 }
 
 const ToastContext = createContext<{ toast: (message: string, kind?: ToastKind) => void }>({
@@ -28,7 +30,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     const id = Date.now() + Math.random();
     // 最多同时显示 4 条，避免连续操作时提示堆满屏幕
     setItems((prev) => [...prev, { id, message, kind }].slice(-4));
-    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 3600);
+    // 先标记退场（anim-toast-out），动画播完再移除，关闭不再瞬间消失
+    setTimeout(
+      () => setItems((prev) => prev.map((t) => (t.id === id ? { ...t, leaving: true } : t))),
+      3400
+    );
+    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 3640);
   }, []);
 
   const value = useMemo(() => ({ toast }), [toast]);
@@ -44,7 +51,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {items.map((item) => (
           <div
             key={item.id}
-            className="glass-strong animate-popIn pointer-events-auto flex items-center gap-2.5 rounded-full px-4 py-2.5 text-[13px] text-ink-800"
+            className={`glass-strong pointer-events-auto flex items-center gap-2.5 rounded-full px-4 py-2.5 text-[13px] text-ink-800 ${
+              item.leaving ? 'anim-toast-out' : 'animate-popIn'
+            }`}
           >
             {item.kind === 'success' && <CheckCircle2 size={15} className="text-jade-500" />}
             {item.kind === 'error' && <AlertTriangle size={15} className="text-seal-500" />}

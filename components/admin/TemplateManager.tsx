@@ -19,7 +19,6 @@ export function TemplateManager({ templates }: { templates: any[] }) {
 
   const keys = [...new Set(templates.map((t) => t.key))];
   const activeByKey = keys.map((k) => templates.find((t) => t.key === k && t.active === 1) || templates.find((t) => t.key === k));
-  const history = historyKey ? templates.filter((t) => t.key === historyKey) : [];
 
   const open = (t: any) => {
     setEditing(t);

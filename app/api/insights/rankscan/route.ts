@@ -1,3 +1,4 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 /**
  * 热榜风向 · SSE 抓榜接口。
  *
@@ -29,9 +30,10 @@ export async function POST(req: NextRequest) {
 
   let body: { sourceKey?: string; listId?: string; params?: Record<string, string>; limit?: number; force?: boolean };
   try {
-    body = await req.json();
-  } catch {
-    return Response.json({ ok: false, error: '请求体不对' }, { status: 400 });
+    body = await readJsonLimited(req, 256_000);
+  } catch (e) {
+    const tooLarge = e instanceof BodyTooLargeError;
+    return Response.json({ ok: false, error: tooLarge ? '请求体过大' : '请求体不对' }, { status: tooLarge ? 413 : 400 });
   }
   const sourceKey = String(body.sourceKey || '').slice(0, 40);
   const listId = String(body.listId || '').slice(0, 40);

@@ -1,7 +1,9 @@
 import { getDb } from './db';
 import { AIError } from './ai/error';
 import { validateImageTierConfig } from './image-tiers';
-import type { ModelConfig, TaskPrice, User } from './types';
+import { effectiveUserDiscount } from './pricing';
+import { ensureDailySubscriptionRefresh } from './subscription';
+import type { BillingMode, ModelConfig, TaskPrice, User } from './types';
 
 /**
  * 「已定价」的通用判定：文本必须有输入/输出双价，图片必须按张价或填了每张 tokens。
@@ -112,35 +114,163 @@ export function pickImageModel(modelId?: number | null): ModelConfig | undefined
   return list.find((m) => m.is_default === 1) ?? list[0];
 }
 
-export function getPlanDiscount(plan: User['plan']): number {
-  return plan === 'svip' ? 0.7 : plan === 'vip' ? 0.9 : 1;
+export function getPlanDiscount(plan: User['plan'], vipTier?: User['vip_tier']): number {
+  return effectiveUserDiscount({ plan, vip_tier: vipTier });
 }
 
+export interface DebitBreakdown {
+  promoUsed: number;
+  subQuotaUsed: number;
+  quotaUsed: number;
+  pointsUsed: number;
+  newPromo: number;
+  newSubQuota: number;
+  newQuota: number;
+  newPoints: number;
+}
+
+/** 体验池仅限免费/经济模型（min_plan 为空或 free）使用；若调用高阶模型或强制跳过体验池则不计入体验池 */
+export function isPromoEligibleModel(model?: Pick<ModelConfig, 'min_plan' | 'price_out' | 'kind'>): boolean {
+  if (!model) return true;
+  if (model.min_plan && model.min_plan !== 'free') return false;
+  if (model.kind === 'text' && Number(model.price_out ?? 0) > 15) return false;
+  return true;
+}
+
+export function getUserSpendableBalance(userId: number, opts?: { allowPromo?: boolean }): {
+  promo: number;
+  subQuota: number;
+  quota: number;
+  points: number;
+  total: number;
+} {
+  ensureDailySubscriptionRefresh(userId);
+  const row = getDb()
+    .prepare(`SELECT promo_points, sub_quota_points, quota_points, points FROM users WHERE id = ?`)
+    .get(userId) as
+    | { promo_points: number; sub_quota_points: number; quota_points: number; points: number }
+    | undefined;
+  if (!row) return { promo: 0, subQuota: 0, quota: 0, points: 0, total: 0 };
+  const allowPromo = opts?.allowPromo !== false;
+  const promo = allowPromo ? Math.max(0, Number(row.promo_points ?? 0)) : 0;
+  const subQuota = Math.max(0, Number(row.sub_quota_points ?? 0));
+  const quota = Math.max(0, Number(row.quota_points ?? 0));
+  const points = Math.max(0, Number(row.points ?? 0));
+  return { promo, subQuota, quota, points, total: promo + subQuota + quota + points };
+}
+
+type PoolKey = 'promo' | 'sub' | 'vip' | 'points';
+
+export function poolOrderForMode(mode?: BillingMode): PoolKey[] {
+  switch (mode) {
+    case 'prefer_sub':
+      return ['sub', 'promo', 'vip', 'points'];
+    case 'prefer_vip':
+      return ['vip', 'promo', 'sub', 'points'];
+    case 'prefer_points':
+      return ['points', 'vip', 'sub', 'promo'];
+    case 'auto':
+    default:
+      return ['promo', 'sub', 'vip', 'points'];
+  }
+}
+
+/**
+ * 4层额度池按用户选择的扣费优先级原子扣费：
+ * 默认(auto)：① promo_points（限时体验池）→ ② sub_quota_points（订阅滑动窗口池）→ ③ quota_points（VIP周期池）→ ④ points（永久算力池）
+ * 用户可切换 prefer_sub / prefer_vip / prefer_points，将对应池提至最前。
+ */
 export function debitUser(
   user: User,
   cost: number,
-  note: string
-): { quotaUsed: number; pointsUsed: number; newPoints: number; newQuota: number } {
+  note: string,
+  opts?: { allowPromo?: boolean; mode?: BillingMode }
+): DebitBreakdown {
   const db = getDb();
-  if (cost <= 0) return { quotaUsed: 0, pointsUsed: 0, newPoints: user.points, newQuota: user.quota_points };
+  if (cost <= 0) {
+    return {
+      promoUsed: 0,
+      subQuotaUsed: 0,
+      quotaUsed: 0,
+      pointsUsed: 0,
+      newPromo: Number(user.promo_points ?? 0),
+      newSubQuota: Number(user.sub_quota_points ?? 0),
+      newQuota: user.quota_points,
+      newPoints: user.points,
+    };
+  }
+
+  ensureDailySubscriptionRefresh(user.id);
+  const allowPromo = opts?.allowPromo !== false;
+
   // IMMEDIATE 事务 + 条件更新：并发下由 SQLite 串行化，避免读—算—写交错导致少扣
   const tx = db.transaction(() => {
-    const row = db.prepare(`SELECT points, quota_points FROM users WHERE id = ?`).get(user.id) as
-      | { points: number; quota_points: number }
+    const row = db
+      .prepare(`SELECT promo_points, sub_quota_points, quota_points, points, billing_mode FROM users WHERE id = ?`)
+      .get(user.id) as
+      | { promo_points: number; sub_quota_points: number; quota_points: number; points: number; billing_mode?: string }
       | undefined;
     if (!row) throw new Error('账号不存在');
-    const quotaUsed = Math.min(row.quota_points, cost);
-    const pointsUsed = Math.max(0, cost - quotaUsed);
-    if (pointsUsed > row.points) throw new Error('积分不足，请充值或升级会员');
+
+    const round3 = (v: number) => Math.round(v * 1000) / 1000;
+    const avail: Record<PoolKey, number> = {
+      promo: allowPromo ? Math.max(0, Number(row.promo_points ?? 0)) : 0,
+      sub: Math.max(0, Number(row.sub_quota_points ?? 0)),
+      vip: Math.max(0, Number(row.quota_points ?? 0)),
+      points: Math.max(0, Number(row.points ?? 0)),
+    };
+    const totalAvail = avail.promo + avail.sub + avail.vip + avail.points;
+    if (totalAvail + 1e-6 < cost) throw new Error('积分不足，请充值或升级会员');
+
+    const mode = (opts?.mode ?? row.billing_mode ?? user.billing_mode ?? 'auto') as BillingMode;
+    const order = poolOrderForMode(mode);
+    const used: Record<PoolKey, number> = { promo: 0, sub: 0, vip: 0, points: 0 };
+    let remaining = round3(cost);
+
+    for (const k of order) {
+      if (remaining <= 0) break;
+      const take = round3(Math.min(avail[k], remaining));
+      if (take > 0) {
+        used[k] = take;
+        remaining = round3(remaining - take);
+      }
+    }
+    if (remaining > 1e-5) throw new Error('积分不足，请充值或升级会员');
+
+    const promoUsed = used.promo;
+    const subQuotaUsed = used.sub;
+    const quotaUsed = used.vip;
+    const pointsUsed = used.points;
+
     const updated = db
       .prepare(
-        `UPDATE users SET quota_points = quota_points - ?, points = points - ?
-         WHERE id = ? AND quota_points >= ? AND points >= ?`
+        `UPDATE users
+         SET promo_points = promo_points - ?,
+             sub_quota_points = sub_quota_points - ?,
+             sub_weekly_used = sub_weekly_used + ?,
+             quota_points = quota_points - ?,
+             points = points - ?
+         WHERE id = ? AND promo_points >= ? AND sub_quota_points >= ? AND quota_points >= ? AND points >= ?`
       )
-      .run(quotaUsed, pointsUsed, user.id, quotaUsed, pointsUsed);
+      .run(
+        promoUsed,
+        subQuotaUsed,
+        subQuotaUsed,
+        quotaUsed,
+        pointsUsed,
+        user.id,
+        Math.max(0, promoUsed - 1e-6),
+        Math.max(0, subQuotaUsed - 1e-6),
+        Math.max(0, quotaUsed - 1e-6),
+        Math.max(0, pointsUsed - 1e-6)
+      );
     if (updated.changes !== 1) throw new Error('积分不足，请充值或升级会员');
-    const newQuota = row.quota_points - quotaUsed;
-    const newPoints = row.points - pointsUsed;
+
+    const newPromo = round3(Number(row.promo_points ?? 0) - promoUsed);
+    const newSubQuota = round3(Number(row.sub_quota_points ?? 0) - subQuotaUsed);
+    const newQuota = round3(Number(row.quota_points ?? 0) - quotaUsed);
+    const newPoints = round3(Number(row.points ?? 0) - pointsUsed);
+
     if (pointsUsed > 0) {
       db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'consume', ?, ?, ?)`).run(
         user.id,
@@ -149,23 +279,53 @@ export function debitUser(
         note
       );
     }
-    return { quotaUsed, pointsUsed, newPoints, newQuota };
+    return { promoUsed, subQuotaUsed, quotaUsed, pointsUsed, newPromo, newSubQuota, newQuota, newPoints };
   });
   return tx.immediate();
 }
 
-export function refundUser(userId: number, quotaUsed: number, pointsUsed: number, note: string) {
-  if (quotaUsed + pointsUsed <= 0) return;
+export function refundUser(
+  userId: number,
+  quotaOrBreakdown: number | Partial<Pick<DebitBreakdown, 'promoUsed' | 'subQuotaUsed' | 'quotaUsed' | 'pointsUsed'>>,
+  pointsOrNote: number | string,
+  maybeNote?: string
+) {
+  const breakdown =
+    typeof quotaOrBreakdown === 'number'
+      ? {
+          promoUsed: 0,
+          subQuotaUsed: 0,
+          quotaUsed: quotaOrBreakdown,
+          pointsUsed: typeof pointsOrNote === 'number' ? pointsOrNote : 0,
+        }
+      : {
+          promoUsed: Number(quotaOrBreakdown.promoUsed ?? 0),
+          subQuotaUsed: Number(quotaOrBreakdown.subQuotaUsed ?? 0),
+          quotaUsed: Number(quotaOrBreakdown.quotaUsed ?? 0),
+          pointsUsed: Number(quotaOrBreakdown.pointsUsed ?? 0),
+        };
+  const note = typeof quotaOrBreakdown === 'number' ? (maybeNote ?? '') : String(pointsOrNote ?? '');
+  const totalRefund = breakdown.promoUsed + breakdown.subQuotaUsed + breakdown.quotaUsed + breakdown.pointsUsed;
+  if (totalRefund <= 0) return;
+
   const db = getDb();
   const tx = db.transaction(() => {
     const updated = db
-      .prepare(`UPDATE users SET points = points + ?, quota_points = quota_points + ? WHERE id = ?`)
-      .run(pointsUsed, quotaUsed, userId);
+      .prepare(
+        `UPDATE users
+         SET promo_points = promo_points + ?,
+             sub_quota_points = sub_quota_points + ?,
+             sub_weekly_used = MAX(0, sub_weekly_used - ?),
+             quota_points = quota_points + ?,
+             points = points + ?
+         WHERE id = ?`
+      )
+      .run(breakdown.promoUsed, breakdown.subQuotaUsed, breakdown.subQuotaUsed, breakdown.quotaUsed, breakdown.pointsUsed, userId);
     if (updated.changes !== 1) throw new Error('退款失败：账号不存在');
     const after = db.prepare(`SELECT points FROM users WHERE id = ?`).get(userId) as { points: number };
     db.prepare(`INSERT INTO transactions (user_id, kind, amount, balance, note) VALUES (?, 'refund', ?, ?, ?)`).run(
       userId,
-      pointsUsed + quotaUsed,
+      totalRefund,
       after.points,
       note
     );

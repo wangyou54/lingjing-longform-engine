@@ -20,3 +20,6 @@ coverage/
 *.bak
 tests/*.tmp
 tests/.tmp/
+
+# 本地诊断脚本/截图（探针、预览图，不进版本库）
+.tmp/

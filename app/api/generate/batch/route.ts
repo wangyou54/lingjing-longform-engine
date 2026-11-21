@@ -1,7 +1,10 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 import { getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { planBatch } from '@/lib/batch';
 import { getBatchJob, kickBatchRunner, listBatchUnits, retryBatchUnit, startBatchJob } from '@/lib/batch-runner';
+import { assertBatchAllowed } from '@/lib/journey';
+import { entitlementsFor } from '@/lib/entitlements';
 import type { Work } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -86,8 +89,9 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   let body: BatchBody;
   try {
-    body = (await req.json()) as BatchBody;
-  } catch {
+    body = await readJsonLimited<BatchBody>(req, 512_000);
+  } catch (e) {
+    if (e instanceof BodyTooLargeError) return json({ error: '请求体过大' }, 413);
     return json({ error: '请求格式错误' }, 400);
   }
   const workId = Number(body.workId);
@@ -128,6 +132,23 @@ export async function POST(req: Request) {
   });
   if (!plan.chapters.length) {
     return json({ error: '这个区间没有可生成的章节（已有正文的章节默认跳过）' }, 400);
+  }
+
+  // 黄金三章闸门（方案 6.18.3）：前三章未确认不得开启批量连载。
+  // 历史作品（前三章已全部定稿）会在此处自动补录放行。
+  const gate = assertBatchAllowed(workId);
+  if (!gate.ok) return json({ error: gate.error }, 403);
+
+  // 权益闸门（方案 6.35.5）：批量并发按会员等级给，避免免费用户把队列打满
+  const cap = entitlementsFor(user).batch_concurrency;
+  const myJobs = db
+    .prepare(`SELECT COUNT(*) AS n FROM batch_jobs WHERE user_id = ? AND status IN ('queued','running')`)
+    .get(user.id) as { n: number };
+  if (Number(myJobs.n) >= cap) {
+    return json(
+      { error: `批量并发已达上限（当前等级 ${cap} 路）。等已提交的任务跑完，或升级会员提高并发。`, code: 'ENTITLEMENT_EXCEEDED' },
+      402
+    );
   }
 
   const started = startBatchJob({

@@ -66,7 +66,7 @@ export function SideNav({
               key={item.href}
               href={item.href}
               className={cn(
-                'flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] transition-all',
+                'flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] transition-all active:scale-[0.985]',
                 active ? 'bg-ink-900/[0.06] font-medium text-ink-900' : 'text-ink-500 hover:bg-white/60 hover:text-ink-800'
               )}
             >

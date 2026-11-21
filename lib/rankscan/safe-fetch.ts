@@ -334,7 +334,9 @@ const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp
 
 /** 抓图片：按文件头认格式，拒 SVG 与超限图 */
 export async function safeFetchImage(url: string, opts: SafeFetchOptions = {}): Promise<SafeImage> {
-  const res = await safeFetch(url, { ...opts, maxBytes: MAX_IMAGE_BYTES, accept: 'image/*,*/*;q=0.8' });
+  // 调用方可指定更小的上限；但最多放宽到文本抓取的 8MB，避免一次下载吃满内存
+  const limit = Math.min(opts.maxBytes ?? MAX_IMAGE_BYTES, MAX_RESPONSE_BYTES);
+  const res = await safeFetch(url, { ...opts, maxBytes: limit, accept: 'image/*,*/*;q=0.8' });
   const sniffed = magicSniff(res.bytes.subarray(0, 16));
   if (!sniffed || !IMAGE_TYPES.has(sniffed)) {
     throw new SafeFetchError('fetch', '返回的不是受支持的图片格式', { retryable: false });

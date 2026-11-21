@@ -5,6 +5,15 @@ import { getDb } from '../db';
 import { assertWorkManager, assertWorkOwner, getCurrentUser } from '../auth';
 import { logActivity } from '../activity';
 import { pruneChapterTrash } from '../chapter-trash';
+import {
+  buildOutlineReviewIssues,
+  computeChapterImpact,
+  computeVolumeImpact,
+  loadOutlineImpactContext,
+  CHAPTER_TEXT_FIELDS,
+  VOLUME_TEXT_FIELDS,
+} from '../outline-impact';
+import type { ChapterSnapshot, OutlineImpact, VolumeSnapshot } from '../outline-impact';
 import type { Work } from '../types';
 
 async function user() {
@@ -17,6 +26,150 @@ function touch(workId: number) {
   getDb().prepare(`UPDATE works SET updated_at = datetime('now','localtime') WHERE id = ?`).run(workId);
   revalidatePath(`/app/works/${workId}`);
   revalidatePath('/app');
+}
+
+/** 卷纲快照：只取参与影响判断的文本字段 */
+function toVolumeSnapshot(row: Record<string, unknown>): VolumeSnapshot {
+  const str = (key: string) => String(row[key] ?? '');
+  return {
+    id: Number(row.id) || 0,
+    idx: Number(row.idx) || 0,
+    title: str('title'),
+    start_state: str('start_state'),
+    core_conflict: str('core_conflict'),
+    end_state: str('end_state'),
+    main_events: str('main_events'),
+    key_characters: str('key_characters'),
+    hook: str('hook'),
+  };
+}
+
+/** 把表单补丁合到改动前的快照上，得到「保存后」的样子 */
+function mergeVolumeSnapshot(before: VolumeSnapshot, patch: Record<string, unknown>): VolumeSnapshot {
+  const pick = (key: string) => (patch[key] !== undefined ? String(patch[key] ?? '') : String(before[key as keyof VolumeSnapshot] ?? ''));
+  const merged = { ...before };
+  for (const key of VOLUME_TEXT_FIELDS) merged[key] = pick(key);
+  return merged;
+}
+
+function toChapterSnapshot(row: Record<string, unknown>): ChapterSnapshot {
+  const str = (key: string) => String(row[key] ?? '');
+  return {
+    id: Number(row.id) || 0,
+    volume_id: Number(row.volume_id) || 0,
+    idx: Number(row.idx) || 0,
+    title: str('title'),
+    task_card: str('task_card'),
+    outline: str('outline'),
+    word_count: Number(row.word_count) || 0,
+    status: str('status'),
+    has_body: Number(row.has_body) || 0,
+  };
+}
+
+function mergeChapterSnapshot(before: ChapterSnapshot, patch: Record<string, unknown>): ChapterSnapshot {
+  const merged = { ...before };
+  for (const key of CHAPTER_TEXT_FIELDS) {
+    if (patch[key] !== undefined) merged[key] = String(patch[key] ?? '');
+  }
+  return merged;
+}
+
+/**
+ * 把「存并标记需复查」写成质量台账的一条记录。
+ * 用独立 run（scope=outline_change），不参与质量检查的取代逻辑，避免把人工检查结果顶掉。
+ */
+function saveOutlineReview(workId: number, impact: OutlineImpact, label: string): number {
+  const issues = buildOutlineReviewIssues(impact, label);
+  if (!issues.length) return 0;
+  const db = getDb();
+  const runId = Number(
+    db
+      .prepare(
+        `INSERT INTO quality_runs (work_id, chapter_id, scope, status, summary)
+         VALUES (?, NULL, 'outline_change', 'done', ?)`
+      )
+      .run(
+        workId,
+        JSON.stringify({
+          note: label,
+          count: issues.length,
+          auto: true,
+          impact: impact.text,
+          savedAt: new Date().toISOString(),
+        })
+      ).lastInsertRowid
+  );
+  const ins = db.prepare(
+    `INSERT INTO quality_issues (run_id, work_id, chapter_id, category, severity, title, detail, evidence, position, suggestion)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  db.transaction(() => {
+    for (const issue of issues) {
+      ins.run(
+        runId,
+        workId,
+        issue.chapterId ?? null,
+        issue.category,
+        issue.severity,
+        issue.title,
+        issue.detail,
+        issue.evidence,
+        issue.position,
+        issue.suggestion
+      );
+    }
+  })();
+  return issues.length;
+}
+
+/** 保存前的只读影响预览：比较当前库里的卷纲与表单，不写任何数据 */
+export async function previewVolumeImpactAction(
+  workId: number,
+  volumeId: number,
+  patch: {
+    title?: string;
+    start_state?: string;
+    core_conflict?: string;
+    end_state?: string;
+    main_events?: string;
+    key_characters?: string;
+    hook?: string;
+  }
+) {
+  try {
+    const u = await user();
+    assertWorkOwner(workId, u);
+    const row = getDb().prepare(`SELECT * FROM volumes WHERE id = ? AND work_id = ?`).get(volumeId, workId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return { ok: false as const, error: '卷不存在' };
+    const before = toVolumeSnapshot(row);
+    const impact = computeVolumeImpact(before, mergeVolumeSnapshot(before, patch), loadOutlineImpactContext(workId));
+    return { ok: true as const, impact };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '计算影响失败' };
+  }
+}
+
+/** 保存前的只读影响预览：章节任务卡 / 细纲改动 */
+export async function previewChapterImpactAction(
+  chapterId: number,
+  patch: { title?: string; task_card?: string; outline?: string }
+) {
+  try {
+    const u = await user();
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Record<string, unknown> | undefined;
+    if (!row) return { ok: false as const, error: '章节不存在' };
+    const workId = Number(row.work_id) || 0;
+    assertWorkOwner(workId, u);
+    const before = toChapterSnapshot(row);
+    const impact = computeChapterImpact(before, mergeChapterSnapshot(before, patch), loadOutlineImpactContext(workId));
+    return { ok: true as const, impact };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '计算影响失败' };
+  }
 }
 
 const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
@@ -212,7 +365,9 @@ export async function saveVolume(
     key_characters?: string;
     hook?: string;
     target_words?: number;
-  }
+  },
+  /** markReview：保存同时把本次改动的影响记入质量台账（需复查） */
+  options?: { markReview?: boolean }
 ) {
   try {
     const u = await user();
@@ -220,7 +375,18 @@ export async function saveVolume(
     const db = getDb();
     const targetWords = Math.max(0, Math.round(Number(data.target_words) || 0));
     let volumeId = data.id || 0;
+    let reviewed = 0;
     if (data.id) {
+      const row = db.prepare(`SELECT * FROM volumes WHERE id = ? AND work_id = ?`).get(data.id, workId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) return { ok: false, error: '卷不存在' };
+      // 影响判断必须用「改动前」的数据，所以先算再写
+      let impact: OutlineImpact | null = null;
+      if (options?.markReview) {
+        const before = toVolumeSnapshot(row);
+        impact = computeVolumeImpact(before, mergeVolumeSnapshot(before, data), loadOutlineImpactContext(workId));
+      }
       db.prepare(
         `UPDATE volumes SET title = ?, start_state = ?, core_conflict = ?, end_state = ?, main_events = ?, key_characters = ?, hook = ?, target_words = ? WHERE id = ? AND work_id = ?`
       ).run(
@@ -235,6 +401,9 @@ export async function saveVolume(
         data.id,
         workId
       );
+      if (impact?.hasImpact) {
+        reviewed = saveOutlineReview(workId, impact, `卷「${data.title || impact.target}」大纲变更`);
+      }
     } else {
       const max = db.prepare(`SELECT MAX(idx) as m FROM volumes WHERE work_id = ?`).get(workId) as { m: number | null };
       volumeId = Number(
@@ -258,7 +427,7 @@ export async function saveVolume(
       );
     }
     touch(workId);
-    return { ok: true, id: volumeId };
+    return { ok: true, id: volumeId, reviewed };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
   }
@@ -302,22 +471,43 @@ export async function saveChapterMeta(
     hook_due_idx?: number;
     hook_status?: string;
     outline?: string;
-  }
+  },
+  /** markReview：保存同时把本次改动的影响记入质量台账（需复查） */
+  options?: { markReview?: boolean }
 ) {
   try {
     const u = await user();
     const db = getDb();
-    const ch = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as { work_id: number } | undefined;
-    if (!ch) return { ok: false, error: '章节不存在' };
-    assertWorkOwner(ch.work_id, u);
+    const row = db.prepare(`SELECT * FROM chapters WHERE id = ?`).get(chapterId) as Record<string, unknown> | undefined;
+    if (!row) return { ok: false, error: '章节不存在' };
+    const workId = Number(row.work_id) || 0;
+    assertWorkOwner(workId, u);
+    let reviewed = 0;
+    let impact: OutlineImpact | null = null;
+    if (options?.markReview) {
+      // has_body 需要派生，单查一次，避免依赖列表数据
+      const body = db
+        .prepare(
+          `SELECT CASE WHEN TRIM(COALESCE(final, '')) <> '' OR TRIM(COALESCE(draft, '')) <> '' THEN 1 ELSE 0 END AS has_body
+           FROM chapters WHERE id = ?`
+        )
+        .get(chapterId) as { has_body: number } | undefined;
+      const before = toChapterSnapshot({ ...row, has_body: body?.has_body ?? 0 });
+      impact = computeChapterImpact(before, mergeChapterSnapshot(before, data), loadOutlineImpactContext(workId));
+    }
     const fields = ['title', 'task_card', 'task_type', 'rhythm', 'hook_type', 'hook_due_idx', 'hook_status', 'outline'];
     for (const k of fields) {
-      const v = (data as any)[k];
+      const v = (data as Record<string, unknown>)[k];
       if (v !== undefined) db.prepare(`UPDATE chapters SET ${k} = ? WHERE id = ?`).run(v, chapterId);
     }
     db.prepare(`UPDATE chapters SET updated_at = datetime('now','localtime') WHERE id = ?`).run(chapterId);
-    touch(ch.work_id);
-    return { ok: true };
+    if (impact?.hasImpact) {
+      const idx = Number(row.idx) || 0;
+      const title = String(data.title ?? row.title ?? '');
+      reviewed = saveOutlineReview(workId, impact, `第 ${idx} 章《${title}》大纲变更`);
+    }
+    touch(workId);
+    return { ok: true, reviewed };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '保存失败' };
   }

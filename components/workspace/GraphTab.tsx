@@ -662,7 +662,7 @@ export default function GraphTab({ data }: { data: WorkspaceData }) {
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const charById = useMemo(() => new Map(charInfos.map((c) => [c.id, c])), [charInfos]);
   const charByName = useMemo(() => new Map(charInfos.map((c) => [c.name, c])), [charInfos]);
-  const places = 'kept' in map ? map.kept : [];
+  const places = useMemo(() => ('kept' in map ? map.kept : []), [map]);
   const placeByName = useMemo(() => new Map(places.map((p) => [p.name, p])), [places]);
 
   const selectedInfo = selected ? charById.get(selected) : undefined;

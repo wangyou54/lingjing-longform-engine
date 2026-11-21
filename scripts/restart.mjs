@@ -19,6 +19,7 @@ import process from 'node:process';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const checkOnly = args.includes('--check');
+const stopOnly = args.includes('--stop');
 const portArg = args.find((a) => /^\d+$/.test(a));
 const port = Number(process.env.PORT || portArg || 3000);
 
@@ -59,8 +60,16 @@ function commandLine(pid) {
   }
 }
 
-// 只认 next start，避免误杀端口上的其他服务
-const pids = listeners().filter((pid) => /next[\\/].*start|\bnext\b.*start/i.test(commandLine(pid)));
+// --stop 允许清理本仓库的 next start / next dev / next-server；--check 与常规重启仅识别 next start
+const nextMatcher = stopOnly
+  ? /next[\\/].*(start|dev)|next-server|\bnext\b.*(start|dev)/i
+  : /next[\\/].*start|\bnext\b.*start/i;
+const pids = listeners().filter((pid) => {
+  const cmd = commandLine(pid);
+  if (!nextMatcher.test(cmd)) return false;
+  if (stopOnly && cmd.toLowerCase().includes(root.toLowerCase())) return true;
+  return !stopOnly || /next-server/i.test(cmd);
+});
 
 if (!pids.length) {
   if (!checkOnly) console.log(`[restart] 端口 ${port} 没有正在运行的 next start 进程。`);
@@ -96,6 +105,11 @@ while (Date.now() < deadline && listeners().length) {
 if (listeners().length) {
   console.error(`[restart] 端口 ${port} 仍被占用，取消启动。请手动检查残留进程。`);
   process.exit(1);
+}
+
+if (stopOnly) {
+  console.log(`[restart] 端口 ${port} 旧服务已停止。`);
+  process.exit(0);
 }
 
 console.log(`[restart] 启动新进程：next start -p ${port}`);

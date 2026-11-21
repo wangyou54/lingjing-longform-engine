@@ -1,3 +1,4 @@
+import { readFormLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { canEditWork, getCurrentUser } from '@/lib/auth';
@@ -30,8 +31,9 @@ export async function POST(req: NextRequest) {
 
   let form: FormData;
   try {
-    form = await req.formData();
-  } catch {
+    form = await readFormLimited(req, MAX_FILE_BYTES + 1024 * 1024);
+  } catch (e) {
+    if (e instanceof BodyTooLargeError) return fail('上传内容过大', 413);
     return fail('上传内容无法解析，请重试');
   }
 

@@ -879,7 +879,7 @@ export default function RankScanWorkspace({ sources, recent: initialRecent }: { 
 
         {/* 右侧详情面板 */}
         <div className="hidden xl:block">
-          <div className="sticky top-6">{detailPanel(selected)}</div>
+          <div className="sticky top-6 lg:top-[76px]">{detailPanel(selected)}</div>
         </div>
       </div>
 

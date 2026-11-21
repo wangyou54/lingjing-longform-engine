@@ -3,14 +3,9 @@ import { cache } from 'react';
 import { getDb } from './db';
 import type { User } from './types';
 import { randomToken } from './crypto';
+import { syncUserLifecycle } from './subscription';
 
 export const COOKIE = 'lj_session';
-
-function localToday() {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 export const getCurrentUser = cache(async (): Promise<User | null> => {
   const store = await cookies();
@@ -25,20 +20,7 @@ export const getCurrentUser = cache(async (): Promise<User | null> => {
       )
       .get(token) as User | undefined;
     if (!row) return null;
-    // 会员到期自动降级：保留充值积分，回收未使用的会员额度
-    if (row.plan !== 'free' && row.plan_expires_at && row.plan_expires_at.slice(0, 10) <= localToday()) {
-      const oldPlan = row.plan;
-      const oldExpiry = row.plan_expires_at;
-      db.prepare(`UPDATE users SET plan = 'free', plan_expires_at = NULL, quota_points = 0 WHERE id = ?`).run(row.id);
-      db.prepare(`INSERT INTO audits (user_id, action, detail) VALUES (?, '会员到期降级', ?)`).run(
-        row.id,
-        `${oldPlan.toUpperCase()} 到期（${oldExpiry}），已降为免费方案；充值积分保留`
-      );
-      row.plan = 'free';
-      row.plan_expires_at = null;
-      row.quota_points = 0;
-    }
-    return row;
+    return syncUserLifecycle(row);
   } catch (e) {
     // 不能静默吞掉：数据库/表结构异常会让所有人被当成未登录，且服务端没有任何痕迹。
     console.error('[auth] 读取会话失败', e instanceof Error ? `${e.name}: ${e.message}` : e);

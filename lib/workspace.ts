@@ -26,11 +26,14 @@ import {
 } from './storyline';
 import { emptyProgress, workProgress, type WorkProgress } from './progress';
 import { listEntities } from './entities';
+import { journeyState, type JourneyState } from './journey';
+import { vaultState, type VaultState } from './foreshadow-vault';
+import { listWriteIntents, type WriteIntent } from './write-intent';
+import { emptyMapState, mapState, type MapState } from './map';
 import type {
   AgentTask,
   AiDraft,
   Asset,
-  Chapter,
   ChapterAssignment,
   ChapterMeta,
   ChapterSummary,
@@ -159,6 +162,14 @@ export interface WorkspaceData {
   };
   /** 多层进度：全书/卷/章节阶段/伏笔/记忆/后台任务 */
   progress: WorkProgress;
+  /** 慢速创作旅程：S0–S8 阶段闸门 + 黄金三章闸门（纯规则计算，不消耗积分） */
+  journey: JourneyState;
+  /** 伏笔保险箱：独立台账、风险、时间轴与写作前提醒 */
+  vault: VaultState;
+  /** 最近的 AI 写入记录（可撤销）：配合 WriteIntent 支持「刚采纳错了马上撤」 */
+  writeIntents: WriteIntent[];
+  /** 地图与势力：多层地图、地点/区域/路线、势力控制时间线与纯规则校验 */
+  map: MapState;
   /** 地点 / 物品 / 组织档案：确认摘要后自动更新 */
   entities: StoryEntity[];
   memoryPreview: {
@@ -196,7 +207,8 @@ type WorkspaceSection =
   | 'skillspool'
   | 'longform'
   | 'storyline'
-  | 'comments';
+  | 'comments'
+  | 'map';
 
 const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   overview: ['issues', 'pitfalls', 'preview', 'usage'],
@@ -211,6 +223,7 @@ const TAB_SECTIONS: Record<string, WorkspaceSection[]> = {
   toolbox: ['usage'],
   longform: ['longform'],
   storyline: ['storyline'],
+  map: ['map'],
 };
 
 const ALL_SECTIONS: WorkspaceSection[] = [
@@ -227,6 +240,7 @@ const ALL_SECTIONS: WorkspaceSection[] = [
   'longform',
   'storyline',
   'comments',
+  'map',
 ];
 
 function sectionsFor(tab?: string): Set<WorkspaceSection> {
@@ -303,6 +317,12 @@ const EMPTY_STORYLINE: WorkspaceData['storyline'] = {
   rows: [],
   stats: { main: 0, sub: 0, nodes: 0, done: 0, open: 0, unreturned: 0, progress: 0 },
   diagnostics: { score: 100, issues: [] },
+};
+
+const EMPTY_VAULT: VaultState = {
+  items: [],
+  stats: { total: 0, candidate: 0, pending: 0, progress: 0, resolved: 0, paused: 0, void: 0, risk: 0, core: 0 },
+  latestIdx: 0,
 };
 
 const EMPTY_LONGFORM_LAYERS: WorkspaceData['longformLayers'] = {
@@ -524,8 +544,17 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
     : EMPTY_STORYLINE;
 
   const progress = needs.has('stats') ? workProgress(workId, storyline.rows) : emptyProgress();
+  // 慢速创作旅程（方案 6.46/6.47）：查询都很轻（索引命中），固定计算，总览卡直接可用
+  const journey = journeyState(workId);
+  // 伏笔保险箱（方案 6.42.2 / 6.17.2）：规则计算风险与回收距离，不调用模型；
+  // 只在会展示记忆/上下文的 Tab 读取，避免每个 Tab 多一次伏笔查询
+  const vault = needs.has('chat') || needs.has('preview') ? vaultState(workId) : EMPTY_VAULT;
+  // 写入记录只在对话 Tab 需要：展示最近 12 条并支持逐条撤销
+  const writeIntents = needs.has('chat') ? listWriteIntents(workId, 12) : [];
   // 地点/物品档案只在需要上下文预览或记忆库时读取，避免每个 Tab 都多一次查询
   const entities = needs.has('preview') ? listEntities(workId) : [];
+  // 地图与势力：只有地图 Tab 需要；纯规则校验，不调用模型
+  const map = needs.has('map') ? mapState(workId) : emptyMapState();
 
   const totalWords = chapters.reduce((sum, c) => sum + (c.word_count || 0), 0);
   const finalChapters = chapters.filter((c) => c.status === 'final').length;
@@ -585,7 +614,11 @@ export function loadWorkspace(workId: number, tab?: string, viewerId?: number): 
     longformLayers,
     storyline,
     progress,
+    journey,
+    vault,
+    writeIntents,
     entities,
+    map,
     memoryPreview: {
       chapter: nextChapter,
       stats,

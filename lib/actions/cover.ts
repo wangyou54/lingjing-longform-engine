@@ -7,11 +7,16 @@ import {
   coverSvgForBuffer,
   generateCoverImage,
   generateCoverPrompt,
-  removeCoverFile,
   saveCoverFile,
   saveCoverSvg,
   sniffImageMime,
 } from '../ai/cover';
+import {
+  archiveCoverVersion,
+  deleteCoverVersion,
+  listCoverVersions,
+  restoreCoverVersion,
+} from '../cover-versions';
 import type { CoverTitleMode, CoverTitlePosition } from '../cover-art';
 
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
@@ -83,7 +88,7 @@ export async function setCoverFromDataUrlAction(workId: number, dataUrl: string)
     if (!work) return { ok: false as const, error: '作品不存在' };
 
     const url = saveCoverFile(workId, buffer, mime);
-    removeCoverFile(work.cover_url);
+    archiveCoverVersion(workId, work.cover_url, '替换前封面');
     db.prepare(`UPDATE works SET cover_url = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(url, workId);
     invalidate(workId);
     return { ok: true as const, url };
@@ -121,7 +126,7 @@ export async function setCoverWithTitleAction(
 
     const svg = coverSvgForBuffer(buffer, mime, (title || work.title).trim().slice(0, 40), size, position);
     const url = saveCoverSvg(workId, svg);
-    removeCoverFile(work.cover_url);
+    archiveCoverVersion(workId, work.cover_url, '替换前封面');
     db.prepare(`UPDATE works SET cover_url = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(url, workId);
     invalidate(workId);
     return { ok: true as const, url };
@@ -154,17 +159,51 @@ export async function genCoverImageAction(
   }
 }
 
-/** 移除自定义封面，回到 CSS 主题封面 */
+/** 移除自定义封面，回到 CSS 主题封面（旧图转入历史，可回滚） */
 export async function clearCoverAction(workId: number) {
   try {
     await guard(workId);
     const db = getDb();
     const work = db.prepare(`SELECT cover_url FROM works WHERE id = ?`).get(workId) as { cover_url: string | null } | undefined;
-    removeCoverFile(work?.cover_url);
+    archiveCoverVersion(workId, work?.cover_url, '移除前封面');
     db.prepare(`UPDATE works SET cover_url = NULL WHERE id = ?`).run(workId);
     invalidate(workId);
     return { ok: true as const };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : '移除失败' };
+  }
+}
+
+/** 任何成员都能看历史版本，只有 owner / editor 能回滚或清理 */
+export async function listCoverVersionsAction(workId: number) {
+  try {
+    const u = await getCurrentUser();
+    if (!u) throw new Error('请先登录');
+    if (!workRoleFor(workId, u)) throw new Error('无权访问该作品');
+    return { ok: true as const, versions: listCoverVersions(workId) };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '读取历史封面失败', versions: [] };
+  }
+}
+
+export async function restoreCoverVersionAction(workId: number, versionId: number) {
+  try {
+    await guard(workId);
+    const res = restoreCoverVersion(workId, versionId);
+    invalidate(workId);
+    return { ok: true as const, url: res.url };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '恢复封面失败' };
+  }
+}
+
+export async function deleteCoverVersionAction(workId: number, versionId: number) {
+  try {
+    await guard(workId);
+    deleteCoverVersion(workId, versionId);
+    invalidate(workId);
+    return { ok: true as const };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : '删除历史封面失败' };
   }
 }

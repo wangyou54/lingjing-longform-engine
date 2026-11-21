@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { BarChart3, CalendarDays, ChevronRight, FileText, Flame, History, Info, Target, TrendingUp } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import { Badge, Card, Progress, SectionHeading } from '@/components/ui/primitives';
-import { cn, countWords, fmt } from '@/lib/utils';
+import { cn, fmt } from '@/lib/utils';
 import { STAGE_KEYS } from '@/lib/progress';
 import { STAGE_META, stageOf } from '@/lib/chapter-stage';
 

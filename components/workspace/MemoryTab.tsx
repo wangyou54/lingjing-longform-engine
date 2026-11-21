@@ -9,7 +9,6 @@ import {
   ShieldCheck,
   Clock3,
   GitBranch,
-  Database,
   Plus,
   Trash2,
   Pencil,
@@ -17,7 +16,6 @@ import {
   AlertTriangle,
   ChevronRight,
   History,
-  Sparkles,
   Check,
   X,
   RefreshCw,
@@ -27,11 +25,12 @@ import {
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import type { Foreshadowing } from '@/lib/types';
-import { appendCharacterState, deleteCharacter } from '@/lib/actions/prep';
+import { appendCharacterState } from '@/lib/actions/prep';
 import { addTimelineEntry, deleteTimelineEntry, saveForeshadowing, setForeshadowingStatus, deleteForeshadowing, acceptMemoryCandidate, ignoreMemoryCandidate, runMemoryExtractionAction } from '@/lib/actions/memory';
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
-import { Badge, Card, EmptyState, Progress, SectionHeading } from '@/components/ui/primitives';
+import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import CharacterArcTimeline from '@/components/workspace/CharacterArcTimeline';
+import ForeshadowVault from '@/components/workspace/ForeshadowVault';
 import { useToast } from '@/components/ui/Toast';
 import { cn, fmt, parseJSON, timeAgo } from '@/lib/utils';
 
@@ -41,7 +40,7 @@ const DOMAINS = [
   { key: 'rules', label: '世界规则', icon: ShieldCheck },
   { key: 'entities', label: '地点与物品', icon: MapPin },
   { key: 'timeline', label: '时间线', icon: Clock3 },
-  { key: 'foreshadowing', label: '伏笔清单', icon: GitBranch },
+  { key: 'foreshadowing', label: '伏笔保险箱', icon: GitBranch },
 ] as const;
 
 export default function MemoryTab({ data }: { data: WorkspaceData }) {
@@ -223,7 +222,7 @@ export default function MemoryTab({ data }: { data: WorkspaceData }) {
                     ? '定稿自动更新'
                     : d.key === 'timeline'
                     ? '按章节追加'
-                    : '临近回收提醒'}
+                    : '候选 / 风险 / 回收'}
                 </p>
               </button>
             );
@@ -523,6 +522,7 @@ function TimelineArchive({ data }: { data: WorkspaceData }) {
 }
 
 function ForeshadowArchive({ data }: { data: WorkspaceData }) {
+  const [view, setView] = useState<'vault' | 'list'>('vault');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Foreshadowing | null>(null);
   const [form, setForm] = useState({ title: '', content: '', planted_chapter: 1, due_chapter: 5, resolve_plan: '', status: 'pending' });
@@ -573,12 +573,48 @@ function ForeshadowArchive({ data }: { data: WorkspaceData }) {
     });
   };
 
+  if (view === 'vault') {
+    return (
+      <Card>
+        <SectionHeading
+          title="伏笔保险箱"
+          desc="候选、已埋设、推进中、暂缓、已回收与风险统一台账；回收预演只给建议，不改正文。"
+          action={
+            <ChipGroup
+              ariaLabel="伏笔视图"
+              value={view}
+              onChange={(v) => setView(v as 'vault' | 'list')}
+              options={[
+                { value: 'vault', label: '保险箱' },
+                { value: 'list', label: '简易清单' },
+              ]}
+            />
+          }
+        />
+        <ForeshadowVault data={data} />
+      </Card>
+    );
+  }
+
   return (
     <Card>
       <SectionHeading
         title="伏笔清单"
         desc="每条记录内容、埋设章节、计划回收章节、回收方式与状态。临近回收期主动提醒，超期给出处置建议。"
-        action={<button onClick={openNew} className="btn-secondary !py-2 !text-[12px]"><Plus size={13} /> 登记伏笔</button>}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <ChipGroup
+              ariaLabel="伏笔视图"
+              value={view}
+              onChange={(v) => setView(v as 'vault' | 'list')}
+              options={[
+                { value: 'vault', label: '保险箱' },
+                { value: 'list', label: '简易清单' },
+              ]}
+            />
+            <button onClick={openNew} className="btn-secondary !py-2 !text-[12px]"><Plus size={13} /> 登记伏笔</button>
+          </div>
+        }
       />
       <div className="mb-3">
         <ChipGroup

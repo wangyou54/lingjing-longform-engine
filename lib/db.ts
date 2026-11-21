@@ -4,8 +4,9 @@ import path from 'path';
 import { hashPassword, randomToken, verifyPassword } from './crypto';
 import { encryptSecret, getEncryptionKey, isEncryptedSecret } from './secrets';
 import { BUILTIN_SKILLS } from './skills-data';
+import { dataDir } from './data-paths';
 
-const DB_PATH = process.env.LJ_DB_PATH?.trim() || path.join(process.cwd(), 'data', 'lingjing.db');
+const DB_PATH = process.env.LJ_DB_PATH?.trim() || path.join(dataDir(), 'lingjing.db');
 const DB_DIR = path.dirname(DB_PATH);
 
 const globalForDb = globalThis as unknown as { __ljDb?: Database.Database };
@@ -296,6 +297,38 @@ CREATE TABLE IF NOT EXISTS user_credit_packs (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_user_credit_packs_user ON user_credit_packs(user_id, id DESC);
+
+-- 优惠券：运营发放的限量兑换码，用户在计费页兑换。
+-- kind=points 直接发放充值积分（永久有效，走 transactions 流水）；
+-- kind=plan 按天数延长会员（与订阅同一套到期叠加规则）。
+CREATE TABLE IF NOT EXISTS coupons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL DEFAULT 'points',
+  points INTEGER NOT NULL DEFAULT 0,
+  plan_tier TEXT,
+  plan_days INTEGER NOT NULL DEFAULT 0,
+  max_claims INTEGER NOT NULL DEFAULT 1,
+  claimed INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS coupon_claims (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  coupon_id INTEGER NOT NULL REFERENCES coupons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0,
+  plan_tier TEXT,
+  plan_days INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(coupon_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_coupon_claims_user ON coupon_claims(user_id, id DESC);
 
 -- 地点/物品/组织档案：与人物档案同级，由章节摘要确认后自动回写。
 -- 不建人物关系网，只记录「实体当前状态 + 首次/最近出现章节」。
@@ -983,6 +1016,366 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_batch_jobs_running
   ON batch_jobs(work_id)
   WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at);
+
+-- 慢速创作旅程（方案 6.46/6.47）：S0 意图 → S1 定位 → S2 总纲 → S3 分卷 → S4 章纲
+-- → S5 章节准备 → S6 正文 → S7 回写 → S8 下一章。默认只解锁当前阶段，
+-- 未确认上游不得生成下游；每步确认留痕，可回退重做。
+CREATE TABLE IF NOT EXISTS creation_journeys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL UNIQUE REFERENCES works(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL DEFAULT 'S0',
+  stage_status TEXT NOT NULL DEFAULT 'active',
+  snapshot TEXT NOT NULL DEFAULT '{}',
+  focus_chapter_idx INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 阶段确认 / 回退留痕：谁在什么时候确认了哪一步、当时的快照是什么
+CREATE TABLE IF NOT EXISTS journey_approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  stage TEXT NOT NULL,
+  decision TEXT NOT NULL DEFAULT 'approve',
+  note TEXT NOT NULL DEFAULT '',
+  snapshot TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_journey_approvals ON journey_approvals(work_id, stage, id DESC);
+
+-- 黄金三章闸门（方案 6.18.3/6.31.2）：前三章逐章检查 + 三章复盘确认，
+-- 未通过（或未显式跳过）时不允许开启连续批量创作。
+CREATE TABLE IF NOT EXISTS golden_gate (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL UNIQUE REFERENCES works(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending',
+  report TEXT NOT NULL DEFAULT '{}',
+  confirmed_at TEXT,
+  confirmed_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 质量中心（方案 6.49/6.51）：一次检查一条 run，问题逐条落库。
+-- 纯规则检查免费；AI 深度诊断单独计费。问题分级：blocker/high/medium/low/info。
+CREATE TABLE IF NOT EXISTS quality_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  chapter_id INTEGER,
+  scope TEXT NOT NULL DEFAULT 'chapter',
+  status TEXT NOT NULL DEFAULT 'done',
+  summary TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_quality_runs_work ON quality_runs(work_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS quality_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES quality_runs(id) ON DELETE CASCADE,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  chapter_id INTEGER,
+  category TEXT NOT NULL DEFAULT '',
+  severity TEXT NOT NULL DEFAULT 'medium',
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '',
+  position TEXT NOT NULL DEFAULT '',
+  suggestion TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  resolved_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_quality_issues_work ON quality_issues(work_id, status, severity, id DESC);
+
+-- 封面历史版本（方案 6.20）：换封面时把旧图留在 data/covers 并登记，支持回滚。
+CREATE TABLE IF NOT EXISTS cover_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_cover_versions_work ON cover_versions(work_id, id DESC);
+
+-- 故事线快照（方案 6.5 建议至少保留 20 版）：整本故事线 + 节点的 JSON 快照。
+CREATE TABLE IF NOT EXISTS storyline_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL DEFAULT '{}',
+  storyline_count INTEGER NOT NULL DEFAULT 0,
+  node_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_storyline_versions_work ON storyline_versions(work_id, id DESC);
+
+-- 写入意图（方案 6.43.4/6.43.8）：每次 AI 内容落盘都留一条可撤销记录。
+-- before_snapshot 保存写入前的原值；撤销只恢复该次写入涉及的目标，不动其他字段。
+CREATE TABLE IF NOT EXISTS write_intents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source TEXT NOT NULL DEFAULT 'chat',
+  kind TEXT NOT NULL DEFAULT '',
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id INTEGER,
+  target_label TEXT NOT NULL DEFAULT '',
+  before_snapshot TEXT NOT NULL DEFAULT '',
+  after_snapshot TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'applied',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  rolled_back_at TEXT,
+  rolled_back_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_write_intents_work ON write_intents(work_id, id DESC);
+
+-- ── 地图与势力（方案 6.44 / 6.50）─────────────────────────────────────────
+-- 一张地图一个项目；parent_id 串起「世界 → 大陆 → 城市 → 战场」的层级。
+CREATE TABLE IF NOT EXISTS map_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  parent_id INTEGER,
+  level TEXT NOT NULL DEFAULT 'world',
+  title TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft',
+  base_image TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  locked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_map_projects_work ON map_projects(work_id, id);
+
+CREATE TABLE IF NOT EXISTS map_locations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  map_id INTEGER NOT NULL REFERENCES map_projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'city',
+  x REAL NOT NULL DEFAULT 500,
+  y REAL NOT NULL DEFAULT 500,
+  region_id INTEGER,
+  chapter_id INTEGER,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'normal',
+  hidden INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_map_locations_work ON map_locations(work_id, map_id);
+
+CREATE TABLE IF NOT EXISTS map_regions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  map_id INTEGER NOT NULL REFERENCES map_projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  terrain TEXT NOT NULL DEFAULT '',
+  climate TEXT NOT NULL DEFAULT '',
+  resources TEXT NOT NULL DEFAULT '',
+  safety INTEGER NOT NULL DEFAULT 3,
+  boundary TEXT NOT NULL DEFAULT '[]',
+  hidden INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_map_regions_work ON map_regions(work_id, map_id);
+
+CREATE TABLE IF NOT EXISTS map_routes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  map_id INTEGER NOT NULL REFERENCES map_projects(id) ON DELETE CASCADE,
+  from_id INTEGER NOT NULL,
+  to_id INTEGER NOT NULL,
+  distance_km INTEGER NOT NULL DEFAULT 0,
+  days REAL NOT NULL DEFAULT 0,
+  transport TEXT NOT NULL DEFAULT '步行',
+  danger INTEGER NOT NULL DEFAULT 1,
+  open INTEGER NOT NULL DEFAULT 1,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_map_routes_work ON map_routes(work_id, map_id);
+
+-- 势力：只面向国家/宗门/家族/组织等集体力量，不建人物关系网
+CREATE TABLE IF NOT EXISTS factions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'sect',
+  color TEXT NOT NULL DEFAULT '#8a6417',
+  public_goal TEXT NOT NULL DEFAULT '',
+  secret_goal TEXT NOT NULL DEFAULT '',
+  resources TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'expanding',
+  strength INTEGER NOT NULL DEFAULT 50,
+  influence TEXT NOT NULL DEFAULT '{}',
+  first_chapter_idx INTEGER,
+  hidden INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_factions_work ON factions(work_id, id);
+
+-- 控制权：按「从第几章到第几章」记录，回放某章时取区间命中的那条
+CREATE TABLE IF NOT EXISTS faction_controls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  faction_id INTEGER NOT NULL REFERENCES factions(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL DEFAULT 'region',
+  target_id INTEGER NOT NULL,
+  control TEXT NOT NULL DEFAULT 'direct',
+  strength INTEGER NOT NULL DEFAULT 50,
+  from_chapter_idx INTEGER NOT NULL DEFAULT 1,
+  to_chapter_idx INTEGER,
+  evidence TEXT NOT NULL DEFAULT '',
+  event_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_faction_controls_work ON faction_controls(work_id, from_chapter_idx);
+
+CREATE TABLE IF NOT EXISTS faction_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  a_id INTEGER NOT NULL REFERENCES factions(id) ON DELETE CASCADE,
+  b_id INTEGER NOT NULL REFERENCES factions(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL DEFAULT 'unknown',
+  note TEXT NOT NULL DEFAULT '',
+  from_chapter_idx INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_faction_relations_work ON faction_relations(work_id, id);
+
+CREATE TABLE IF NOT EXISTS map_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  map_id INTEGER,
+  faction_id INTEGER,
+  location_id INTEGER,
+  region_id INTEGER,
+  chapter_idx INTEGER,
+  title TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'war',
+  content TEXT NOT NULL DEFAULT '',
+  time_label TEXT NOT NULL DEFAULT '',
+  affects TEXT NOT NULL DEFAULT '',
+  hidden INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_map_events_work ON map_events(work_id, chapter_idx);
+
+-- ── 权益中心 / 价格版本 / 报价快照（方案 6.35 / 6.38 / 6.39）───────────────
+-- 权益账本：发放、消耗、返还、后台调整都记一条，便于对账与排重
+CREATE TABLE IF NOT EXISTS entitlement_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  operation TEXT NOT NULL DEFAULT 'consume',
+  delta REAL NOT NULL DEFAULT 0,
+  balance REAL NOT NULL DEFAULT 0,
+  task_id TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_entitlement_ledger_user ON entitlement_ledger(user_id, id DESC);
+
+-- 价格版本：把当时的任务价、模型单价、会员权益冻成一份快照
+CREATE TABLE IF NOT EXISTS price_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  label TEXT NOT NULL DEFAULT '',
+  payload TEXT NOT NULL DEFAULT '{}',
+  task_count INTEGER NOT NULL DEFAULT 0,
+  model_count INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  published_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_price_versions_created ON price_versions(id DESC);
+
+-- 报价快照：任务提交前锁定单价与价格版本，后台调价不影响已提交任务
+CREATE TABLE IF NOT EXISTS billing_quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  work_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'text',
+  task_key TEXT NOT NULL DEFAULT '',
+  model_id INTEGER,
+  price_version_id INTEGER,
+  unit TEXT NOT NULL DEFAULT '{}',
+  estimate TEXT NOT NULL DEFAULT '{}',
+  points REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open',
+  expires_at TEXT,
+  task_id TEXT NOT NULL DEFAULT '',
+  settled_points REAL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  settled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_billing_quotes_user ON billing_quotes(user_id, id DESC);
+
+-- 出版包（方案 6.42.8）：冻结一次交付的全部组件，可重导、可回滚，不覆盖正式作品
+CREATE TABLE IF NOT EXISTS publish_packs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 1,
+  label TEXT NOT NULL DEFAULT '',
+  manifest TEXT NOT NULL DEFAULT '{}',
+  checks TEXT NOT NULL DEFAULT '[]',
+  chapter_count INTEGER NOT NULL DEFAULT 0,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  formats TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'frozen',
+  created_by INTEGER,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_publish_packs_work ON publish_packs(work_id, id DESC);
+
+-- 用户功能卡包（额度重置卡 / 积分重置卡等）：持有数量与有效期
+CREATE TABLE IF NOT EXISTS user_cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_kind TEXT NOT NULL,
+  remaining INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'purchase',
+  expires_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_user_cards_user ON user_cards(user_id, card_kind);
+
+-- 功能卡使用记录（用于防套利月次数限制与审计追踪）
+CREATE TABLE IF NOT EXISTS card_usage_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_kind TEXT NOT NULL,
+  points_added REAL NOT NULL DEFAULT 0,
+  cap_applied REAL NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_card_usage_user_month ON card_usage_logs(user_id, card_kind, created_at DESC);
+
+-- 幸运转盘抽奖流水（用于正期望控制、每日预算熔断与审计）
+CREATE TABLE IF NOT EXISTS lottery_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cost_points REAL NOT NULL DEFAULT 0,
+  used_ticket INTEGER NOT NULL DEFAULT 0,
+  prize_key TEXT NOT NULL,
+  prize_label TEXT NOT NULL,
+  prize_kind TEXT NOT NULL,
+  prize_value REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_lottery_logs_user ON lottery_logs(user_id, id DESC);
+
+-- 登录/注册一次性图形验证码防重放凭证
+CREATE TABLE IF NOT EXISTS captcha_nonces (
+  nonce TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 function ensureColumn(db: Database.Database, table: string, column: string, ddl: string) {
@@ -1040,6 +1433,61 @@ function backupBeforeStyleProfiles(db: Database.Database) {
 }
 
 /**
+ * 治理层 v1（慢速旅程 / 黄金三章 / 伏笔保险箱 / 质量中心）：
+ * - 新表在 SCHEMA 里已建；这里只给 foreshadowings 补保险箱扩展列；
+ * - 全部是加列，不改既有行内容。
+ */
+function migrateGovernance(db: Database.Database) {
+  ensureColumn(db, 'creation_journeys', 'focus_chapter_idx', 'focus_chapter_idx INTEGER NOT NULL DEFAULT 0');
+  // 会员状态机（方案 6.35.4）：plan 只是等级，plan_status 才是 ACTIVE / GRACE_PERIOD / EXPIRED
+  ensureColumn(db, 'users', 'plan_status', "plan_status TEXT NOT NULL DEFAULT 'free'");
+  ensureColumn(db, 'users', 'plan_auto_renew', 'plan_auto_renew INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'plan_grace_until', 'plan_grace_until TEXT');
+  // 商业化 v3.2 双轨会员、四层额度池、重置卡、签到连签与抽奖券
+  ensureColumn(db, 'users', 'vip_tier', "vip_tier TEXT NOT NULL DEFAULT 'free'");
+  ensureColumn(db, 'users', 'sub_tier', "sub_tier TEXT NOT NULL DEFAULT 'none'");
+  ensureColumn(db, 'users', 'sub_expires_at', 'sub_expires_at TEXT');
+  ensureColumn(db, 'users', 'sub_quota_points', 'sub_quota_points REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'sub_quota_cap', 'sub_quota_cap REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'sub_refresh_date', 'sub_refresh_date TEXT');
+  ensureColumn(db, 'users', 'promo_points', 'promo_points REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'promo_expires_at', 'promo_expires_at TEXT');
+  ensureColumn(db, 'users', 'lottery_tickets', 'lottery_tickets INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'checkin_streak', 'checkin_streak INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'fast_image_quota', 'fast_image_quota INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'fast_image_month', 'fast_image_month TEXT');
+  // 扣费策略偏好 + GPT/Claude 式滚动窗口与周上限
+  ensureColumn(db, 'users', 'billing_mode', "billing_mode TEXT NOT NULL DEFAULT 'auto'");
+  ensureColumn(db, 'users', 'sub_window_reset_at', 'sub_window_reset_at TEXT');
+  ensureColumn(db, 'users', 'sub_weekly_used', 'sub_weekly_used REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'sub_weekly_cap', 'sub_weekly_cap REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'sub_weekly_reset_at', 'sub_weekly_reset_at TEXT');
+  // 模型访问策略（方案 6.35.5）：模型按等级设门槛，避免把等级判断散落在业务代码里
+  ensureColumn(db, 'models', 'min_plan', "min_plan TEXT NOT NULL DEFAULT 'free'");
+  // 模型成本基线、长上下文分段计费、独立缓存写读价、高峰时段倍率
+  ensureColumn(db, 'models', 'cost_in', 'cost_in REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'cost_out', 'cost_out REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'context_tier_threshold', 'context_tier_threshold INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_in_long', 'price_in_long REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_out_long', 'price_out_long REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_cache_write', 'price_cache_write REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'price_cache_read', 'price_cache_read REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'models', 'peak_multiplier', 'peak_multiplier REAL NOT NULL DEFAULT 1');
+  // 兑换码扩展：记录关联商品 SKU（vip_plan / sub_plan / pack / quota_reset / points_reset / lottery_ticket）
+  ensureColumn(db, 'coupons', 'sku_key', "sku_key TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'coupon_claims', 'sku_key', "sku_key TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'foreshadowings', 'hint', "hint TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'foreshadowings', 'importance', "importance TEXT NOT NULL DEFAULT 'normal'");
+  ensureColumn(db, 'foreshadowings', 'planned_reveal', 'planned_reveal INTEGER');
+  ensureColumn(db, 'foreshadowings', 'actual_reveal', 'actual_reveal INTEGER');
+  ensureColumn(db, 'foreshadowings', 'related_storyline_id', 'related_storyline_id INTEGER');
+  ensureColumn(db, 'foreshadowings', 'evidence', "evidence TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'foreshadowings', 'risk', "risk TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'foreshadowings', 'locked', 'locked INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'foreshadowings', 'updated_at', "updated_at TEXT NOT NULL DEFAULT ''");
+}
+
+/**
  * 章节摘要 v2：新增地点/物品/组织变化。
  * 只升级仍是旧版（version<2 且内容较短）的模板，避免覆盖运营手工改过的提示词。
  */
@@ -1061,10 +1509,10 @@ function migrateSummaryEntities(db: Database.Database) {
 function migrateCreditPacks(db: Database.Database) {
   db.exec(`
     INSERT OR IGNORE INTO credit_packs (key, name, points, bonus, price, validity_days, description, sort) VALUES
-      ('pack_5k', '轻量计量包', 5000, 250, 45, 90, '适合短篇与试水', 10),
-      ('pack_20k', '日更计量包', 20000, 1200, 158, 180, '适合稳定日更', 20),
-      ('pack_50k', '长篇计量包', 50000, 4000, 368, 365, '适合百万字连载', 30),
-      ('pack_100k', '工作室计量包', 100000, 12000, 688, 365, '适合团队与多作品', 40);
+      ('pack_5k', '轻量计量包', 5000, 250, 68, 90, '适合短篇与试水', 10),
+      ('pack_20k', '日更计量包', 20000, 1200, 258, 180, '适合稳定日更', 20),
+      ('pack_50k', '长篇计量包', 50000, 4000, 628, 365, '适合百万字连载', 30),
+      ('pack_100k', '工作室计量包', 100000, 12000, 1198, 365, '适合团队与多作品', 40);
   `);
 }
 
@@ -1248,6 +1696,7 @@ function migrate(db: Database.Database) {
   migrateChatCollab(db);
   migrateCreditPacks(db);
   migrateSummaryEntities(db);
+  migrateGovernance(db);
   // 模型清单改为从上游同步后，先给老库留一份可直接回滚的备份，再补列。
   backupBeforeModelMigration(db);
   // 旧库补列：新手引导完成标记、全书目标字数
@@ -1353,6 +1802,9 @@ function migrate(db: Database.Database) {
            WHERE task_key = 'write_chapter_seg' AND pricing_mode <> 'task';`);
   // 双模型对比实际按「write_chapter × 2」计费，这条占位价目会造成困惑，清掉
   db.exec(`DELETE FROM task_prices WHERE task_key = 'compare_generate';`);
+  // 多智能体流水线：每个部门环节一次真实模型调用，按 token 计费（与文本任务同口径）
+  db.exec(`INSERT OR IGNORE INTO task_prices (task_key, name, points, pricing_mode, enabled)
+           VALUES ('agent_dept', '多智能体部门执行 · 每环节', 15, 'token', 1);`);
   // 文本任务统一改为按 token 结算；固定一口价只保留在历史价目表里做展示与追溯。
   db.exec(`UPDATE task_prices SET pricing_mode = 'token' WHERE task_key <> 'cover_image'`);
   // 对话指令模板 v2：补全 payload 结构、去掉服务端并不支持的 outline_update。

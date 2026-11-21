@@ -87,3 +87,71 @@
 - 用户端充值入口展示套餐，实际由运营线下确认后加款。
 
 后续拿到商户凭据再补下单、回调验签与对账。
+
+## 7. 权益中心（Entitlement）
+
+会员等级只决定**能力边界**，实际消耗仍由模型用量决定。所有判断集中在 `lib/entitlements.ts`，业务方只问 key，不再各自读 `plan` 字段。
+
+### 7.1 权益键
+
+| key | 语义 | 免费 | VIP | SVIP |
+|---|---|---|---|---|
+| `text_quota` | 每月额度（点） | 0 | 12000 | 40000 |
+| `image_count` | 每月图片张数 | 3 | 30 | 120 |
+| `max_chapter_cost` | 单章消耗上限（点） | 150 | 400 | 900 |
+| `batch_concurrency` | 批量并发路数 | 1 | 3 | 6 |
+| `memory_chapters` | 记忆回放章数 | 3 | 12 | 30 |
+| `queue_priority` | 队列等级 | 0 | 1 | 2 |
+| `review_scope` | 审稿范围 | 章节级 | 卷级 | 全书级 |
+| `advanced_models` | 高级模型权限 | 不可用 | 可用 | 可用 |
+| `export_formats` | 导出格式数 | 2 | 4 | 5 |
+
+### 7.2 状态机
+
+`users.plan` 只是等级，`users.plan_status` 才是真实状态。到期判定**按日期实时推导**，不依赖定时任务：
+
+```
+today ≤ plan_expires_at            → active（不自动续费也仍是 active，只是不再延长）
+plan_expires_at < today ≤ grace    → grace：保留等级与核心额度，砍掉高级模型与高并发
+today > plan_expires_at 且超宽限期  → expired：effectivePlan 按 free 生效
+```
+
+宽限期 (`plan_grace_until`) 默认为到期后 7 天，可用 `enterGrace()` 设置。到期只回收等级与未使用额度，**不删除作品、正文、记忆、故事线、伏笔与封面**。
+
+### 7.3 模型访问策略
+
+`models.min_plan`（free / vip / svip）控制调用门槛，`modelAccess(user, model)` 统一判断。宽限期用户的 `advanced_models` 视为 0，即使等级未降级也不能用高级模型。
+
+### 7.4 权益账本
+
+`entitlement_ledger` 记录 `grant / consume / refund / adjust`，带 `delta`、`balance`、`task_id`、`reason`。开通会员、后台补发、退款都要写一条，用于对账与排重。
+
+## 8. 价格版本与报价锁定
+
+### 8.1 价格版本
+
+`price_versions` 把当时的任务价、模型单价、会员折扣冻成一份 JSON 快照。
+
+- `publishPriceVersion()` 只冻结当前价目表，**不改任何价格**——调价与发布分开，避免「点了发布顺便改了价」。
+- `diffPriceVersions(a, b)` 输出任务价、模型单价、`min_plan` 与会员套餐的差异。
+- 发布是管理员动作（`adminPublishPriceVersion`），会写审计。
+
+### 8.2 报价快照
+
+`billing_quotes` 保存一次报价的单价、预估用量、价格版本与积分：
+
+1. `quoteText()` / `quoteImage()` 生成 `quoteId`，30 分钟内有效；
+2. 提交任务前 `lockQuote(quoteId, taskId)` 锁定价格版本，此后后台调价不影响本单；
+3. 完成后 `settleQuote(quoteId, actualPoints)` 按实际用量结算，**同一 quote 只能结算一次**（重复回调不会重复扣费）；
+4. 失败或取消走 `voidQuote()`，释放冻结额、不产生账单。
+
+文本报价给区间：输出按 ±30% 估算 `minPoints / maxPoints`，用户看到的是「最高可能花多少」。
+
+## 9. 图片按次计费
+
+- 价格来自 `models.image_tiers`（1K / 1.5K / 2K / 4K 档位，元 / 张），不按文本 token 计。
+- 单次费用 = 单张价 × 张数 × 批量折扣 × 会员折扣；精度 0.001 点。
+- 批量折扣：满 4 张 4% off、满 8 张 8% off、满 16 张 12% off，作用在合计上，账单仍能看到原始单张价。
+- 一次提交 N 张先冻结 N 次；最终成功 M 张只结算 M 次，差额自动返还（`imageSettlementPoints`）。
+- 局部重绘、扩图、换字、高清放大属于新的 operation，按各自价格另计。
+- 生成前用 `imagePriceMatrix()` 展示「档位 × 张数」价格矩阵，不让人点开才知道多少钱。

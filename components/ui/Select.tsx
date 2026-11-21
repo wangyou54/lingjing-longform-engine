@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useExitMount } from './useExitMount';
 
 export interface SelectOption {
   value: string;
@@ -81,6 +82,8 @@ export function Select({
   const listId = useId();
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
+  // 关闭时面板先播退场（sheetOut/menuOut），动画结束才卸载
+  const showPortal = useExitMount(open, 170);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 0, maxHeight: 320, sheet: false });
@@ -303,18 +306,24 @@ export function Select({
       </button>
 
       {mounted &&
-        open &&
+        showPortal &&
         createPortal(
           pos.sheet ? (
             <div className="fixed inset-0 z-[100]">
               <div
-                className="absolute inset-0 animate-fadeIn bg-ink-900/25 backdrop-blur-sm"
+                className={cn(
+                  'absolute inset-0 bg-ink-900/25 backdrop-blur-sm',
+                  open ? 'animate-fadeIn' : 'anim-veil-out'
+                )}
                 onClick={() => close(false)}
                 aria-hidden
               />
               <div
                 ref={menuRef}
-                className="glass-strong animate-sheetIn absolute inset-x-0 bottom-0 flex max-h-[80dvh] flex-col overflow-hidden rounded-t-[1.4rem] pb-[env(safe-area-inset-bottom)]"
+                className={cn(
+                  'glass-strong absolute inset-x-0 bottom-0 flex max-h-[80dvh] flex-col overflow-hidden rounded-t-[1.4rem] pb-[env(safe-area-inset-bottom)]',
+                  open ? 'animate-sheetIn' : 'anim-sheet-out'
+                )}
               >
                 <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-ink-900/15" aria-hidden />
                 <SelectBody
@@ -338,7 +347,10 @@ export function Select({
             <div
               ref={menuRef}
               style={{ top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }}
-              className="fixed z-[100] flex flex-col overflow-hidden rounded-xl border border-ink-900/10 bg-white/95 shadow-lift backdrop-blur-xl animate-menuIn"
+              className={cn(
+                'fixed z-[100] flex flex-col overflow-hidden rounded-xl border border-ink-900/10 bg-white/95 shadow-lift backdrop-blur-xl',
+                open ? 'animate-menuIn' : 'anim-menu-out'
+              )}
             >
               <SelectBody
                 listId={listId}

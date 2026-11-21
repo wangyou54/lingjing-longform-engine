@@ -2,7 +2,6 @@ import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { getStyleProfileForUser, listEditableWorks, type StyleProfileView } from '@/lib/styles';
-import { listBookSources } from '@/lib/book-sources';
 import DistillStudio from '@/components/styles/DistillStudio';
 
 export const dynamic = 'force-dynamic';
@@ -53,7 +52,5 @@ export default async function NewStylePage({
       .map((c) => ({ id: c.id, idx: c.idx, title: c.title, words: c.word_count })),
   }));
 
-  const sources = listBookSources(user.id).map((s) => ({ id: s.id, name: s.name, engine: s.engine }));
-
-  return <DistillStudio works={worksWithChapters} initial={initial} sources={sources} />;
+  return <DistillStudio works={worksWithChapters} initial={initial} />;
 }

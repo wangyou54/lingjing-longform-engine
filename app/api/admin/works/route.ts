@@ -12,6 +12,11 @@ export async function GET(req: Request) {
   if (!user) return Response.json({ ok: false, error: '请先登录' }, { status: 401 });
   if (user.role !== 'admin') return Response.json({ ok: false, error: '仅管理员可访问' }, { status: 403 });
 
+  const params = new URL(req.url).searchParams;
+  const keyword = (params.get('q') || '').trim();
+  const where = keyword ? `WHERE w.title LIKE ? OR u.name LIKE ? OR u.email LIKE ?` : '';
+  const args = keyword ? [`%${keyword}%`, `%${keyword}%`, `%${keyword}%`] : [];
+
   const rows = getDb()
     .prepare(
       `SELECT w.id, w.title, w.genre, w.platform, w.chapter_words, w.created_at, w.updated_at,
@@ -20,11 +25,12 @@ export async function GET(req: Request) {
               (SELECT COUNT(*) FROM chapters c WHERE c.work_id = w.id AND c.status = 'final') AS final_chapters,
               (SELECT COALESCE(SUM(word_count), 0) FROM chapters c WHERE c.work_id = w.id) AS words
        FROM works w LEFT JOIN users u ON u.id = w.user_id
+       ${where}
        ORDER BY w.updated_at DESC LIMIT 300`
     )
-    .all() as any[];
+    .all(...args) as any[];
 
-  const format = new URL(req.url).searchParams.get('format');
+  const format = params.get('format');
   if (format === 'csv') {
     const header = ['作品ID', '书名', '作者', '邮箱', '题材', '平台', '章节', '定稿', '总字数', '创建时间', '更新时间'];
     const lines = [header];

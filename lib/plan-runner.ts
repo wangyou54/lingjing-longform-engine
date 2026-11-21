@@ -113,10 +113,6 @@ function unitConcurrency(job: PlanJob) {
   return job.mode === 'fast' ? 2 : 1;
 }
 
-function nowText() {
-  return new Date().toISOString().replace('T', ' ').slice(0, 19);
-}
-
 function msFrom(text: string | null | undefined) {
   if (!text) return 0;
   const t = new Date(text.replace(' ', 'T')).getTime();

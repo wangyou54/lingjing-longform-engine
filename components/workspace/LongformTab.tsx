@@ -18,7 +18,6 @@ import {
   Database,
   Sparkles,
   ScrollText,
-  Clock,
 } from 'lucide-react';
 import type { WorkspaceData } from '@/lib/workspace';
 import { Badge, Card, EmptyState, Progress, SectionHeading } from '@/components/ui/primitives';

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck, Palette, ListOrdered } from 'lucide-react';
+import { LayoutDashboard, Users, Cpu, ReceiptText, FileCode2, ArrowLeft, ShieldCheck, BarChart3, FileClock, Megaphone, PackageCheck, Palette, ListOrdered, BookOpen, Ticket } from 'lucide-react';
 import { LogoMark } from '@/components/Logo';
 import { PillNav } from '@/components/ui/PillNav';
 import { cn } from '@/lib/utils';
@@ -10,9 +10,11 @@ import { cn } from '@/lib/utils';
 const NAV = [
   { href: '/admin', label: '运营总览', icon: LayoutDashboard },
   { href: '/admin/users', label: '用户与账务', icon: Users },
+  { href: '/admin/works', label: '作品管理', icon: BookOpen },
   { href: '/admin/usage', label: '算力看板', icon: BarChart3 },
   { href: '/admin/models', label: '模型与网关', icon: Cpu },
-  { href: '/admin/pricing', label: '任务价目表', icon: ReceiptText },
+  { href: '/admin/pricing', label: '模型定价与外链', icon: ReceiptText },
+  { href: '/admin/coupons', label: '卡密与抽奖', icon: Ticket },
   { href: '/admin/templates', label: '提示词模板', icon: FileCode2 },
   { href: '/admin/rank-rules', label: '榜单规则', icon: ListOrdered },
   { href: '/admin/skills', label: '技能审核', icon: PackageCheck },
@@ -36,7 +38,7 @@ export function AdminNav({ name }: { name: string }) {
         <div className="mt-5 flex items-center gap-1.5 rounded-xl bg-seal-50/60 px-2.5 py-2 text-[9.5px] text-seal-600">
           <ShieldCheck size={12} /> 所有写操作留审计日志
         </div>
-        <nav className="mt-4 space-y-1">
+        <nav className="mt-4 min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
           {NAV.map((item) => {
             const active = item.href === '/admin' ? pathname === '/admin' : pathname.startsWith(item.href);
             return (

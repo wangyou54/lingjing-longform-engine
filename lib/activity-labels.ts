@@ -23,9 +23,11 @@ export type ActivityAction =
   | 'task_delete'
   | 'export'
   | 'memory_accept'
-  | 'long_memory';
+  | 'long_memory'
+  | 'agent_flow';
 
 export const ACTIVITY_LABEL: Record<string, string> = {
+  agent_flow: '智能体流转',
   work_create: '新建作品',
   work_update: '修改作品设置',
   chapter_save: '保存章节',

@@ -1,3 +1,4 @@
+import { readJsonLimited, BodyTooLargeError } from '@/lib/http-body';
 import { getCurrentUser, workRoleFor } from '@/lib/auth';
 import { requestBatchStop } from '@/lib/batch-runner';
 
@@ -14,8 +15,9 @@ function json(body: Record<string, unknown>, status = 200) {
 export async function POST(req: Request) {
   let body: { workId?: number; jobId?: number };
   try {
-    body = (await req.json()) as { workId?: number; jobId?: number };
-  } catch {
+    body = await readJsonLimited<{ workId?: number; jobId?: number }>(req, 64_000);
+  } catch (e) {
+    if (e instanceof BodyTooLargeError) return json({ error: '请求体过大' }, 413);
     return json({ error: '请求格式错误' }, 400);
   }
   const workId = Number(body.workId);

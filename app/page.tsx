@@ -25,8 +25,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { Logo } from '@/components/Logo';
 import { RevealOnScroll } from '@/components/RevealOnScroll';
 import { LazyVideo } from '@/components/LazyVideo';
-import { HeroBackdrop } from '@/components/HeroBackdrop';
-import { HERO_POSTER } from '@/components/heroPoster';
+import { SolarHero3D } from '@/components/solar/SolarHero3D';
 import { PLAN_INFO } from '@/lib/pricing';
 
 export default async function LandingPage() {
@@ -64,52 +63,9 @@ export default async function LandingPage() {
       </header>
 
       <main>
-        <section className="relative isolate flex min-h-[100svh] items-center overflow-hidden px-5 pb-16 pt-28 sm:pt-32">
-          <HeroBackdrop src="/media/hero-loop.mp4" poster={HERO_POSTER} />
-          <div className="relative z-10 mx-auto w-full max-w-4xl text-center">
-            <div className="animate-riseIn inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3.5 py-1.5 text-[11.5px] text-white/70 backdrop-blur">
-              <span className="h-1.5 w-1.5 rounded-full bg-jade-500" />
-              外置记忆库驱动的 AI 长篇小说工作台
-              <span className="text-white/35">/</span>
-              <span className="text-white/60">v2.1</span>
-            </div>
-            <h1 className="animate-riseIn mt-7 text-balance text-[clamp(32px,10.2vw,42px)] font-light leading-[1.08] tracking-[-0.045em] text-white sm:text-[68px]" style={{ animationDelay: '40ms' }}>
-              让 AI 记住
-              <br />
-              你写的五十万字。
-            </h1>
-            <p className="animate-riseIn mx-auto mt-6 max-w-2xl text-[14.5px] leading-[1.9] text-white/75 sm:text-[15.5px]" style={{ animationDelay: '80ms' }}>
-              不是一句话吐全文的玩具。灵境把人物、世界观、时间线与伏笔搬进外置记忆库，写前按需检索，写后自动回写。人定方向，AI 出力，写到第五十章的夜里也不崩。
-            </p>
-            <div className="animate-riseIn mt-9 flex flex-wrap items-center justify-center gap-3" style={{ animationDelay: '120ms' }}>
-              <Link
-                href={user ? '/app' : '/register'}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white px-6 py-3 text-[14px] font-medium text-ink-900 shadow-lift transition hover:bg-white/90"
-              >
-                {user ? '进入工作台' : '免费开始写书'} <ArrowRight size={15} />
-              </Link>
-              <a
-                href="#features"
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/[0.06] px-5 py-3 text-[13.5px] text-white/85 backdrop-blur transition hover:border-white/40 hover:bg-white/10"
-              >
-                看看它能做什么
-              </a>
-            </div>
-            <div className="animate-fadeIn mt-5 text-[11px] text-white/55" style={{ animationDelay: '180ms' }}>
-              {user ? '继续上次的进度 · 或在作品库新建一本' : '注册即赠 8000 积分 · 无需配置模型 Key 即可体验完整流程'}
-            </div>
-            <ul className="animate-fadeIn mx-auto mt-6 flex max-w-2xl flex-wrap items-center justify-center gap-x-5 gap-y-2 text-[11.5px] text-white/70" style={{ animationDelay: '220ms' }}>
-              {['百万字分层记忆', '整章流式生成', '批量续跑可断点', '多模型按需接入'].map((item) => (
-                <li key={item} className="flex items-center gap-1.5">
-                  <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white/10 text-white/80">
-                    <Check size={9} strokeWidth={2.4} />
-                  </span>
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
+        {/* 首屏：3D 能力星系（WebGL）。场景见 components/solar/SolarHeroScene.ts，
+            文案与 CTA 常驻左侧，点击行星后镜头飞掠聚焦并弹出详情面板。 */}
+        <SolarHero3D signedIn={!!user} />
 
         <section className="relative px-5 pb-20">
           <HeroWorkbench />
@@ -361,7 +317,7 @@ export default async function LandingPage() {
               <p className="mt-4 text-[13px] text-ink-500">三层混合计费：订阅、按次一口价、按量精算。额度优先消耗，失败与审核拒绝不扣费。</p>
             </div>
             <div data-reveal data-reveal-delay="1" className="mt-12 grid gap-4 md:grid-cols-3">
-              {(['free', 'vip', 'svip'] as const).map((plan, i) => {
+              {(['free', 'vip', 'svip'] as const).map((plan) => {
                 const info = PLAN_INFO[plan];
                 const featured = plan === 'vip';
                 return (

@@ -7,7 +7,8 @@ import { pruneChapterTrash, CHAPTER_TRASH_MAX_PER_WORK, CHAPTER_TRASH_TTL_DAYS }
 import ArchiveList, { type ArchiveItem } from '@/components/workspace/ArchiveList';
 import ChapterTrashList, { type ChapterTrashItem } from '@/components/workspace/ChapterTrashList';
 import { PillNav } from '@/components/ui/PillNav';
-import { PageHeader } from '@/components/ui/primitives';
+import { DeckHeader } from '@/components/space/DeckHeader';
+
 
 export default async function ArchivePage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const user = await getCurrentUser();
@@ -46,7 +47,7 @@ export default async function ArchivePage({ searchParams }: { searchParams: Prom
 
   return (
     <div>
-      <PageHeader
+      <DeckHeader
         eyebrow="Archive"
         title="回收站"
         desc={

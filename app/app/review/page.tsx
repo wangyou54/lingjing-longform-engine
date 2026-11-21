@@ -4,7 +4,7 @@ import { ArrowRight, Smartphone } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import ReviewList, { type ReviewItem } from '@/components/review/ReviewList';
-import { Card, PageHeader } from '@/components/ui/primitives';
+import { DeckHeader } from '@/components/space/DeckHeader';
 
 export default async function ReviewPage() {
   const user = await getCurrentUser();
@@ -22,7 +22,7 @@ export default async function ReviewPage() {
 
   return (
     <div>
-      <PageHeader
+      <DeckHeader
         eyebrow="Mobile review"
         title="随身审阅"
         desc="不写长文时也能处理初稿：看一段预览，通过即定稿，打回则保留版本快照并回到待写。"

@@ -228,7 +228,7 @@ export function PasswordForm() {
 }
 
 export function LogoutButton() {
-  const [pending, start] = useTransition();
+  const [pending] = useTransition();
   return (
     <form
       action={logoutAction}

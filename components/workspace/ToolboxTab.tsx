@@ -8,7 +8,6 @@ import {
   Type,
   FileText,
   Image as ImageIcon,
-  Wand2,
   Users,
   Layers,
   PenLine,
@@ -19,7 +18,6 @@ import {
   Loader2,
   Copy,
   Trash2,
-  ChevronRight,
   Palette,
   Coins,
   BookOpen,
@@ -38,7 +36,7 @@ import { updateWork } from '@/lib/actions/work';
 import { Modal, ConfirmButton } from '@/components/ui/Modal';
 import { Badge, Card, EmptyState, SectionHeading } from '@/components/ui/primitives';
 import { useToast } from '@/components/ui/Toast';
-import { cn, coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
+import { coverStyle, fmt, parseJSON, timeAgo } from '@/lib/utils';
 import { Select } from '@/components/ui/Select';
 import BookDissectPanel from '@/components/workspace/BookDissectPanel';
 
@@ -692,7 +690,7 @@ function CoverCard({ asset, workId, onDeleted }: { asset: any; workId: number; o
   const meta = parseJSON<any>(asset.meta, {});
   const c = coverStyle(meta.style || 'mist');
   const { toast } = useToast();
-  const [pending, start] = useTransition();
+  const [, start] = useTransition();
   return (
     <div className="group relative w-[82px] shrink-0">
       <div className="relative aspect-[3/4.2] overflow-hidden rounded-[5px] shadow-sm" style={{ background: `linear-gradient(155deg, ${c.from}, ${c.to})` }}>

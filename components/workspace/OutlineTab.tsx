@@ -27,8 +27,18 @@ import type { WorkspaceData } from '@/lib/workspace';
 import type { ChapterMeta, Volume } from '@/lib/types';
 import type { BookPlanDraft } from '@/lib/plan';
 import { planSummaryText, resolveBookPlan, wordLabel } from '@/lib/plan';
-import { appendChapters, deleteChapter, saveChapterMeta, saveOutlineMainline, saveVolume } from '@/lib/actions/work';
+import {
+  appendChapters,
+  deleteChapter,
+  previewChapterImpactAction,
+  previewVolumeImpactAction,
+  saveChapterMeta,
+  saveOutlineMainline,
+  saveVolume,
+} from '@/lib/actions/work';
+import type { OutlineImpact } from '@/lib/outline-impact';
 import { ModelFailureNotice } from '@/components/workspace/ModelFailureNotice';
+import { emitSpatialPulse } from '@/lib/spatial-events';
 import { chapterOutlineAction } from '@/lib/actions/write';
 import {
   aiChapterTaskAction,
@@ -144,6 +154,99 @@ function volumeHasContent(v: Volume) {
   return !!(v.start_state || v.core_conflict || v.end_state || v.main_events || v.key_characters || v.hook);
 }
 
+/** 大纲改动影响清单：卷级与章节级确认弹窗共用 */
+function OutlineImpactDetail({ impact }: { impact: OutlineImpact }) {
+  return (
+    <div className="space-y-2.5">
+      <div className="flex items-start gap-2 rounded-xl bg-amber-50/70 px-3 py-2.5 text-[11px] text-amber-700">
+        <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+        <div className="min-w-0">
+          <p className="font-medium">{impact.text}</p>
+          <p className="mt-0.5 text-[10px] text-amber-600/80">改动字段：{impact.changedLabels.join('、') || '—'}</p>
+        </div>
+      </div>
+      {impact.chapters.length > 0 && (
+        <div>
+          <p className="label">受影响正文（{impact.chapters.length} 章）</p>
+          <div className="flex flex-wrap gap-1.5">
+            {impact.chapters.slice(0, 12).map((c) => (
+              <span key={c.id} className="rounded bg-ink-900/[0.04] px-1.5 py-0.5 text-[9.5px] text-ink-600">
+                第 {c.idx} 章{chapterName(c.title) ? `《${chapterName(c.title)}》` : ''}
+                {c.word_count > 0 ? ` · ${c.word_count} 字` : ''}
+              </span>
+            ))}
+            {impact.chapters.length > 12 && <span className="text-[9.5px] text-ink-400">等 {impact.chapters.length} 章</span>}
+          </div>
+        </div>
+      )}
+      {impact.foreshadowings.length > 0 && (
+        <div>
+          <p className="label">关联伏笔（{impact.foreshadowings.length} 条）</p>
+          <div className="space-y-1">
+            {impact.foreshadowings.slice(0, 8).map((f) => (
+              <p key={f.id} className="text-[10px] text-ink-600">
+                {f.title || '未命名伏笔'}（第 {f.planted_chapter} 章埋 → 第 {f.due_chapter} 章回收）
+              </p>
+            ))}
+            {impact.foreshadowings.length > 8 && <p className="text-[9.5px] text-ink-400">等 {impact.foreshadowings.length} 条</p>}
+          </div>
+        </div>
+      )}
+      {impact.storylineNodes.length > 0 && (
+        <div>
+          <p className="label">关联故事线节点（{impact.storylineNodes.length} 个）</p>
+          <div className="space-y-1">
+            {impact.storylineNodes.slice(0, 8).map((n) => (
+              <p key={n.id} className="text-[10px] text-ink-600">
+                {n.storyline ? `${n.storyline} · ` : ''}
+                {n.title || '未命名节点'}（第 {n.start_chapter}—{n.end_chapter} 章）
+              </p>
+            ))}
+            {impact.storylineNodes.length > 8 && <p className="text-[9.5px] text-ink-400">等 {impact.storylineNodes.length} 个</p>}
+          </div>
+        </div>
+      )}
+      {impact.entities.length > 0 && (
+        <div>
+          <p className="label">改动中提到的既有设定</p>
+          <div className="flex flex-wrap gap-1.5">
+            {impact.entities.slice(0, 12).map((e, i) => (
+              <span key={`${e.type}-${e.name}-${i}`} className="rounded bg-ink-900/[0.04] px-1.5 py-0.5 text-[9.5px] text-ink-600">
+                {e.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 影响确认弹窗的操作区：只存大纲 / 存并标记需复查 / 取消 */
+function ImpactActions({
+  onCancel,
+  onSave,
+  busy,
+}: {
+  onCancel: () => void;
+  onSave: (markReview: boolean) => void;
+  busy: boolean;
+}) {
+  return (
+    <div className="flex shrink-0 gap-2">
+      <button className="btn-secondary whitespace-nowrap" onClick={onCancel} disabled={busy}>
+        取消
+      </button>
+      <button className="btn-secondary whitespace-nowrap" onClick={() => onSave(false)} disabled={busy}>
+        只存大纲
+      </button>
+      <button className="btn-primary whitespace-nowrap" onClick={() => onSave(true)} disabled={busy}>
+        {busy ? <Loader2 size={12} className="animate-spin" /> : null}存并标记需复查
+      </button>
+    </div>
+  );
+}
+
 export default function OutlineTab({ data }: { data: WorkspaceData }) {
   const { work, mainline, volumes, chapters, rhythm } = data;
   const canManage = !!data.canManageMembers;
@@ -253,7 +356,9 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
     if (!batchTargets.length) return toast('请选择要补全的卷', 'error');
     if (batchBusy) return;
     const useModelId = overrideModelId ?? modelId;
+    setFailure(null);
     setBatchBusy(true);
+    emitSpatialPulse('ai');
     setBatchDrafts([]);
     setBatchPartial('');
     const ctrl = new AbortController();
@@ -289,7 +394,10 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
         setBatchDrafts([...collected]);
         if (r.meta) setBatchMeta(r.meta);
       }
-      if (collected.length) toast('卷纲草稿已生成，逐卷勾选后采纳', 'success');
+      if (collected.length) {
+        emitSpatialPulse('ok');
+        toast('卷纲草稿已生成，逐卷勾选后采纳', 'success');
+      }
     } catch (e) {
       if (ctrl.signal.aborted) {
         if (collected.length) toast('已中断，已生成的卷纲草稿已保留', 'success');
@@ -297,6 +405,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
       } else {
         const msg = e instanceof Error ? e.message : '生成失败';
         setFailure({ message: msg, code: (e as { code?: string })?.code, retry: (id) => runBatch(id) });
+        emitSpatialPulse('warn');
         toast(msg, 'error');
       }
     } finally {
@@ -651,7 +760,7 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
           }
         />
         {volumes.length > 6 && (
-          <div className="sticky top-0 z-10 -mx-1 mb-3 bg-white/70 px-1 py-1.5 backdrop-blur">
+          <div className="sticky top-0 z-10 -mx-1 mb-3 bg-white/70 px-1 py-1.5 backdrop-blur lg:top-[72px]">
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
               <span className="shrink-0 text-[9.5px] text-ink-400">跳到</span>
               {volumes.map((v) => (
@@ -775,6 +884,20 @@ export default function OutlineTab({ data }: { data: WorkspaceData }) {
               placeholder="例如：每卷结尾都要留一个可回收的钩子；第二卷必须让盟友反水。"
             />
           </div>
+          {failure && (
+            <ModelFailureNotice
+              message={failure.message}
+              code={failure.code}
+              models={models}
+              currentModelId={modelId}
+              onRetry={() => failure.retry()}
+              onSwitchModel={(id) => {
+                setModelId(id);
+                failure.retry(id);
+              }}
+              onDismiss={() => setFailure(null)}
+            />
+          )}
           {batchPartial && (
             <div className="rounded-xl bg-ink-900/[0.03] p-3">
               <p className="mb-1 text-[9.5px] text-ink-400">已生成部分（中断后保留为草稿）</p>
@@ -1233,6 +1356,9 @@ function VolumeBlock({
 }) {
   const [open, setOpen] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
+  // 保存前的影响预览：有影响时先弹窗，作者可选「只存大纲」或「存并标记需复查」
+  const [impact, setImpact] = useState<OutlineImpact | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [form, setForm] = useState({
     title: volume.title,
     start_state: volume.start_state,
@@ -1275,14 +1401,41 @@ function VolumeBlock({
   const targetWords = volume.target_words || 0;
   const splitPerChapter = Math.max(1, Math.round(splitTotalWords / Math.max(1, splitCount)));
 
-  const save = () =>
-    start(async () => {
-      const res = await saveVolume(workId, { id: volume.id, ...form });
+  const doSave = async (markReview: boolean) => {
+    setReviewBusy(true);
+    try {
+      const res = await saveVolume(workId, { id: volume.id, ...form }, { markReview });
       if (res.ok) {
-        toast('卷级大纲已保存', 'success');
+        toast(
+          markReview && res.reviewed
+            ? `卷级大纲已保存，已把这 ${res.reviewed} 项影响记入质量台账`
+            : '卷级大纲已保存',
+          'success'
+        );
+        setImpact(null);
         setEditOpen(false);
         router.refresh();
-      } else toast(res.error || '保存失败', 'error');
+      } else {
+        toast(res.error || '保存失败', 'error');
+      }
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  /** 先算影响：没影响直接保存；有影响先给作者看清楚再决定 */
+  const save = () =>
+    start(async () => {
+      const preview = await previewVolumeImpactAction(workId, volume.id, form);
+      if (!preview.ok) {
+        toast(preview.error || '检查影响失败', 'error');
+        return;
+      }
+      if (!preview.impact.hasImpact) {
+        await doSave(false);
+        return;
+      }
+      setImpact(preview.impact);
     });
 
   const openVolumeAI = () => {
@@ -1677,6 +1830,23 @@ function VolumeBlock({
         confirmText="确认覆盖"
       />
 
+      {/* 卷级大纲改动影响确认：有影响时先给作者看清楚再决定怎么存 */}
+      <Modal
+        open={impact?.kind === 'volume'}
+        onClose={() => setImpact(null)}
+        title={impact ? `确认保存「${impact.target}」的改动` : '确认保存'}
+        desc="本次改动可能影响已写章节、伏笔或故事线。只存大纲不记录；标记复查会进入质量台账，提醒你回头核对。"
+        width="max-w-xl"
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="hidden text-[9.5px] text-ink-400 sm:block">影响面来自当前章节、伏笔与故事线台账</span>
+            <ImpactActions busy={reviewBusy} onCancel={() => setImpact(null)} onSave={(mark) => void doSave(mark)} />
+          </div>
+        }
+      >
+        {impact && impact.kind === 'volume' && <OutlineImpactDetail impact={impact} />}
+      </Modal>
+
       <Modal
         open={splitOpen}
         onClose={() => {
@@ -1911,14 +2081,47 @@ function ChapterRow({ workId, chapter, canManage, modelId }: { workId: number; c
       } else toast(res.error || '生成失败', 'error');
     });
 
-  const saveAll = () =>
-    start(async () => {
-      const res = await saveChapterMeta(chapter.id, local);
+  // 章节卡影响预览：标题/任务卡/细纲变化且本章已有正文时提醒
+  const [impact, setImpact] = useState<OutlineImpact | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+
+  const doSave = async (markReview: boolean) => {
+    setReviewBusy(true);
+    try {
+      const res = await saveChapterMeta(chapter.id, local, { markReview });
       if (res.ok) {
-        toast('任务卡与细纲已保存', 'success');
+        toast(
+          markReview && res.reviewed
+            ? `章节卡已保存，已把这 ${res.reviewed} 项影响记入质量台账`
+            : '任务卡与细纲已保存',
+          'success'
+        );
+        setImpact(null);
         setOpen(false);
         router.refresh();
       } else toast(res.error || '保存失败', 'error');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  /** 先算影响：没影响直接保存；有影响先给作者看清楚再决定 */
+  const saveAll = () =>
+    start(async () => {
+      const preview = await previewChapterImpactAction(chapter.id, {
+        title: local.title,
+        task_card: local.task_card,
+        outline: local.outline,
+      });
+      if (!preview.ok) {
+        toast(preview.error || '检查影响失败', 'error');
+        return;
+      }
+      if (!preview.impact.hasImpact) {
+        await doSave(false);
+        return;
+      }
+      setImpact(preview.impact);
     });
 
   const budget = chapter.word_budget || 0;
@@ -2077,6 +2280,22 @@ function ChapterRow({ workId, chapter, canManage, modelId }: { workId: number; c
             删除测试：如果删掉这一章，后续剧情仍然成立，说明它没有承担推进或揭示，考虑合并进相邻章节。
           </div>
         </div>
+      </Modal>
+
+      {/* 章节卡改动影响确认：本章已有正文且标题/任务卡/细纲变化时提醒 */}
+      <Modal
+        open={impact?.kind === 'chapter'}
+        onClose={() => setImpact(null)}
+        title={impact ? `确认保存「${impact.target}」的改动` : '确认保存'}
+        desc="本章已有正文，任务卡或细纲的改动可能让正文与计划不一致。只存大纲不记录；标记复查会进入质量台账。"
+        width="max-w-xl"
+        footer={
+          <div className="flex w-full items-center justify-end">
+            <ImpactActions busy={reviewBusy} onCancel={() => setImpact(null)} onSave={(mark) => void doSave(mark)} />
+          </div>
+        }
+      >
+        {impact && impact.kind === 'chapter' && <OutlineImpactDetail impact={impact} />}
       </Modal>
     </>
   );

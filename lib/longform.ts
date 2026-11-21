@@ -735,7 +735,6 @@ export interface LayeredRecap {
  * 保证「近章全量 + 中期逐章 + 段落 + 卷 + 全书 + 事实」六层无缝覆盖。
  */
 export function formatLayeredRecap(workId: number, currentIdx: number): LayeredRecap {
-  const db = getDb();
   const parts: LayeredRecap['parts'] = [];
   const chunks: string[] = [];
   let fromIdx = Number.MAX_SAFE_INTEGER;
@@ -896,7 +895,6 @@ export function longformHealth(workId: number): HealthReport {
     .prepare(`SELECT id, idx, title, status, word_count FROM chapters WHERE work_id = ? ORDER BY idx`)
     .all(workId) as { id: number; idx: number; title: string; status: string; word_count: number }[];
   const written = chapters.filter((c) => (c.word_count || 0) > 0);
-  const finalChapters = chapters.filter((c) => c.status === 'final');
   const summaries = db.prepare(`SELECT chapter_id, confirmed FROM summaries WHERE work_id = ?`).all(workId) as {
     chapter_id: number;
     confirmed: number;

@@ -1,9 +1,11 @@
+import { readFormLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import sharp from 'sharp';
 import { getCurrentUser, workRoleFor } from '@/lib/auth';
 import { getDb } from '@/lib/db';
-import { removeCoverFile, saveCoverFile } from '@/lib/ai/cover';
+import { saveCoverFile } from '@/lib/ai/cover';
+import { archiveCoverVersion } from '@/lib/cover-versions';
 
 const MAX_UPLOAD = 6 * 1024 * 1024;
 const ALLOWED = ['image/png', 'image/jpeg', 'image/webp'];
@@ -18,8 +20,9 @@ export async function POST(req: NextRequest) {
 
   let form: FormData;
   try {
-    form = await req.formData();
-  } catch {
+    form = await readFormLimited(req, MAX_UPLOAD + 1024 * 1024);
+  } catch (e) {
+    if (e instanceof BodyTooLargeError) return Response.json({ ok: false, error: '上传内容过大' }, { status: 413 });
     return Response.json({ ok: false, error: '请求格式错误' }, { status: 400 });
   }
 
@@ -70,7 +73,7 @@ export async function POST(req: NextRequest) {
   }
 
   const url = saveCoverFile(workId, buffer, file.type);
-  removeCoverFile(work.cover_url);
+  archiveCoverVersion(workId, work.cover_url, '上传前封面');
   db.prepare(`UPDATE works SET cover_url = ?, updated_at = datetime('now','localtime') WHERE id = ?`).run(url, workId);
   // 与 AI 生成封面保持一致：让工作台作品卡片与详情页的服务端缓存同时失效
   revalidatePath('/app');

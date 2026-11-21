@@ -3,18 +3,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, FileUp, Globe2, Loader2, Plus, RotateCcw, Save, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowLeft, FileUp, Loader2, Plus, RotateCcw, Save, Sparkles, Trash2, X } from 'lucide-react';
 import {
   distillStyleAction,
   previewStyleProfilePromptAction,
   saveStyleProfileAction,
   updateStyleProfileAction,
 } from '@/lib/actions/styles';
-import {
-  fetchSourceSampleAction,
-  importBookSourcesAction,
-  searchBookSourceAction,
-} from '@/lib/actions/book-sources';
 import type { StyleExample, StyleProfileView } from '@/lib/styles';
 import type { DistillDraft } from '@/lib/actions/styles';
 import type { StyleProfilePromptPreview } from '@/lib/memory';
@@ -24,7 +19,7 @@ import { ChipGroup } from '@/components/ui/ChipGroup';
 import { Select } from '@/components/ui/Select';
 import { StyleProfileDetail } from './StyleProfileDetail';
 
-type Mode = 'text' | 'upload' | 'chapter' | 'source';
+type Mode = 'text' | 'upload' | 'chapter';
 
 type WorkWithChapters = {
   id: number;
@@ -167,12 +162,9 @@ function PromptPreview({
 export default function DistillStudio({
   works,
   initial,
-  sources = [],
 }: {
   works: WorkWithChapters[];
   initial?: StyleProfileView | null;
-  /** 用户已导入的书源（只用于联网取材，不参与写作生成） */
-  sources?: { id: number; name: string; engine: string }[];
 }) {
   const router = useRouter();
   const { toast } = useToast();
@@ -193,65 +185,6 @@ export default function DistillStudio({
   const [subjects, setSubjects] = useState(initial?.profile.subjects.join('、') || '');
   const [examples, setExamples] = useState<StyleExample[]>(initial?.examples ?? []);
   const [saving, setSaving] = useState(false);
-
-  // 联网取材：只在内存里拼样本，抓到后填进 text，随蒸馏一起提交，不落库
-  const [sourceList, setSourceList] = useState(sources);
-  const [sourceId, setSourceId] = useState(String(sources.find((s) => s.engine === 'css')?.id ?? ''));
-  const [sourceKeyword, setSourceKeyword] = useState('');
-  const [sourceHits, setSourceHits] = useState<{ title: string; author: string; bookUrl: string; intro: string }[]>([]);
-  const [sourceSample, setSourceSample] = useState<{ title: string; text: string; chapters: number } | null>(null);
-  const [sourceBusy, setSourceBusy] = useState('');
-  const [sourceError, setSourceError] = useState('');
-  const [sourceImportOpen, setSourceImportOpen] = useState(false);
-  const [sourceUrls, setSourceUrls] = useState('');
-
-  const cssSources = sourceList.filter((s) => s.engine === 'css');
-
-  const searchSource = async () => {
-    if (!sourceId) return toast('先选择一个可用书源', 'error');
-    setSourceBusy('search');
-    setSourceError('');
-    const res = await searchBookSourceAction(Number(sourceId), sourceKeyword);
-    setSourceBusy('');
-    if (!res.ok) {
-      setSourceError(res.error);
-      setSourceHits([]);
-      return;
-    }
-    setSourceHits(res.hits);
-  };
-
-  const loadSourceSample = async (bookUrl: string) => {
-    setSourceBusy('fetch');
-    setSourceError('');
-    const res = await fetchSourceSampleAction(Number(sourceId), bookUrl);
-    setSourceBusy('');
-    if (!res.ok) {
-      setSourceError(res.error);
-      return;
-    }
-    setSourceSample(res.sample);
-    setText(res.sample.text);
-    if (!name) setName(res.sample.title);
-    toast(`已取 ${res.sample.chapters} 章 · ${res.sample.text.length} 字，仅用于文风分析`, 'success');
-  };
-
-  const importSources = async () => {
-    setSourceBusy('import');
-    setSourceError('');
-    const res = await importBookSourcesAction(sourceUrls);
-    setSourceBusy('');
-    if (!res.ok) {
-      setSourceError(res.error);
-      return;
-    }
-    setSourceList(res.sources);
-    setSourceImportOpen(false);
-    setSourceUrls('');
-    const first = res.sources.find((s) => s.engine === 'css');
-    if (first) setSourceId(String(first.id));
-    toast(`已导入 ${res.imported} 个可用源，跳过 ${res.skipped} 个 JS/XPath 源`, 'success');
-  };
 
   const chapters = works.find((w) => String(w.id) === workId)?.chapters ?? [];
 
@@ -380,12 +313,11 @@ export default function DistillStudio({
     setLoading(true);
     try {
       const res = await distillStyleAction({
-        // 联网取材在服务端就是一段文本，复用 text 模式，不新增计费项
-        mode: mode === 'source' ? 'text' : mode,
+        mode,
         text: mode === 'chapter' ? undefined : text,
         workId: mode === 'chapter' ? Number(workId) : undefined,
         chapterIds: mode === 'chapter' ? chapterIds.map(Number) : undefined,
-        sourceName: fileName || sourceSample?.title || undefined,
+        sourceName: fileName || undefined,
       });
       if (!res.ok) {
         toast(res.error, 'error');
@@ -574,7 +506,6 @@ export default function DistillStudio({
                 { value: 'text', label: '粘贴文本' },
                 { value: 'upload', label: '上传 txt / md' },
                 { value: 'chapter', label: '作品章节' },
-                { value: 'source', label: '联网取材' },
               ]}
             />
 
@@ -602,119 +533,6 @@ export default function DistillStudio({
                   placeholder="粘贴一段或多段你认可的文本作为文风样本……"
                 />
                 <p className="text-right text-[9.5px] text-ink-400">{text.replace(/\s/g, '').length} 字</p>
-              </div>
-            )}
-
-            {mode === 'source' && (
-              <div className="mt-3 space-y-2.5">
-                {!cssSources.length ? (
-                  <div className="rounded-xl bg-[#fbf3e4]/70 px-3 py-2.5 text-[11px] leading-relaxed text-[#8a6417]">
-                    还没有可用书源。导入订阅后，只有 CSS 规则源可用于取材。
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-end gap-2">
-                    <label className="block min-w-[160px] flex-1">
-                      <span className="text-[11px] text-ink-500">书源</span>
-                      <select
-                        className="field mt-1 !py-1.5 !text-[11.5px]"
-                        value={sourceId}
-                        onChange={(e) => setSourceId(e.target.value)}
-                      >
-                        {cssSources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block min-w-[160px] flex-[1.4]">
-                      <span className="text-[11px] text-ink-500">书名 / 作者</span>
-                      <input
-                        className="field mt-1 !py-1.5 !text-[11.5px]"
-                        value={sourceKeyword}
-                        onChange={(e) => setSourceKeyword(e.target.value)}
-                        placeholder="输入书名搜索"
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void searchSource();
-                        }}
-                      />
-                    </label>
-                    <button
-                      className="btn-secondary !py-2 !text-[11.5px]"
-                      onClick={searchSource}
-                      disabled={sourceBusy === 'search'}
-                    >
-                      {sourceBusy === 'search' ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />} 搜索
-                    </button>
-                  </div>
-                )}
-
-                {sourceError && (
-                  <p className="rounded-lg bg-seal-50 px-2.5 py-2 text-[10.5px] leading-relaxed text-seal-600">{sourceError}</p>
-                )}
-
-                {sourceHits.length > 0 && (
-                  <div className="max-h-[190px] divide-y divide-ink-900/[0.05] overflow-y-auto rounded-xl border border-ink-900/[0.07]">
-                    {sourceHits.map((hit) => (
-                      <button
-                        key={hit.bookUrl}
-                        onClick={() => loadSourceSample(hit.bookUrl)}
-                        disabled={sourceBusy === 'fetch'}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-white/60 disabled:opacity-60"
-                      >
-                        <span className="min-w-0">
-                          <span className="block truncate text-[11.5px] text-ink-800">{hit.title}</span>
-                          <span className="block truncate text-[10px] text-ink-400">{hit.author || '佚名'}</span>
-                        </span>
-                        <span className="shrink-0 text-[10px] text-ink-400">
-                          {sourceBusy === 'fetch' ? '抓取中…' : '取前 30 章'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {sourceSample && (
-                  <div className="rounded-xl bg-jade-50/60 px-3 py-2.5 text-[11px] leading-relaxed text-jade-700">
-                    已取《{sourceSample.title}》{sourceSample.chapters} 章 · {sourceSample.text.length} 字。只用于分析写法，正文不会保存。
-                  </div>
-                )}
-
-                <div className="rounded-xl border border-dashed border-ink-900/10 px-3 py-2.5">
-                  <button
-                    className="flex w-full items-center justify-between text-[11px] text-ink-500"
-                    onClick={() => setSourceImportOpen((v) => !v)}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Globe2 size={12} /> 导入书源订阅
-                    </span>
-                    <span>{sourceImportOpen ? '收起' : '展开'}</span>
-                  </button>
-                  {sourceImportOpen && (
-                    <div className="mt-2 space-y-2">
-                      <textarea
-                        className="field min-h-[80px] font-mono !text-[10.5px]"
-                        value={sourceUrls}
-                        onChange={(e) => setSourceUrls(e.target.value)}
-                        placeholder="每行一个书源订阅 JSON 地址"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-[9.5px] text-ink-400">只支持 CSS 规则源；JS/XPath 源会标记为不可用。</p>
-                        <button
-                          className="btn-secondary shrink-0 !py-1.5 !text-[11px]"
-                          onClick={importSources}
-                          disabled={sourceBusy === 'import' || !sourceUrls.trim()}
-                        >
-                          {sourceBusy === 'import' && <Loader2 size={11} className="animate-spin" />} 导入
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <p className="text-[9.5px] leading-relaxed text-ink-400">
-                  联网取材取前 30 章，按章采样约 1.2 万字，用于分析句长、对话比例与用词偏好；不写入作品，也不提供全文阅读。
-                </p>
               </div>
             )}
 

@@ -1,4 +1,17 @@
 export type Plan = 'free' | 'vip' | 'svip';
+export type VipTier = 'free' | 'vip_week' | 'vip_mini' | 'vip' | 'svip';
+export type SubTier = 'none' | 'sub_lite' | 'sub_pro' | 'sub_max' | 'sub_ultra';
+export type BillingMode = 'auto' | 'prefer_sub' | 'prefer_vip' | 'prefer_points';
+export type ResetCardKind = 'quota_reset' | 'points_reset';
+export type CouponKind =
+  | 'points'
+  | 'plan'
+  | 'vip_plan'
+  | 'sub_plan'
+  | 'pack'
+  | 'quota_reset'
+  | 'points_reset'
+  | 'lottery_ticket';
 
 export interface User {
   id: number;
@@ -8,8 +21,47 @@ export interface User {
   role: 'user' | 'admin';
   plan: Plan;
   plan_expires_at: string | null;
+  /** 会员状态机（方案 6.35.4）：free / active / grace / expired / paused */
+  plan_status?: string;
+  /** 自动续费开关 */
+  plan_auto_renew?: number;
+  /** 续费失败宽限期截止日；期间保留核心权益、限制高成本任务 */
+  plan_grace_until?: string | null;
+  /** 轨道一：VIP 算力卡细分等级（free / vip_week / vip_mini / vip / svip） */
+  vip_tier?: VipTier;
+  /** 轨道二：订阅每日刷新等级（none / sub_lite / sub_pro / sub_max / sub_ultra） */
+  sub_tier?: SubTier;
+  sub_expires_at?: string | null;
+  /** 池 2：订阅每日刷新额度余量 */
+  sub_quota_points?: number;
+  /** 订阅每日刷新上限 */
+  sub_quota_cap?: number;
+  /** 上次刷新日期 YYYY-MM-DD */
+  sub_refresh_date?: string | null;
+  /** GPT/Claude 风格滚动短窗下次刷新时间（YYYY-MM-DD HH:MM:SS） */
+  sub_window_reset_at?: string | null;
+  /** 本周订阅额度已消耗（防高频刷窗） */
+  sub_weekly_used?: number;
+  /** 本周订阅额度上限 */
+  sub_weekly_cap?: number;
+  /** 本周额度重置时间（YYYY-MM-DD HH:MM:SS） */
+  sub_weekly_reset_at?: string | null;
+  /** 用户自主选择的算力扣费优先级 */
+  billing_mode?: BillingMode;
+  /** 池 4：永久算力积分 */
   points: number;
+  /** 池 3：VIP / 计量包周期额度 */
   quota_points: number;
+  /** 池 1：限时体验积分（签到/注册/抽奖所得，7天过期） */
+  promo_points?: number;
+  promo_expires_at?: string | null;
+  /** 免费抽奖券数量 */
+  lottery_tickets?: number;
+  /** 连续签到天数（1~7循环） */
+  checkin_streak?: number;
+  /** 订阅附带的高速生图月配额 */
+  fast_image_quota?: number;
+  fast_image_month?: string | null;
   checkin_at: string | null;
   onboarding_done: number;
   /** 用户上次选择的模型，供各生成入口默认选中 */
@@ -227,6 +279,83 @@ export interface Foreshadowing {
   due_chapter: number;
   resolve_plan: string;
   status: 'pending' | 'resolved' | 'void';
+  /** 保险箱扩展列（老库迁移后才有值，读取时用默认值兜底） */
+  hint?: string;
+  /** normal / major / core */
+  importance?: 'normal' | 'major' | 'core';
+  planned_reveal?: number | null;
+  actual_reveal?: number | null;
+  related_storyline_id?: number | null;
+  evidence?: string;
+  risk?: string;
+  /** 作者锁定状态：锁定后 AI 与其他成员不能改状态 */
+  locked?: number;
+  updated_at?: string;
+  created_at: string;
+}
+
+/** 慢速创作旅程：S0–S8 阶段闸门（方案 6.46/6.47） */
+export type JourneyStage = 'S0' | 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6' | 'S7' | 'S8';
+
+export interface CreationJourney {
+  id: number;
+  work_id: number;
+  stage: JourneyStage;
+  stage_status: string;
+  snapshot: string;
+  /** 当前聚焦章节号：S8 确认后推进到下一章，0 表示按「第一个未定稿章」派生 */
+  focus_chapter_idx: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JourneyApproval {
+  id: number;
+  work_id: number;
+  stage: JourneyStage;
+  decision: 'approve' | 'redo';
+  note: string;
+  snapshot: string;
+  created_at: string;
+}
+
+/** 黄金三章闸门（方案 6.18.3）：前三章质量闸门状态 */
+export interface GoldenGate {
+  id: number;
+  work_id: number;
+  status: 'pending' | 'passed' | 'skipped';
+  report: string;
+  confirmed_at: string | null;
+  confirmed_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 质量中心问题（方案 6.49/6.51） */
+export interface QualityIssue {
+  id: number;
+  run_id: number;
+  work_id: number;
+  chapter_id: number | null;
+  category: string;
+  severity: 'blocker' | 'high' | 'medium' | 'low' | 'info';
+  title: string;
+  detail: string;
+  evidence: string;
+  position: string;
+  suggestion: string;
+  status: 'open' | 'fixed' | 'ignored' | 'false_positive';
+  resolved_at: string | null;
+  created_at: string;
+}
+
+export interface QualityRun {
+  id: number;
+  work_id: number;
+  chapter_id: number | null;
+  scope: 'chapter' | 'golden3' | 'volume' | 'work';
+  status: string;
+  summary: string;
   created_at: string;
 }
 
@@ -387,6 +516,21 @@ export interface ModelConfig {
   tags: string;
   image_tiers: string;
   image_tokens: number;
+  /** 模型访问门槛（方案 6.35.5）：free / vip / svip，低于该等级的会员不可调用 */
+  min_plan?: Plan;
+  /** 成本参考输入价与输出价（元 / 1M tokens 或 元 / 张），用于利润率与低于成本预警 */
+  cost_in?: number;
+  cost_out?: number;
+  /** 长上下文阈值（tokens），0 表示不区分上下文阶梯 */
+  context_tier_threshold?: number;
+  /** 超阈值后的长上下文输入/输出单价（元 / 1M tokens） */
+  price_in_long?: number;
+  price_out_long?: number;
+  /** 独立缓存写入/读取单价（元 / 1M tokens）；0 时读取按输入×0.3回退 */
+  price_cache_write?: number;
+  price_cache_read?: number;
+  /** 高峰时段倍率（如 DeepSeek 16:30~00:30 使用 2.0，默认 1） */
+  peak_multiplier?: number;
   pricing_note: string;
   /** manual：管理员手动接入；sync：从上游模型接口同步 */
   source: ModelSource;

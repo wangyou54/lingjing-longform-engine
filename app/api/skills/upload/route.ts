@@ -1,3 +1,4 @@
+import { readFormLimited, BodyTooLargeError } from '@/lib/http-body';
 import { NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db';
@@ -38,8 +39,9 @@ export async function POST(req: NextRequest) {
 
     let form: FormData;
     try {
-      form = await req.formData();
-    } catch {
+      form = await readFormLimited(req, MAX_UPLOAD_BYTES + 1024 * 1024);
+    } catch (e) {
+      if (e instanceof BodyTooLargeError) return Response.json({ ok: false, error: '上传内容过大' }, { status: 413 });
       return Response.json({ ok: false, error: '请求格式错误，请重新选择 zip 文件上传' }, { status: 400 });
     }
 

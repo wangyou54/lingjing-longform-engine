@@ -39,7 +39,7 @@ export async function importContinuation(workId: number, rawText: string) {
   }
 }
 
-export async function analyzeContinuation(workId: number, modelId?: number | null) {
+export async function analyzeContinuation(workId: number, _modelId?: number | null) {
   try {
     const u = await user();
     assertWorkOwner(workId, u);

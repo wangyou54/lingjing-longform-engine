@@ -26,6 +26,7 @@ const TABS = [
   { key: 'graph', label: '图谱' },
   { key: 'outline', label: '大纲规划' },
   { key: 'storyline', label: '故事线' },
+  { key: 'map', label: '地图与势力' },
   { key: 'longform', label: '长线' },
   { key: 'write', label: '写作台' },
   { key: 'quality', label: '质量防线' },
@@ -106,7 +107,7 @@ async function WorkContent({
   return (
     <div>
       <div className="relative mb-2 flex flex-col gap-1.5 lg:mb-4 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between lg:gap-2">
-        <Link href="/app" className="inline-flex w-fit items-center gap-1.5 text-[11.5px] text-ink-400 transition hover:text-ink-800">
+        <Link href="/app" className="inline-flex w-fit items-center gap-1.5 text-[11.5px] text-white/45 transition hover:text-white">
           <ArrowLeft size={12} /> 工作台
         </Link>
         <div className="flex min-w-0 items-center gap-2">
@@ -159,7 +160,7 @@ async function WorkContent({
         plan={{ totalWords: plan.totalWords, totalChapters: plan.totalChapters, volumes: plan.volumes }}
       />
 
-      <section className="mb-6 hidden flex-wrap items-start gap-4 lg:flex">
+      <section className="spatial-hud mb-6 hidden flex-wrap items-start gap-4 rounded-[1.5rem] p-5 lg:flex">
         <WorkCover
           coverUrl={work.cover_url}
           title={work.title}
@@ -171,7 +172,7 @@ async function WorkContent({
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[27px] font-light tracking-[-0.03em] text-ink-900">{work.title}</h1>
+            <h1 className="text-[27px] font-light tracking-[-0.03em] text-white">{work.title}</h1>
             <Badge tone="default">{work.genre}</Badge>
             <Badge tone={work.status === 'writing' ? 'green' : work.status === 'finished' ? 'ink' : work.status === 'archived' ? 'amber' : 'default'}>
               {work.status === 'writing'
@@ -186,7 +187,7 @@ async function WorkContent({
             </Badge>
             {work.user_id !== user.id && <Badge tone="green">协作作品</Badge>}
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-400">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-white/45">
             <span>{work.platform}</span>
             <span>·</span>
             <span>{work.pov}</span>
@@ -197,28 +198,29 @@ async function WorkContent({
             <span>·</span>
             <span>全书 {wordLabel(plan.totalWords)}字 · 预计 {plan.totalChapters} 章 / {plan.volumes} 卷</span>
           </div>
-          <p className="mt-2 line-clamp-2 max-w-3xl text-[12px] leading-relaxed text-ink-500">{work.synopsis || '还没有写梗概。建议先补上四要素，后续每次生成都会带入。'}</p>
+          <p className="mt-2 line-clamp-2 max-w-3xl text-[12px] leading-relaxed text-white/55">{work.synopsis || '还没有写梗概。建议先补上四要素，后续每次生成都会带入。'}</p>
         </div>
-        <div className="flex w-full items-center gap-6 rounded-2xl bg-white/50 px-5 py-3 hairline sm:w-auto">
+        <div className="flex w-full items-center gap-6 rounded-2xl bg-white/[0.06] px-5 py-3 ring-1 ring-white/10 sm:w-auto">
           <div>
-            <p className="num text-[18px] font-light text-ink-900">{stats.finalChapters} / {stats.totalChapters}</p>
-            <p className="mt-0.5 text-[9.5px] text-ink-400">章定稿</p>
+            <p className="num text-[18px] font-light text-white">{stats.finalChapters} / {stats.totalChapters}</p>
+            <p className="mt-0.5 text-[9.5px] text-white/45">章定稿</p>
           </div>
-          <div className="h-8 w-px bg-ink-900/[0.08]" />
+          <div className="h-8 w-px bg-white/10" />
           <div>
-            <p className="num text-[18px] font-light text-ink-900">{fmt(stats.totalWords)}</p>
-            <p className="mt-0.5 text-[9.5px] text-ink-400">已写 / 目标 {wordLabel(plan.totalWords)}</p>
+            <p className="num text-[18px] font-light text-white">{fmt(stats.totalWords)}</p>
+            <p className="mt-0.5 text-[9.5px] text-white/45">已写 / 目标 {wordLabel(plan.totalWords)}</p>
           </div>
-          <div className="h-8 w-px bg-ink-900/[0.08]" />
+          <div className="h-8 w-px bg-white/10" />
           <div>
-            <p className="num text-[18px] font-light text-ink-900">{data.characters.length}</p>
-            <p className="mt-0.5 text-[9.5px] text-ink-400">人物卡</p>
+            <p className="num text-[18px] font-light text-white">{data.characters.length}</p>
+            <p className="mt-0.5 text-[9.5px] text-white/45">人物卡</p>
           </div>
         </div>
       </section>
 
-      <div className="sticky top-3 z-30 -mx-1 mb-4 px-1 lg:mb-6">
+      <div className="sticky top-3 z-20 -mx-1 mb-4 px-1 lg:top-[72px] lg:mb-6">
         <PillNav
+          dark
           items={visibleTabs.map((t) => ({
             key: t.key,
             label: t.label,
